@@ -1,0 +1,19 @@
+<resources>
+    <style name="Theme.NetworkMapper" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/nm_primary</item>
+        <item name="colorPrimaryVariant">@color/nm_primary</item>
+        <item name="colorOnPrimary">@color/nm_on_primary</item>
+        <item name="colorSecondary">@color/nm_primary</item>
+        <item name="colorOnSecondary">@color/nm_on_primary</item>
+        <item name="colorSurface">@color/nm_surface</item>
+        <item name="colorOnSurface">@color/nm_text</item>
+        <item name="android:colorBackground">@color/nm_background</item>
+        <item name="android:windowBackground">@color/nm_background</item>
+        <item name="android:textColorPrimary">@color/nm_text</item>
+        <item name="android:textColorSecondary">@color/nm_outline</item>
+        <item name="android:colorAccent">@color/nm_primary</item>
+        <item name="android:statusBarColor">@color/nm_background</item>
+        <item name="android:navigationBarColor">@color/nm_background</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

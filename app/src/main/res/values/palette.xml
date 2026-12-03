@@ -1,0 +1,18 @@
+<resources>
+    <color name="nm_background">#F6F8F6</color>
+    <color name="nm_surface">#FFFFFF</color>
+    <color name="nm_text">#223A39</color>
+    <color name="nm_primary">#0E695B</color>
+    <color name="nm_on_primary">#FFFFFF</color>
+    <color name="nm_secondary_surface">#E5EEEA</color>
+    <color name="nm_on_secondary">#19463E</color>
+    <color name="nm_outline">#63716E</color>
+    <color name="nm_chart_grid">#D5E0DB</color>
+    <color name="nm_chart_teal">#0E7D69</color>
+    <color name="nm_chart_blue">#2855BE</color>
+    <color name="nm_chart_purple">#9641A0</color>
+    <color name="nm_state_online">#0E7D69</color>
+    <color name="nm_state_partial">#B57300</color>
+    <color name="nm_state_outage">#C3373C</color>
+    <color name="nm_state_unknown">#65716B</color>
+</resources>

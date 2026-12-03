@@ -1,0 +1,85 @@
+# Contrat HTTPS du NUC — Network Mapper v1
+
+Ce document décrit le service que le client Android attend. Le serveur est à développer séparément. Les mesures Android empruntent explicitement la connexion cellulaire, même avec le Wi‑Fi actif.
+
+## Adresse, authentification et transport
+
+L’utilisateur configure une adresse HTTPS de base, éventuellement avec un préfixe de chemin. Pour une base `https://mesures.example.net/network/`, les routes deviennent `/network/v1/ping`, etc. Le certificat est validé normalement par Android. Une adresse contenant identifiants, paramètres ou fragment est refusée.
+
+Toutes les routes reçoivent `Authorization: Bearer <jeton>` lorsque le jeton est configuré. Les redirections sont refusées et les transferts échoués restent enregistrés sans reprise automatique. Le serveur doit accepter un identifiant UUID `testId` et un entier `streamId` entre 0 et 3 sur les transferts. Ces identifiants doivent être renvoyés dans les accusés de réception. Les coordonnées et les identifiants des cellules restent sur le téléphone.
+
+Les réponses portent `Cache-Control: no-store`. Les transferts utilisent `Content-Type: application/octet-stream`, sans compression. Le client envoie `Accept-Encoding: identity`. Les quatre flux d’une phase utilisent quatre connexions HTTP/1.1 distinctes. Le serveur et les intermédiaires doivent accepter les corps montants progressifs sans longueur préalable, ainsi que les réponses descendantes progressives. La mise en tampon et la compression au niveau d’un reverse proxy doivent être désactivées pour ces routes afin que les compteurs décrivent le transfert jusqu’au NUC.
+
+## Capacités
+
+`GET /v1/capabilities` répond `200 application/json` avec un corps inférieur à 64 Kio.
+
+```json
+{
+  "apiVersion": 1,
+  "serverId": "nuc-maison",
+  "serverVersion": "1.0.0",
+  "maxParallelStreams": 4,
+  "maxDurationMs": 10000,
+  "streamingUpload": true
+}
+```
+
+Le profil Android exige API v1, au moins quatre flux simultanés, dix secondes par flux et la réception progressive. Une capacité insuffisante produit un état incompatible et un créneau de débit ignoré. Les capacités reçues sont jointes aux résultats. L’identifiant du serveur doit rester stable entre les redémarrages afin de permettre les comparaisons.
+
+## Petite sonde
+
+`GET /v1/ping` répond `204`, sans corps. Le téléphone vise par défaut une sonde toutes les deux secondes avec une échéance de trois secondes. L’intervalle des sondes est configurable en secondes et reste constant pendant une session. Deux références publiques indépendantes sont sondées en parallèle. Une panne propre au NUC reste identifiable dans les observations.
+
+## Débit descendant
+
+`GET /v1/download?testId=<uuid>&streamId=0&durationMs=10000`
+
+Répond `200` avec un flux binaire émis aussi rapidement que le transport le permet pendant la durée demandée, puis termine le corps. Utiliser des données qui conservent leur volume sur le chemin de mesure. Une fermeture anticipée par le client est normale lorsque son échéance locale est atteinte. Le serveur interrompt immédiatement la génération lorsque la connexion est fermée.
+
+Chaque flux Android commence sa fenêtre au premier octet reçu. Les deux premières secondes servent à la montée en charge. Les octets de la portion suivante constituent le débit soutenu. Le résultat conserve aussi le total d’octets et la durée complète. Un arrêt trop précoce, une erreur ou un changement de contexte produit un résultat partiel.
+
+## Débit montant
+
+`POST /v1/upload?testId=<uuid>&streamId=0&warmupMs=2000`
+
+Le client envoie un corps binaire progressif pendant environ dix secondes par flux, puis termine le corps HTTP. Le serveur lit le corps au fil de son arrivée et mesure les temps avec une horloge monotone. La durée effective peut varier selon le drainage du transport.
+
+Après la fin du corps, répondre `200 application/json` avec un corps inférieur à 64 Kio.
+
+```json
+{
+  "testId": "99816401-03c3-437b-a8d4-65b957d03286",
+  "streamId": 0,
+  "receivedBytes": 125000000,
+  "receiveDurationNs": 10000000000,
+  "measuredBytes": 100000000,
+  "measuredDurationNs": 8000000000,
+  "complete": true
+}
+```
+
+`receivedBytes` est le nombre d’octets binaires reçus, hors en-têtes et encodage de transfert HTTP. `receiveDurationNs` va du premier au dernier octet du corps. Les pauses entre octets appartiennent à cette durée.
+
+`measuredBytes` compte les octets reçus après la fin des `warmupMs` suivant le premier octet. `measuredDurationNs` va de cette fin de montée en charge au dernier octet. Conserver les pauses dans cette fenêtre. Les compteurs doivent rester cohérents, avec `measuredBytes <= receivedBytes` et `measuredDurationNs <= receiveDurationNs`.
+
+`complete` vaut vrai seulement si le corps HTTP s’est terminé correctement. Une connexion coupée peut empêcher tout accusé de réception. Le téléphone conserve alors les octets envoyés avec un résultat partiel et un débit livré inconnu.
+
+Le client vérifie l’identité du flux, la cohérence des compteurs et l’égalité du total reçu avec le total envoyé. Une fenêtre soutenue inférieure à 7,5 secondes reste partielle. Un accusé cohérent et complet permet de calculer `Mbps = octets * 8000 / durée_en_nanosecondes`. La synthèse d’une phase somme les débits de ses flux parallèles. Les fenêtres et les compteurs individuels restent exportés pour audit.
+
+## Cadence et interruptions
+
+Par défaut, le premier cycle de débit commence à 60 secondes de session et se répète toutes les 60 secondes. Cet intervalle est configurable en secondes et conservé dans le profil de session. Chaque cycle comporte une phase descendante suivie d’une phase montante. Les cycles ne se chevauchent pas. Un créneau survenant pendant un test en cours est enregistré comme ignoré. Les tests emploient les mêmes paramètres sur les réseaux suisses et français. Le profil conserve une consommation de données sans plafond horaire.
+
+Les demandes de connexion disposent de cinq secondes. Chaque appel de transfert est borné à vingt secondes, avec des délais de lecture et écriture de cinq secondes. Une phase est rassemblée dans une fenêtre maximale de vingt et une secondes. Les sondes de faible volume restent actives pendant les tests et portent les marqueurs de charge.
+
+Une fermeture de session, une nouvelle connexion cellulaire, une bascule de SIM ou un changement d’opérateur annule les appels du contexte précédent. Les résultats sont conservés comme partiels avec leur cause et leur attribution initiale.
+
+## Réponses d’erreur
+
+Utiliser `401` ou `403` pour les identifiants refusés, `400` pour les paramètres invalides, `429` pour un refus temporaire lié aux ressources et `503` pour une indisponibilité temporaire. Le client journalise le statut sans le confondre avec une absence de réseau. Une erreur de certificat est présentée séparément. Les messages de réponse ne doivent contenir aucun secret.
+
+## Portée du résultat
+
+Le débit obtenu concerne le chemin téléphone → opérateur → Internet → entrée HTTPS → NUC. Les capacités de ce chemin, les autres usages du NUC ou de sa connexion et les intermédiaires peuvent limiter le résultat. Pour comparer des trajets, conserver le même serveur et le même profil. Le téléphone joint le contexte radio, le lieu disponible et les marqueurs de charge à ses résultats locaux.
+
