@@ -24,6 +24,10 @@ Acquérir le fond suisse depuis les réglages avant de partir. Le fond est stock
 Configurer l’adresse HTTPS du NUC et son jeton dans les réglages. Le contrat du service à développer est décrit dans [docs/nuc-api.md](docs/nuc-api.md).
 Les collectes GPS, radio et les sondes publiques fonctionnent avant la disponibilité du NUC.
 
+## Gestion des trajets
+
+Dans **Trajets**, le bouton **Sélectionner des trajets** permet de cocher plusieurs sessions ou **Tout sélectionner**, puis de supprimer la sélection après confirmation. Le détail d’un trajet terminé propose aussi **Supprimer ce trajet**. La suppression efface la session et ses relevés. Un trajet en cours doit être arrêté avant sa suppression.
+
 ## Apparence
 
 Dans les réglages, choisir Système, Clair ou Sombre. Le choix est mémorisé et s’applique immédiatement à l’interface, aux graphiques et au fond cartographique. Le mode Système suit les changements de thème du téléphone.

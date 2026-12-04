@@ -11,6 +11,56 @@ import java.io.File;
 import java.util.UUID;
 
 public class StorageInstrumentedTest {
+    private Store isolatedStore() throws Exception {
+        java.lang.reflect.Constructor<Store> constructor = Store.class.getDeclaredConstructor(Context.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(isolatedContext());
+    }
+
+    @Test public void deletionRemovesOnlySelectedSessionsAndTheirObservations() throws Exception {
+        Store store = isolatedStore();
+        long first = store.startSession();
+        store.add(first, "sample", new JSONObject().put("fixture", true));
+        store.finishSession(first, "completed");
+        long retained = store.startSession();
+        store.add(retained, "sample", new JSONObject().put("fixture", true));
+        store.finishSession(retained, "interrupted");
+        assertEquals(1, store.deleteSessions(java.util.Arrays.asList(first, first, Long.MAX_VALUE)));
+        assertNull(store.session(first));
+        assertTrue(store.events(first).isEmpty());
+        assertNotNull(store.session(retained));
+        assertEquals(1, store.events(retained).size());
+        assertEquals(0, store.deleteSessions(java.util.Collections.singletonList(first)));
+        assertEquals(0, store.deleteSessions(java.util.Collections.emptyList()));
+        assertEquals(1, store.deleteSessions(java.util.Collections.singletonList(retained)));
+        assertTrue(store.sessions().isEmpty());
+    }
+
+    @Test public void largeSelectionRollsBackCompletelyIfItContainsAnActiveSession() throws Exception {
+        Store store = isolatedStore();
+        long closed = store.startSession();
+        store.add(closed, "sample", new JSONObject());
+        store.finishSession(closed, "completed");
+        long active = store.startSession();
+        store.add(active, "sample", new JSONObject());
+        java.util.List<Long> selection = new java.util.ArrayList<>();
+        selection.add(closed);
+        for (long id = 10000; id < 11100; id++) selection.add(id);
+        selection.add(active);
+        try {
+            store.deleteSessions(selection);
+            fail("An active session must reject the whole selection");
+        } catch (IllegalStateException expected) {
+            assertNotNull(store.session(closed));
+            assertEquals(1, store.events(closed).size());
+            assertEquals(active, store.activeSessionId());
+        }
+        store.finishSession(active, "completed");
+        assertEquals(2, store.deleteSessions(selection));
+        assertTrue(store.sessions().isEmpty());
+        assertTrue(store.events(closed).isEmpty());
+        assertTrue(store.events(active).isEmpty());
+    }
     private Context isolatedContext() {
         Context base = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String prefix = "verification-" + UUID.randomUUID();

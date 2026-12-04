@@ -97,6 +97,23 @@ public final class Store {
     public List<Event> events(long sessionId) { return database.dao().events(sessionId); }
     public List<Event> recentEvents(long sessionId, int limit) { return database.dao().recentEvents(sessionId, limit); }
 
+    /** Deletes a fixed selection atomically, including its observations through the foreign key. */
+    public synchronized int deleteSessions(List<Long> sessionIds) {
+        List<Long> selected = new java.util.ArrayList<>(sessionIds);
+        int[] deleted = {0};
+        database.runInTransaction(() -> {
+            // Keep each IN clause below Android SQLite's parameter limit.
+            for (int start = 0; start < selected.size(); start += 500) {
+                List<Long> batch = selected.subList(start, Math.min(start + 500, selected.size()));
+                if (database.dao().activeCount(batch) > 0) {
+                    throw new IllegalStateException("Arrête le trajet en cours avant de le supprimer.");
+                }
+                deleted[0] += database.dao().deleteSessions(batch);
+            }
+        });
+        return deleted[0];
+    }
+
     public synchronized void recoverInterrupted() {
         database.runInTransaction(() -> {
             Session active = database.dao().active();
@@ -150,6 +167,8 @@ public final class Store {
         @Query("SELECT utc FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos DESC, id DESC LIMIT 1") Long lastEventUtc(long sessionId);
         @Query("SELECT MAX(elapsedNanos) FROM events WHERE sessionId = :sessionId") Long lastEventElapsedNanos(long sessionId);
         @Query("SELECT (MAX(elapsedNanos) - MIN(elapsedNanos))/1000000 FROM events WHERE sessionId = :sessionId") Long recordedDurationMs(long sessionId);
+        @Query("SELECT COUNT(*) FROM sessions WHERE id IN (:ids) AND status = 'active'") int activeCount(List<Long> ids);
+        @Query("DELETE FROM sessions WHERE id IN (:ids) AND status != 'active'") int deleteSessions(List<Long> ids);
     }
 
     @androidx.room.Database(entities = {Session.class, Event.class}, version = 1, exportSchema = false)

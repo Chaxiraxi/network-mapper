@@ -85,6 +85,8 @@ public final class MainActivity extends AppCompatActivity {
     private NucCheck verification;
     private long[] exportSessionIds = new long[0];
     private String restoredPage = "record";
+    private boolean historySelectionMode;
+    private final Set<Long> selectedHistoryIds = new LinkedHashSet<>();
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             if (page.equals("record")) refreshLive();
@@ -103,6 +105,9 @@ public final class MainActivity extends AppCompatActivity {
             long[] savedSelection = saved.getLongArray("exportSessions");
             if (savedSelection != null) exportSessionIds = savedSelection;
             restoredPage = saved.getString("page", "record");
+            historySelectionMode = saved.getBoolean("historySelectionMode");
+            long[] selected = saved.getLongArray("selectedHistoryIds");
+            if (selected != null) for (long id : selected) selectedHistoryIds.add(id);
         }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -171,6 +176,11 @@ public final class MainActivity extends AppCompatActivity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putLongArray("exportSessions", exportSessionIds);
         state.putString("page", page);
+        state.putBoolean("historySelectionMode", historySelectionMode);
+        long[] selected = new long[selectedHistoryIds.size()];
+        int index = 0;
+        for (long id : selectedHistoryIds) selected[index++] = id;
+        state.putLongArray("selectedHistoryIds", selected);
         super.onSaveInstanceState(state);
     }
     @Override protected void onDestroy() {
@@ -351,16 +361,112 @@ public final class MainActivity extends AppCompatActivity {
 
     private void historyPage() {
         clear("history");
+        long generation = pageGeneration;
         heading("Tes trajets");
         io.execute(() -> {
             List<Store.Session> sessions = store.sessions();
             postUi(() -> {
-                if (!page.equals("history")) return;
-                if (sessions.isEmpty()) paragraph("Les sessions enregistrées apparaîtront ici.");
-                for (Store.Session session : sessions) button(sessionLabel(session), () -> loadDetails(Collections.singletonList(session)));
+                if (generation != pageGeneration) return;
+                Set<Long> eligible = new LinkedHashSet<>();
+                for (Store.Session session : sessions) if (!session.status.equals("active")) eligible.add(session.id);
+                selectedHistoryIds.retainAll(eligible);
+                if (sessions.isEmpty()) {
+                    historySelectionMode = false;
+                    paragraph("Les sessions enregistrées apparaîtront ici.");
+                } else if (historySelectionMode) {
+                    renderHistorySelection(sessions, eligible);
+                } else {
+                    button("Sélectionner des trajets", () -> {
+                        historySelectionMode = true;
+                        historyPage();
+                    }).setEnabled(!eligible.isEmpty());
+                    for (Store.Session session : sessions) {
+                        Button row = button(sessionLabel(session), () -> loadDetails(Collections.singletonList(session)));
+                        row.setTag(session.id);
+                        row.setOnLongClickListener(view -> {
+                            if (session.status.equals("active")) return false;
+                            selectedHistoryIds.add(session.id);
+                            historySelectionMode = true;
+                            historyPage();
+                            return true;
+                        });
+                    }
+                }
                 resetScroll();
             });
         });
+    }
+
+    private void renderHistorySelection(List<Store.Session> sessions, Set<Long> eligible) {
+        CheckBox selectAll = new CheckBox(this);
+        selectAll.setText("Tout sélectionner");
+        selectAll.setTextColor(getColor(R.color.nm_text));
+        selectAll.setEnabled(!eligible.isEmpty());
+        body.addView(selectAll);
+        TextView count = text("", 15);
+        body.addView(count);
+        Button delete = button("Supprimer la sélection", () -> confirmDelete(new ArrayList<>(selectedHistoryIds)));
+        button("Annuler la sélection", () -> {
+            selectedHistoryIds.clear();
+            historySelectionMode = false;
+            historyPage();
+        });
+        List<CheckBox> choices = new ArrayList<>();
+        Runnable update = () -> {
+            int selectedCount = selectedHistoryIds.size();
+            count.setText(selectedCount + (selectedCount == 1 ? " trajet sélectionné" : " trajets sélectionnés"));
+            delete.setEnabled(!selectedHistoryIds.isEmpty());
+            selectAll.setChecked(!eligible.isEmpty() && selectedHistoryIds.size() == eligible.size());
+        };
+        for (Store.Session session : sessions) {
+            CheckBox choice = new CheckBox(this);
+            choice.setText(sessionLabel(session));
+            choice.setTextColor(getColor(R.color.nm_text));
+            choice.setTag(session.id);
+            choice.setEnabled(eligible.contains(session.id));
+            choice.setChecked(selectedHistoryIds.contains(session.id));
+            choice.setOnCheckedChangeListener((view, checked) -> {
+                if (checked) selectedHistoryIds.add(session.id); else selectedHistoryIds.remove(session.id);
+                update.run();
+            });
+            body.addView(choice);
+            choices.add(choice);
+        }
+        selectAll.setOnClickListener(view -> {
+            boolean checked = selectAll.isChecked();
+            for (CheckBox choice : choices) if (choice.isEnabled()) choice.setChecked(checked);
+            update.run();
+        });
+        update.run();
+    }
+
+    private void confirmDelete(List<Long> sessionIds) {
+        List<Long> selected = new ArrayList<>(new LinkedHashSet<>(sessionIds));
+        if (selected.isEmpty() || destroyed || isFinishing()) return;
+        String title = selected.size() == 1 ? "Supprimer ce trajet ?" : "Supprimer " + selected.size() + " trajets ?";
+        new AlertDialog.Builder(this).setTitle(title)
+                .setMessage("Les trajets sélectionnés et tous leurs relevés seront définitivement supprimés du téléphone.")
+                .setNegativeButton("Annuler", null)
+                .setPositiveButton("Supprimer", (dialog, which) -> {
+                    clear("deleting");
+                    long generation = pageGeneration;
+                    paragraph("Suppression des trajets…");
+                    io.execute(() -> {
+                        try {
+                            store.deleteSessions(selected);
+                            postUi(() -> {
+                                selectedHistoryIds.removeAll(selected);
+                                if (generation == pageGeneration) historyPage();
+                            });
+                        } catch (Exception failure) {
+                            android.util.Log.e("NetworkMapper", "Suppression des trajets impossible", failure);
+                            postUi(() -> {
+                                if (generation == pageGeneration) historyPage();
+                                message("Suppression interrompue", failure.getMessage());
+                            });
+                        }
+                    });
+                }).show();
     }
     private String sessionLabel(Store.Session session) {
         long duration = sessionDuration(session, Collections.emptyList());
@@ -443,6 +549,11 @@ public final class MainActivity extends AppCompatActivity {
                                Set<String> operators, Set<String> technologies, List<SessionAnalytics> summaries, List<SessionAnalytics.SpatialCell> spatialCells) {
         clear("details");
         heading(sessions.size() == 1 ? "Détail du trajet" : sessions.size() + " trajets comparés");
+        if (sessions.size() == 1) {
+            Store.Session session = sessions.get(0);
+            if (session.status.equals("active")) paragraph("Arrête le trajet en cours pour pouvoir le supprimer.");
+            else button("Supprimer ce trajet", () -> confirmDelete(Collections.singletonList(session.id)));
+        }
         List<String> filters = new ArrayList<>();
         filters.add("Tous les opérateurs");
         filters.addAll(operators);
