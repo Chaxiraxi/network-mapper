@@ -107,9 +107,9 @@ final class MapTransfer {
         try {
             long offset = 0;
             if (source == null) {
-                String validator = resume.getString("validator", "");
+                String validator = Objects.toString(resume.getString("validator", ""), "");
                 Request.Builder request = new Request.Builder().url(downloadUrl).header("Accept-Encoding", "identity");
-                if (downloadUrl.equals(resume.getString("url", "")) && validator != null && !validator.isEmpty() && stage.isFile()) {
+                if (downloadUrl.equals(resume.getString("url", "")) && !validator.isEmpty() && stage.isFile()) {
                     offset = stage.length();
                     if (offset > 0) request.header("Range", "bytes=" + offset + "-").header("If-Range", validator);
                 }

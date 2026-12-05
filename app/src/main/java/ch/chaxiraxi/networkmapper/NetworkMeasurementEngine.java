@@ -81,7 +81,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
     private long lastObservation;
     private volatile OkHttpClient probeClient;
 
-    public NetworkMeasurementEngine(Context applicationContext, Store store, long sessionId) {
+    NetworkMeasurementEngine(Context applicationContext, Store store, long sessionId, JSONObject profile) {
         this.store = store;
         this.sessionId = sessionId;
         Settings settings = new Settings(applicationContext);
@@ -96,9 +96,6 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         nucBaseUrl = address;
         nucToken = credential;
         configurationError = error;
-        JSONObject profile = json();
-        try { profile = new JSONObject(store.session(sessionId).profile); }
-        catch (Exception ignored) { }
         probeIntervalMs = profile.optLong("probeMs", settings.probeIntervalMs());
         speedIntervalMs = profile.optLong("speedMs", settings.speedIntervalMs());
         if (probeIntervalMs <= 0 || speedIntervalMs <= 0) {

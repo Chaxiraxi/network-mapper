@@ -174,7 +174,13 @@ public class RecordingService extends Service {
     private void startRecording() {
         if (sessionId != 0) { starting = false; return; }
         try {
-            sessionId = store.startSession();
+            long startedSessionId = store.startSession();
+            Store.Session session = store.session(startedSessionId);
+            if (session == null) throw new IllegalStateException("Session introuvable");
+            sessionId = startedSessionId;
+            JSONObject profile;
+            try { profile = new JSONObject(session.profile); }
+            catch (JSONException failure) { throw new IllegalStateException("Profil de session invalide", failure); }
             currentSessionId = sessionId;
             starting = false;
             startElapsed = SystemClock.elapsedRealtime();
@@ -189,10 +195,7 @@ public class RecordingService extends Service {
             wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, getPackageName() + ":recording");
             wakeLock.setReferenceCounted(false);
             wakeLock.acquire(10 * 60_000L);
-            engine = new NetworkMeasurementEngine(this, store, sessionId);
-            JSONObject profile;
-            try { profile = new JSONObject(store.session(sessionId).profile); }
-            catch (JSONException failure) { throw new IllegalStateException("Profil de session invalide", failure); }
+            engine = new NetworkMeasurementEngine(this, store, sessionId, profile);
             record("lifecycle", object("state", "started", "profile", "cellular-only-v1",
                     "probeIntervalMs", profile.optLong("probeMs", 2000),
                     "speedIntervalMs", profile.optLong("speedMs", 60000),

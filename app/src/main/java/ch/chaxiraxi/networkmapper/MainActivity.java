@@ -958,10 +958,8 @@ public final class MainActivity extends AppCompatActivity {
             } catch (Exception error) {
                 if (!cancelled.get()) finish("Vérification interrompue", error.getMessage());
             } finally {
+                // This client only uses execute(), which never starts the dispatcher's async executor.
                 client.connectionPool().evictAll();
-                // The dispatcher owns this executor; shut it down after the request finishes.
-                //noinspection AutoCloseableResource
-                client.dispatcher().executorService().shutdown();
             }
         }
         void finish(String title, String detail) {
