@@ -6,6 +6,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import android.content.Intent;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
@@ -94,9 +95,17 @@ public final class MainActivity extends AppCompatActivity {
     private NucCheck verification;
     private long[] exportSessionIds = new long[0];
     private final ActivityResultLauncher<String[]> importMap = registerForActivityResult(
-            new ActivityResultContracts.OpenDocument(), uri -> { if (uri != null) prepareMap(uri); });
+            new ActivityResultContracts.OpenDocument() {
+                @NonNull @Override public Intent createIntent(@NonNull Context context, @NonNull String[] input) {
+                    return super.createIntent(context, input).addCategory(Intent.CATEGORY_OPENABLE);
+                }
+            }, uri -> { if (uri != null) prepareMap(uri); });
     private final ActivityResultLauncher<String> exportDocument = registerForActivityResult(
-            new ActivityResultContracts.CreateDocument("application/zip"), uri -> { if (uri != null) exportTo(uri); });
+            new ActivityResultContracts.CreateDocument("application/zip") {
+                @NonNull @Override public Intent createIntent(@NonNull Context context, @NonNull String input) {
+                    return super.createIntent(context, input).addCategory(Intent.CATEGORY_OPENABLE);
+                }
+            }, uri -> { if (uri != null) exportTo(uri); });
     private String restoredPage = "record";
     private boolean historySelectionMode;
     private final Set<Long> selectedHistoryIds = new LinkedHashSet<>();
@@ -950,6 +959,8 @@ public final class MainActivity extends AppCompatActivity {
                 if (!cancelled.get()) finish("Vérification interrompue", error.getMessage());
             } finally {
                 client.connectionPool().evictAll();
+                // The dispatcher owns this executor; shut it down after the request finishes.
+                //noinspection AutoCloseableResource
                 client.dispatcher().executorService().shutdown();
             }
         }
