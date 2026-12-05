@@ -1,9 +1,13 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Network Mapper</string>
     <string name="select_all">Tout sélectionner</string>
-    <plurals name="selected_trips"><item quantity="one">%d trajet sélectionné</item><item quantity="other">%d trajets sélectionnés</item></plurals>
-    <string name="transfer_size">\n%1$d Mio</string>
-    <string name="transfer_size_total">\n%1$d Mio / %2$d Mio</string>
+    <plurals name="selected_trips">
+        <item quantity="one">%d trajet sélectionné</item>
+        <item quantity="other">%d trajets sélectionnés</item>
+    </plurals>
+    <!-- Mio is a unit symbol and does not change with quantity. -->
+    <string name="transfer_size" tools:ignore="PluralsCandidate">\n%1$d Mio</string>
+    <string name="transfer_size_total" tools:ignore="PluralsCandidate">\n%1$d Mio / %2$d Mio</string>
     <string name="transfer_message">%1$s%2$s</string>
     <string name="map_missing">Fond suisse à télécharger dans Réglages · tracé disponible hors ligne</string>
     <string name="map_unreadable">Fond illisible · %1$s</string>
