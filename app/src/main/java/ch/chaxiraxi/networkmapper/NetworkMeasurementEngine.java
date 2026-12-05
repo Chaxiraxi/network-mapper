@@ -602,7 +602,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
 
     private static Request.Builder request(String url) {
         return new Request.Builder().url(url).header("Cache-Control", "no-cache, no-store")
-                .header("User-Agent", "NetworkMapper-Android/1.0");
+                .header("User-Agent", "NetworkMapper-Android/" + BuildConfig.VERSION_NAME);
     }
 
     private void authorize(Request.Builder request) {

@@ -51,7 +51,7 @@ public final class Store {
     private String initialProfile() {
         long[] intervals = settings.intervals();
         try {
-            return new JSONObject().put("version", 1).put("appVersion", "1.0").put("network", "cellular")
+            return new JSONObject().put("version", 1).put("appVersion", BuildConfig.VERSION_NAME).put("network", "cellular")
                     .put("gpsMs", 1000).put("snapshotMs", 1000).put("probeMs", intervals[0]).put("probeTimeoutMs", 3000)
                     .put("speedMs", intervals[1]).put("streams", 4).put("transferMs", 10000).put("warmupMs", 2000)
                     .put("device", android.os.Build.MODEL).put("androidSdk", android.os.Build.VERSION.SDK_INT)
