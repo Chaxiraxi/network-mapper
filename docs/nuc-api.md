@@ -1,6 +1,6 @@
-# Contrat HTTPS du NUC — Network Mapper v1
+# Contrat HTTPS du serveur de mesure — Network Mapper v1
 
-Ce document décrit le service que le client Android attend. Le serveur est à développer séparément. Les mesures Android empruntent explicitement la connexion cellulaire, même avec le Wi‑Fi actif.
+Ce document spécifie l’API v1 du serveur de mesure utilisée par le client Android. Une implémentation est opérationnelle. Les mesures Android empruntent explicitement la connexion cellulaire, même avec le Wi‑Fi actif.
 
 ## Adresse, authentification et transport
 
@@ -8,7 +8,7 @@ L’utilisateur configure une adresse HTTPS de base, éventuellement avec un pr�
 
 Toutes les routes reçoivent `Authorization: Bearer <jeton>` lorsque le jeton est configuré. Les redirections sont refusées et les transferts échoués restent enregistrés sans reprise automatique. Le serveur doit accepter un identifiant UUID `testId` et un entier `streamId` entre 0 et 3 sur les transferts. Ces identifiants doivent être renvoyés dans les accusés de réception. Les coordonnées et les identifiants des cellules restent sur le téléphone.
 
-Les réponses portent `Cache-Control: no-store`. Les transferts utilisent `Content-Type: application/octet-stream`, sans compression. Le client envoie `Accept-Encoding: identity`. Les quatre flux d’une phase utilisent quatre connexions HTTP/1.1 distinctes. Le serveur et les intermédiaires doivent accepter les corps montants progressifs sans longueur préalable, ainsi que les réponses descendantes progressives. La mise en tampon et la compression au niveau d’un reverse proxy doivent être désactivées pour ces routes afin que les compteurs décrivent le transfert jusqu’au NUC.
+Les réponses portent `Cache-Control: no-store`. Les transferts utilisent `Content-Type: application/octet-stream`, sans compression. Le client envoie `Accept-Encoding: identity`. Les quatre flux d’une phase utilisent quatre connexions HTTP/1.1 distinctes. Le serveur et les intermédiaires doivent accepter les corps montants progressifs sans longueur préalable, ainsi que les réponses descendantes progressives. La mise en tampon et la compression au niveau d’un reverse proxy doivent être désactivées pour ces routes afin que les compteurs décrivent le transfert jusqu’au serveur de mesure.
 
 ## Capacités
 
@@ -29,7 +29,7 @@ Le profil Android exige API v1, au moins quatre flux simultanés, dix secondes p
 
 ## Petite sonde
 
-`GET /v1/ping` répond `204`, sans corps. Le téléphone vise par défaut une sonde toutes les deux secondes avec une échéance de trois secondes. L’intervalle des sondes est configurable en secondes et reste constant pendant une session. Deux références publiques indépendantes sont sondées en parallèle. Une panne propre au NUC reste identifiable dans les observations.
+`GET /v1/ping` répond `204`, sans corps. Le téléphone vise par défaut une sonde toutes les deux secondes avec une échéance de trois secondes. L’intervalle des sondes est configurable en secondes et reste constant pendant une session. Deux références publiques indépendantes sont sondées en parallèle. Une panne propre au serveur de mesure reste identifiable dans les observations.
 
 ## Débit descendant
 
@@ -81,5 +81,5 @@ Utiliser `401` ou `403` pour les identifiants refusés, `400` pour les paramètr
 
 ## Portée du résultat
 
-Le débit obtenu concerne le chemin téléphone → opérateur → Internet → entrée HTTPS → NUC. Les capacités de ce chemin, les autres usages du NUC ou de sa connexion et les intermédiaires peuvent limiter le résultat. Pour comparer des trajets, conserver le même serveur et le même profil. Le téléphone joint le contexte radio, le lieu disponible et les marqueurs de charge à ses résultats locaux.
+Le débit obtenu concerne le chemin téléphone → opérateur → Internet → entrée HTTPS → serveur de mesure. Les capacités de ce chemin, les autres usages du serveur de mesure ou de sa connexion et les intermédiaires peuvent limiter le résultat. Pour comparer des trajets, conserver le même serveur et le même profil. Le téléphone joint le contexte radio, le lieu disponible et les marqueurs de charge à ses résultats locaux.
 
