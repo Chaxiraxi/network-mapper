@@ -81,6 +81,7 @@ public class ThemeInstrumentedTest {
         Assume.assumeFalse("Un enregistrement utilisateur est déjà en cours", RecordingService.isRunning());
         String original = AppTheme.mode(app);
         AtomicReference<Activity> activity = new AtomicReference<>();
+        long fixture = 0;
         try {
             for (String permission : new String[]{Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.READ_PHONE_STATE, Manifest.permission.POST_NOTIFICATIONS}) grant(app, permission);
@@ -90,6 +91,7 @@ public class ThemeInstrumentedTest {
             click(activity.get(), "Démarrer l’enregistrement");
             await(() -> RecordingService.currentSessionId > 0);
             long session = RecordingService.currentSessionId;
+            fixture = session;
             await(() -> Store.get(app).events(session).stream().anyMatch(event -> event.kind.equals("sample")));
             int samplesBefore = (int) Store.get(app).events(session).stream().filter(event -> event.kind.equals("sample")).count();
             MapTransfer transfer = MapTransfer.get(app);
@@ -107,6 +109,33 @@ public class ThemeInstrumentedTest {
             await(() -> Store.get(app).events(session).stream().filter(event -> event.kind.equals("sample")).count() > samplesBefore);
             await(() -> findAppearance(activity.get()) != null);
             main(() -> assertInputsReadable(activity.get().findViewById(android.R.id.content), activity.get().getColor(R.color.nm_surface)));
+
+            // Leave the first detail request before its background result can be posted.
+            click(activity.get(), "Trajets");
+            await(() -> hasTrip(activity.get(), session));
+            main(() -> {
+                View root = activity.get().findViewById(android.R.id.content);
+                findTrip(root, session).performClick();
+                findButton(root, "Enregistrer").performClick();
+            });
+            await(() -> hasButton(activity.get(), "Arrêter l’enregistrement"));
+            assertFalse(hasButton(activity.get(), "Appliquer les filtres"));
+            click(activity.get(), "Trajets");
+            await(() -> hasTrip(activity.get(), session));
+            main(() -> findTrip(activity.get().findViewById(android.R.id.content), session).performClick());
+            await(() -> hasButton(activity.get(), "Appliquer les filtres"));
+            assertFalse(hasButton(activity.get(), "Supprimer ce trajet"));
+
+            Activity darkDetail = activity.get();
+            main(() -> AppTheme.setMode(darkDetail, "light"));
+            await(() -> {
+                Activity current = resumedActivity();
+                if (current == null || current == darkDetail || !hasButton(current, "Appliquer les filtres")) return false;
+                activity.set(current);
+                return true;
+            });
+            assertFalse(AppTheme.isDark(activity.get()));
+            assertEquals(session, RecordingService.currentSessionId);
             click(activity.get(), "Enregistrer");
             await(() -> hasButton(activity.get(), "Arrêter l’enregistrement"));
             click(activity.get(), "Arrêter l’enregistrement");
@@ -117,6 +146,7 @@ public class ThemeInstrumentedTest {
                 app.startService(new Intent(app, RecordingService.class).setAction(RecordingService.ACTION_STOP));
                 await(() -> !RecordingService.isRunning());
             }
+            if (fixture != 0) Store.get(app).deleteSessions(java.util.Collections.singletonList(fixture));
             main(() -> {
                 Activity current = activity.get();
                 Activity resumed = resumedActivityOnMain();
@@ -160,6 +190,22 @@ public class ThemeInstrumentedTest {
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) { Button found = findButton(group.getChildAt(i), label); if (found != null) return found; }
+        }
+        return null;
+    }
+    private static boolean hasTrip(Activity activity, long id) {
+        AtomicReference<Button> result = new AtomicReference<>();
+        main(() -> result.set(findTrip(activity.findViewById(android.R.id.content), id)));
+        return result.get() != null;
+    }
+    private static Button findTrip(View view, long id) {
+        if (view instanceof Button && Long.valueOf(id).equals(view.getTag())) return (Button) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                Button button = findTrip(group.getChildAt(i), id);
+                if (button != null) return button;
+            }
         }
         return null;
     }

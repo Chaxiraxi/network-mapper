@@ -30,7 +30,8 @@ final class SessionAnalytics {
         final List<Double> upload = new ArrayList<>();
     }
 
-    static final class SpatialCell {
+    static final class SpatialCell implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
         final String key;
         final double latitude;
         final double longitude;
@@ -40,6 +41,11 @@ final class SessionAnalytics {
         long outageMs;
         private final Set<Long> sessions = new HashSet<>();
         private final Set<Long> incidentSessions = new HashSet<>();
+        SpatialCell(SpatialCell cell) {
+            key = cell.key;
+            latitude = cell.latitude;
+            longitude = cell.longitude;
+        }
         SpatialCell(long x, long y) {
             key = x + "/" + y;
             latitude = GRID_LATITUDE + Math.toDegrees((y + .5) * GRID_METRES / EARTH_RADIUS_M);
@@ -57,13 +63,20 @@ final class SessionAnalytics {
         final Map<String, List<WeightedValue>> metrics = new LinkedHashMap<>();
     }
 
-    private static final class Observation {
+    static final class Observation {
         final Store.Event event;
         final JSONObject data;
         final long time;
         Observation(Store.Event event) {
             this.event = event;
-            data = event.data();
+            switch (event.kind) {
+                case "sample": case "location": case "measurement_gap": case "probe": case "battery":
+                case "throughput": case "connectivity": case "speed_phase": case "operator_change":
+                    data = event.data();
+                    break;
+                default:
+                    data = new JSONObject();
+            }
             time = event.elapsedNanos / 1000000;
         }
     }
@@ -76,7 +89,6 @@ final class SessionAnalytics {
         }
     }
 
-    final List<Store.Event> events;
     final Map<String, List<Double>> latencies = new LinkedHashMap<>();
     final Map<String, int[]> attempts = new LinkedHashMap<>();
     final Map<String, Group> operators = new LinkedHashMap<>();
@@ -88,6 +100,7 @@ final class SessionAnalytics {
     private final Set<Long> probeCadences = new HashSet<>();
     private final Set<Long> speedCadences = new HashSet<>();
     private final List<Frame> frames = new ArrayList<>();
+    final List<long[]> loads;
     private final List<long[]> measured = new ArrayList<>();
     private final List<long[]> measuredDown = new ArrayList<>();
     long totalMs;
@@ -109,11 +122,23 @@ final class SessionAnalytics {
     SessionAnalytics(List<Store.Event> input) { this(input, 0, null, null); }
     SessionAnalytics(List<Store.Event> input, long sessionDurationMs) { this(input, sessionDurationMs, null, null); }
     SessionAnalytics(List<Store.Event> input, long sessionDurationMs, String operatorFilter, String technologyFilter) {
-        List<Observation> parsed = new ArrayList<>();
-        for (Store.Event event : input) parsed.add(new Observation(event));
-        parsed.sort(Comparator.comparingLong(item -> item.time));
-        events = new ArrayList<>();
-        for (Observation item : parsed) events.add(item.event);
+        this(new Input(input), sessionDurationMs, operatorFilter, technologyFilter);
+    }
+
+    static final class Input {
+        final List<Observation> ordered = new ArrayList<>();
+
+        Input(List<Store.Event> events) {
+            for (Store.Event event : events) {
+                TripPresentation.checkCancelled();
+                ordered.add(new Observation(event));
+            }
+            ordered.sort(Comparator.comparingLong(item -> item.time));
+        }
+    }
+
+    SessionAnalytics(Input input, long sessionDurationMs, String operatorFilter, String technologyFilter) {
+        List<Observation> parsed = input.ordered;
         filtered = operatorFilter != null || technologyFilter != null;
         List<long[]> collection = new ArrayList<>();
         List<long[]> known = new ArrayList<>();
@@ -137,9 +162,10 @@ final class SessionAnalytics {
         states.sort(Comparator.comparingLong(SessionAnalytics::observationTime));
         boolean hasStateEvents = !states.isEmpty();
         long finalTime = parsed.isEmpty() ? 0 : parsed.get(parsed.size() - 1).time;
-        List<long[]> loadIntervals = loadIntervalsFromParsed(parsed);
+        loads = loadIntervalsFromParsed(parsed);
 
         for (Observation item : parsed) {
+            TripPresentation.checkCancelled();
             JSONObject data = item.data;
             switch (item.event.kind) {
                 case "sample":
@@ -180,7 +206,7 @@ final class SessionAnalytics {
                     break;
                 case "probe":
                     if (!data.optBoolean("cancelled") && matches(data.optJSONObject("context"), operatorFilter, technologyFilter)) {
-                        String target = data.optString("target", "?") + (probeUnderLoad(data, loadIntervals) ? " · sous charge" : " · au repos");
+                        String target = data.optString("target", "?") + (probeUnderLoad(data, loads) ? " · sous charge" : " · au repos");
                         int[] counts = attempts.computeIfAbsent(target, ignored -> new int[2]);
                         counts[0]++;
                         if (!data.optBoolean("success")) counts[1]++;
@@ -268,6 +294,7 @@ final class SessionAnalytics {
         int downCursor = 0;
         int collectionCursor = 0;
         for (Frame frame : frames) {
+            TripPresentation.checkCancelled();
             while (knownCursor < measured.size() && measured.get(knownCursor)[1] <= frame.start) knownCursor++;
             while (downCursor < measuredDown.size() && measuredDown.get(downCursor)[1] <= frame.start) downCursor++;
             while (collectionCursor < available.size() && available.get(collectionCursor)[1] <= frame.start) collectionCursor++;
@@ -305,7 +332,7 @@ final class SessionAnalytics {
         return validity > Long.MAX_VALUE - time ? Long.MAX_VALUE : time + validity;
     }
 
-    private static JSONObject contextAt(List<Observation> samples, long time) {
+    static JSONObject contextAt(List<Observation> samples, long time) {
         int low = 0;
         int high = samples.size();
         while (low < high) {
@@ -443,38 +470,44 @@ final class SessionAnalytics {
             SessionAnalytics analytics = new SessionAnalytics(trips.get(tripIndex), 0, operatorFilter, technologyFilter);
             long session = trips.get(tripIndex).isEmpty() ? -(tripIndex + 1L) : trips.get(tripIndex).get(0).sessionId;
             if (session <= 0) session = -(tripIndex + 1L);
-            int knownCursor = 0;
-            int downCursor = 0;
-            for (Frame frame : analytics.frames) {
-                if (!validPosition(frame.context)) continue;
-                long age = frame.context.optLong("locationAgeMs", frame.context.optLong("ageMs", 0));
-                long end = Math.min(frame.end, frame.start + 3000 - age);
-                while (knownCursor < analytics.measured.size() && analytics.measured.get(knownCursor)[1] <= frame.start) knownCursor++;
-                while (downCursor < analytics.measuredDown.size() && analytics.measuredDown.get(downCursor)[1] <= frame.start) downCursor++;
-                long observed = overlap(analytics.measured, knownCursor, frame.start, end);
-                if (observed <= 0) continue;
-                long outage = overlap(analytics.measuredDown, downCursor, frame.start, end);
-                long[] grid = grid(frame.context);
-                String key = grid[0] + "/" + grid[1];
-                SpatialCell cell = cells.computeIfAbsent(key, ignored -> new SpatialCell(grid[0], grid[1]));
-                cell.observedMs += observed;
-                cell.outageMs += outage;
-                cell.sessions.add(session);
-                if (outage > 0) cell.incidentSessions.add(session);
-                cell.visits = cell.sessions.size();
-                cell.incidentVisits = cell.incidentSessions.size();
-            }
+            analytics.addSpatialCells(cells, session);
         }
         return new ArrayList<>(cells.values());
     }
 
-    static List<long[]> outageIntervals(List<Store.Event> events) {
-        return intervalCopies(new SessionAnalytics(events).measuredDown);
+    List<SpatialCell> spatialCells(long sessionId) {
+        Map<String, SpatialCell> cells = new LinkedHashMap<>();
+        addSpatialCells(cells, sessionId);
+        return new ArrayList<>(cells.values());
     }
 
-    static List<long[]> observedIntervals(List<Store.Event> events) {
-        return intervalCopies(new SessionAnalytics(events).measured);
+    private void addSpatialCells(Map<String, SpatialCell> cells, long session) {
+        int knownCursor = 0;
+        int downCursor = 0;
+        for (Frame frame : frames) {
+            if (!validPosition(frame.context)) continue;
+            long age = frame.context.optLong("locationAgeMs", frame.context.optLong("ageMs", 0));
+            long end = Math.min(frame.end, frame.start + 3000 - age);
+            while (knownCursor < measured.size() && measured.get(knownCursor)[1] <= frame.start) knownCursor++;
+            while (downCursor < measuredDown.size() && measuredDown.get(downCursor)[1] <= frame.start) downCursor++;
+            long observed = overlap(measured, knownCursor, frame.start, end);
+            if (observed <= 0) continue;
+            long outage = overlap(measuredDown, downCursor, frame.start, end);
+            long[] grid = grid(frame.context);
+            String key = grid[0] + "/" + grid[1];
+            SpatialCell cell = cells.computeIfAbsent(key, ignored -> new SpatialCell(grid[0], grid[1]));
+            cell.observedMs += observed;
+            cell.outageMs += outage;
+            cell.sessions.add(session);
+            if (outage > 0) cell.incidentSessions.add(session);
+            cell.visits = cell.sessions.size();
+            cell.incidentVisits = cell.incidentSessions.size();
+        }
     }
+
+    List<long[]> outageIntervals() { return intervalCopies(measuredDown); }
+
+    List<long[]> observedIntervals() { return intervalCopies(measured); }
 
     private static List<long[]> intervalCopies(List<long[]> intervals) {
         List<long[]> result = new ArrayList<>(intervals.size());

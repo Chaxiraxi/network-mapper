@@ -12,9 +12,11 @@ public final class Store {
     private static volatile Store instance;
     private final Database database;
     private final Settings settings;
+    final TripCache tripCache;
 
     private Store(Context context) {
         settings = new Settings(context);
+        tripCache = new TripCache(new java.io.File(context.getCacheDir(), "trip-presentations"));
         database = Room.databaseBuilder(context.getApplicationContext(), Database.class,
                 "network-mapper.db").setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING).build();
     }
@@ -95,6 +97,9 @@ public final class Store {
     }
     public Session session(long sessionId) { return database.dao().session(sessionId); }
     public List<Event> events(long sessionId) { return database.dao().events(sessionId); }
+    long tripRevision(long sessionId) { return database.dao().tripRevision(sessionId); }
+    List<Event> tripEvents(long sessionId, long revision) { return database.dao().tripEvents(sessionId, revision); }
+    Event observation(long sessionId, long id) { return database.dao().observation(sessionId, id); }
     public List<Event> recentEvents(long sessionId, int limit) { return database.dao().recentEvents(sessionId, limit); }
 
     /** Deletes a fixed selection atomically, including its observations through the foreign key. */
@@ -111,6 +116,7 @@ public final class Store {
                 deleted[0] += database.dao().deleteSessions(batch);
             }
         });
+        tripCache.remove(selected);
         return deleted[0];
     }
 
@@ -162,6 +168,9 @@ public final class Store {
         @Query("SELECT * FROM sessions ORDER BY id DESC") List<Session> sessions();
         @Query("SELECT * FROM sessions WHERE id = :sessionId") Session session(long sessionId);
         @Query("SELECT * FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos, id") List<Event> events(long sessionId);
+        @Query("SELECT COALESCE(MAX(id), 0) FROM events WHERE sessionId = :sessionId") long tripRevision(long sessionId);
+        @Query("SELECT * FROM events WHERE sessionId = :sessionId AND id <= :revision ORDER BY elapsedNanos, id") List<Event> tripEvents(long sessionId, long revision);
+        @Query("SELECT * FROM events WHERE sessionId = :sessionId AND id = :id") Event observation(long sessionId, long id);
         @Query("SELECT * FROM (SELECT * FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos DESC, id DESC LIMIT :limit) ORDER BY elapsedNanos, id") List<Event> recentEvents(long sessionId, int limit);
         @Query("UPDATE sessions SET endedUtc = :end, status = :status, profile = :profile WHERE id = :id AND status = 'active'") void finish(long id, long end, String status, String profile);
         @Query("SELECT utc FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos DESC, id DESC LIMIT 1") Long lastEventUtc(long sessionId);
