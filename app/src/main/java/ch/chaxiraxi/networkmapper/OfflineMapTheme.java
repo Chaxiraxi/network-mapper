@@ -40,16 +40,21 @@ final class OfflineMapTheme implements ThemeCallback {
         if (alpha == 0) return color;
         double luminance = luminance(color);
         int mapped;
-        if (instruction.equals("Background")) {
-            mapped = background;
-        } else if (instruction.equals("Caption") || instruction.equals("PathText")) {
-            // White/light text halos become dark. Dark glyphs become legible light glyphs.
-            mapped = luminance > .62 ? background : blend(text, color, .12);
-        } else if (instruction.equals("Line")) {
-            mapped = luminance < .1 ? blend(outline, text, .3) : blend(background, color, .40);
-        } else {
-            // Preserve the source hue of water, woodland and urban areas at low brightness.
-            mapped = blend(background, color, .12 + (1 - luminance) * .08);
+        switch (instruction) {
+            case "Background":
+                mapped = background;
+                break;
+            case "Caption":
+            case "PathText":
+                // White/light text halos become dark. Dark glyphs become legible light glyphs.
+                mapped = luminance > .62 ? background : blend(text, color, .12);
+                break;
+            case "Line":
+                mapped = luminance < .1 ? blend(outline, text, .3) : blend(background, color, .40);
+                break;
+            default:
+                // Preserve the source hue of water, woodland and urban areas at low brightness.
+                mapped = blend(background, color, .12 + (1 - luminance) * .08);
         }
         return (alpha << 24) | (mapped & 0x00ffffff);
     }

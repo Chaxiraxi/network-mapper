@@ -1,6 +1,9 @@
 package ch.chaxiraxi.networkmapper;
 
 import android.content.Context;
+import android.annotation.SuppressLint;
+import androidx.annotation.NonNull;
+import android.widget.FrameLayout;
 import android.graphics.Canvas;
 import android.graphics.Picture;
 import android.os.Handler;
@@ -37,6 +40,7 @@ import java.util.Map;
 import static ch.chaxiraxi.networkmapper.TripPresentation.*;
 
 /** Route and selected measurement intervals use the recorder's monotonic clock. */
+@SuppressLint("ViewConstructor") // Created in code with the trip data required for rendering.
 final class TripMapPanel extends LinearLayout {
     private final MapView map;
     private final Map<Long, TripPresentation> trips = new LinkedHashMap<>();
@@ -59,14 +63,19 @@ final class TripMapPanel extends LinearLayout {
         map.getModel().displayModel.setThemeCallback(OfflineMapTheme.callback(context, dark));
         map.setClickable(true);
         map.setBuiltInZoomControls(true);
-        map.setOnTouchListener((view, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && getParent() != null)
-                getParent().requestDisallowInterceptTouchEvent(true);
-            if ((event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) && getParent() != null)
-                getParent().requestDisallowInterceptTouchEvent(false);
-            return false;
-        });
-        addView(map, new LayoutParams(LayoutParams.MATCH_PARENT, dp(340)));
+        FrameLayout mapContainer = new FrameLayout(context) {
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (getParent() != null) {
+                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN)
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    else if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL)
+                        getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                return super.dispatchTouchEvent(event);
+            }
+        };
+        mapContainer.addView(map, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        addView(mapContainer, new LayoutParams(LayoutParams.MATCH_PARENT, dp(340)));
         attribution = label("Chargement du fond suisse hors ligne…", 11);
         addView(attribution);
         detail = label("Vert · connecté    Orange · accès partiel    Rouge · coupure    Gris · inconnu", 12);
@@ -96,7 +105,7 @@ final class TripMapPanel extends LinearLayout {
         worker.execute(() -> {
             if (!countryMap.isFile()) {
                 ui.post(() -> {
-                    if (!destroyed) attribution.setText("Fond suisse à télécharger dans Réglages · tracé disponible hors ligne");
+                    if (!destroyed) attribution.setText(R.string.map_missing);
                 });
                 return;
             }
@@ -104,7 +113,7 @@ final class TripMapPanel extends LinearLayout {
             try {
                 file = new MapFile(countryMap);
             } catch (Exception error) {
-                ui.post(() -> { if (!destroyed) attribution.setText("Fond illisible · " + error.getMessage()); });
+                ui.post(() -> { if (!destroyed) attribution.setText(getContext().getString(R.string.map_unreadable, error.getMessage())); });
                 return;
             }
             TileCache cache;
@@ -112,7 +121,7 @@ final class TripMapPanel extends LinearLayout {
                 cache = AndroidUtil.createTileCache(context, OfflineMapTheme.cacheKey(dark), tileSize, 1f, overdraw);
             } catch (Exception error) {
                 file.close();
-                ui.post(() -> { if (!destroyed) attribution.setText("Fond illisible · " + error.getMessage()); });
+                ui.post(() -> { if (!destroyed) attribution.setText(getContext().getString(R.string.map_unreadable, error.getMessage())); });
                 return;
             }
             ui.post(() -> {
@@ -124,11 +133,11 @@ final class TripMapPanel extends LinearLayout {
                 try {
                     map.getLayerManager().getLayers().add(0, AndroidUtil.createTileRendererLayer(cache,
                             map.getModel().mapViewPosition, file, MapsforgeThemes.DEFAULT));
-                    attribution.setText("© OpenStreetMap contributors · fond suisse hors ligne");
+                    attribution.setText(R.string.map_attribution);
                 } catch (Exception error) {
                     file.close();
                     cache.destroy();
-                    attribution.setText("Fond illisible · " + error.getMessage());
+                    attribution.setText(getContext().getString(R.string.map_unreadable, error.getMessage()));
                 }
             });
         });
@@ -167,7 +176,7 @@ final class TripMapPanel extends LinearLayout {
         }
         map.getLayerManager().getLayers().addAll(spatialLayers);
         CheckBox toggle = new CheckBox(getContext());
-        toggle.setText("Zones avec incidents · mailles de 250 m · toucher pour comparer les passages");
+        toggle.setText(R.string.map_incident_zones);
         toggle.setTextSize(12); toggle.setChecked(true);
         toggle.setOnCheckedChangeListener((button, checked) -> {
             for (Layer layer : spatialLayers) layer.setVisible(checked);
@@ -199,9 +208,9 @@ final class TripMapPanel extends LinearLayout {
         if (nearest != null && Math.abs(nearest.time - event.start) > 3000) nearest = null;
         if (nearest == null && first < after) nearest = positions.get(first);
         String title = event.kind.equals("throughput") ? "Fenêtre de débit" : event.extended ? "Coupure" : "Instant sélectionné";
-        detail.setText(title + " · " + SessionAnalytics.duration(event.end - event.start)
-                + (nearest == null ? " · aucune position récente associable" : " · précision GPS ±"
-                + Math.round(nearest.accuracy) + " m"));
+        detail.setText(nearest == null
+                ? getContext().getString(R.string.map_selection_no_position, title, SessionAnalytics.duration(event.end - event.start))
+                : getContext().getString(R.string.map_selection_position, title, SessionAnalytics.duration(event.end - event.start), Math.round(nearest.accuracy)));
         if (nearest != null) {
             addSelectionCircle(nearest, withAlpha(getContext().getColor(R.color.nm_chart_blue), 150));
             map.setCenter(position(nearest));
@@ -268,6 +277,7 @@ final class TripMapPanel extends LinearLayout {
     private static int withAlpha(int color, int alpha) { return alpha << 24 | color & 0x00ffffff; }
     private int dp(float value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
 
+    @SuppressLint("ViewConstructor") // Created in code with a chart and selection callback.
     static final class Timeline extends View {
         private final Chart chart;
         private final int[] colors;
@@ -292,7 +302,7 @@ final class TripMapPanel extends LinearLayout {
             drawing = null;
         }
 
-        @Override protected void onDraw(Canvas canvas) {
+        @Override protected void onDraw(@NonNull Canvas canvas) {
             super.onDraw(canvas);
             if (getWidth() <= 0 || getHeight() <= 0) return;
             if (drawing == null) {

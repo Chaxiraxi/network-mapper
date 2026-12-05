@@ -1,3 +1,14 @@
 <resources>
     <string name="app_name">Network Mapper</string>
+    <string name="select_all">Tout sélectionner</string>
+    <plurals name="selected_trips"><item quantity="one">%d trajet sélectionné</item><item quantity="other">%d trajets sélectionnés</item></plurals>
+    <string name="transfer_size">\n%1$d Mio</string>
+    <string name="transfer_size_total">\n%1$d Mio / %2$d Mio</string>
+    <string name="transfer_message">%1$s%2$s</string>
+    <string name="map_missing">Fond suisse à télécharger dans Réglages · tracé disponible hors ligne</string>
+    <string name="map_unreadable">Fond illisible · %1$s</string>
+    <string name="map_attribution">© OpenStreetMap contributors · fond suisse hors ligne</string>
+    <string name="map_incident_zones">Zones avec incidents · mailles de 250 m · toucher pour comparer les passages</string>
+    <string name="map_selection_no_position">%1$s · %2$s · aucune position récente associable</string>
+    <string name="map_selection_position">%1$s · %2$s · précision GPS ±%3$d m</string>
 </resources>

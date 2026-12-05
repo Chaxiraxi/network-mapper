@@ -51,10 +51,6 @@ public final class Settings {
             throw new IllegalArgumentException("Les intervalles doivent être des secondes entières positives, jusqu’à 2 147 483 secondes.");
         }
     }
-    public synchronized void saveIntervals(long probeMs, long speedMs) {
-        saveConfiguration(baseUrl(), token(), probeMs, speedMs);
-    }
-
     public synchronized String token() {
         String encoded = preferences.getString("nuc_token", "");
         if (encoded.isEmpty()) return "";

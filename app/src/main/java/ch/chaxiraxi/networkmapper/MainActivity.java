@@ -2,6 +2,9 @@ package ch.chaxiraxi.networkmapper;
 
 import android.Manifest;
 import androidx.appcompat.app.AlertDialog;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.GradientDrawable;
@@ -40,17 +43,16 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import okhttp3.OkHttpClient;
@@ -60,8 +62,6 @@ import okhttp3.Response;
 
 public final class MainActivity extends AppCompatActivity {
     private static final int PERMISSIONS = 10;
-    private static final int IMPORT_MAP = 11;
-    private static final int EXPORT = 12;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService tripWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService mapWorker = Executors.newSingleThreadExecutor();
@@ -79,7 +79,7 @@ public final class MainActivity extends AppCompatActivity {
     private TextView cadenceDescription;
     private ScrollView scroll;
     private String page = "record";
-    private volatile long pageGeneration;
+    private final AtomicLong pageGeneration = new AtomicLong();
     private TripMapPanel map;
     private final List<TripMapPanel.Timeline> timelines = new ArrayList<>();
     private MapTransfer mapTransfer;
@@ -93,6 +93,10 @@ public final class MainActivity extends AppCompatActivity {
     private volatile boolean destroyed;
     private NucCheck verification;
     private long[] exportSessionIds = new long[0];
+    private final ActivityResultLauncher<String[]> importMap = registerForActivityResult(
+            new ActivityResultContracts.OpenDocument(), uri -> { if (uri != null) prepareMap(uri); });
+    private final ActivityResultLauncher<String> exportDocument = registerForActivityResult(
+            new ActivityResultContracts.CreateDocument("application/zip"), uri -> { if (uri != null) exportTo(uri); });
     private String restoredPage = "record";
     private boolean historySelectionMode;
     private final Set<Long> selectedHistoryIds = new LinkedHashSet<>();
@@ -160,7 +164,8 @@ public final class MainActivity extends AppCompatActivity {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
         int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-        getWindow().getInsetsController().setSystemBarsAppearance(AppTheme.isDark(this) ? 0 : lightBars, lightBars);
+        WindowInsetsController controller = getWindow().getInsetsController();
+        if (controller != null) controller.setSystemBarsAppearance(AppTheme.isDark(this) ? 0 : lightBars, lightBars);
         if (getSupportActionBar() != null) getSupportActionBar().hide();
         io.execute(() -> {
             if (!RecordingService.isRunning()) store.recoverInterrupted();
@@ -215,7 +220,7 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void clear(String next) {
-        pageGeneration++;
+        pageGeneration.incrementAndGet();
         if (tripTask != null) {
             tripTask.cancel(true);
             tripTask = null;
@@ -232,9 +237,9 @@ public final class MainActivity extends AppCompatActivity {
         resetScroll();
     }
     private void resetScroll() {
-        long generation = pageGeneration;
+        long generation = pageGeneration.get();
         scroll.requestFocus();
-        scroll.post(() -> { if (!destroyed && generation == pageGeneration) scroll.scrollTo(0, 0); });
+        scroll.post(() -> { if (!destroyed && generation == pageGeneration.get()) scroll.scrollTo(0, 0); });
     }
     private TextView text(String value, int size) {
         TextView view = new TextView(this);
@@ -371,7 +376,7 @@ public final class MainActivity extends AppCompatActivity {
         if (!missing.isEmpty()) requestPermissions(missing.toArray(new String[0]), PERMISSIONS);
         else beginRecording();
     }
-    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+    @Override public void onRequestPermissionsResult(int code, @NonNull String[] permissions, @NonNull int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code == PERMISSIONS) beginRecording();
     }
@@ -391,12 +396,12 @@ public final class MainActivity extends AppCompatActivity {
 
     private void historyPage() {
         clear("history");
-        long generation = pageGeneration;
+        long generation = pageGeneration.get();
         heading("Tes trajets");
         io.execute(() -> {
             List<Store.Session> sessions = store.sessions();
             postUi(() -> {
-                if (generation != pageGeneration) return;
+                if (generation != pageGeneration.get()) return;
                 Set<Long> eligible = new LinkedHashSet<>();
                 for (Store.Session session : sessions) if (!session.status.equals("active")) eligible.add(session.id);
                 selectedHistoryIds.retainAll(eligible);
@@ -429,7 +434,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void renderHistorySelection(List<Store.Session> sessions, Set<Long> eligible) {
         CheckBox selectAll = new CheckBox(this);
-        selectAll.setText("Tout sélectionner");
+        selectAll.setText(R.string.select_all);
         selectAll.setTextColor(getColor(R.color.nm_text));
         selectAll.setEnabled(!eligible.isEmpty());
         body.addView(selectAll);
@@ -444,7 +449,7 @@ public final class MainActivity extends AppCompatActivity {
         List<CheckBox> choices = new ArrayList<>();
         Runnable update = () -> {
             int selectedCount = selectedHistoryIds.size();
-            count.setText(selectedCount + (selectedCount == 1 ? " trajet sélectionné" : " trajets sélectionnés"));
+            count.setText(getResources().getQuantityString(R.plurals.selected_trips, selectedCount, selectedCount));
             delete.setEnabled(!selectedHistoryIds.isEmpty());
             selectAll.setChecked(!eligible.isEmpty() && selectedHistoryIds.size() == eligible.size());
         };
@@ -479,19 +484,19 @@ public final class MainActivity extends AppCompatActivity {
                 .setNegativeButton("Annuler", null)
                 .setPositiveButton("Supprimer", (dialog, which) -> {
                     clear("deleting");
-                    long generation = pageGeneration;
+                    long generation = pageGeneration.get();
                     paragraph("Suppression des trajets…");
                     io.execute(() -> {
                         try {
                             store.deleteSessions(selected);
                             postUi(() -> {
-                                selectedHistoryIds.removeAll(selected);
-                                if (generation == pageGeneration) historyPage();
+                                for (Long id : selected) selectedHistoryIds.remove(id);
+                                if (generation == pageGeneration.get()) historyPage();
                             });
                         } catch (Exception failure) {
                             android.util.Log.e("NetworkMapper", "Suppression des trajets impossible", failure);
                             postUi(() -> {
-                                if (generation == pageGeneration) historyPage();
+                                if (generation == pageGeneration.get()) historyPage();
                                 message("Suppression interrompue", failure.getMessage());
                             });
                         }
@@ -552,7 +557,7 @@ public final class MainActivity extends AppCompatActivity {
         detailIds = ids;
         detailOperator = operator;
         detailTechnology = technology;
-        long generation = pageGeneration;
+        long generation = pageGeneration.get();
         heading(ids.length == 1 ? "Détail du trajet" : ids.length + " trajets comparés");
         LinearLayout actions = detailSection();
         LinearLayout summaries = detailSection();
@@ -573,7 +578,7 @@ public final class MainActivity extends AppCompatActivity {
                     pending.add(trip);
                     tripTiming(tapped, "summary_ready");
                     postUi(() -> {
-                        if (generation != pageGeneration) return;
+                        if (generation != pageGeneration.get()) return;
                         if (summaries.getChildCount() == 1 && ids[0] == id) summaries.removeAllViews();
                         if (ids.length > 1) summaries.addView(text(date.format(new Date(trip.session.startedUtc)), 16));
                         summaries.addView(text(trip.summary.overview, 14));
@@ -583,12 +588,12 @@ public final class MainActivity extends AppCompatActivity {
                     prepared.add(trip.prepare(operator, technology));
                 }
                 postUi(() -> {
-                    if (generation == pageGeneration) detailActions(actions, ids, pending, operator, technology);
+                    if (generation == pageGeneration.get()) detailActions(actions, ids, pending, operator, technology);
                 });
                 List<SessionAnalytics.SpatialCell> cells = TripPresentation.combineCells(prepared);
                 tripTiming(tapped, "presentation_ready");
                 postUi(() -> {
-                    if (generation != pageGeneration) return;
+                    if (generation != pageGeneration.get()) return;
                     route.removeAllViews();
                     map = new TripMapPanel(this, prepared, cells);
                     route.addView(map);
@@ -617,7 +622,7 @@ public final class MainActivity extends AppCompatActivity {
             } catch (RuntimeException error) {
                 android.util.Log.e("TripDetail", "Lecture du trajet impossible", error);
                 postUi(() -> {
-                    if (generation != pageGeneration) return;
+                    if (generation != pageGeneration.get()) return;
                     summaries.removeAllViews();
                     loading(summaries, "Impossible de charger le trajet.");
                     route.removeAllViews();
@@ -718,8 +723,7 @@ public final class MainActivity extends AppCompatActivity {
                 technologyPicker.getSelectedItemPosition() <= 0 ? null : (String) technologyPicker.getSelectedItem())));
         section.addView(createButton("Exporter les observations CSV et JSON", () -> {
             exportSessionIds = ids.clone();
-            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
-                    .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "network-mapper-" + ids[0] + ".zip"), EXPORT);
+            exportDocument.launch("network-mapper-" + ids[0] + ".zip");
         }));
     }
 
@@ -745,7 +749,7 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void appendEventRows(LinearLayout section, List<TripPresentation> trips, int index, int offset, long generation) {
-        if (destroyed || pageGeneration != generation || index >= trips.size()) return;
+        if (destroyed || pageGeneration.get() != generation || index >= trips.size()) return;
         TripPresentation trip = trips.get(index);
         int end = Math.min(offset + 20, trip.eventRows.size());
         if (offset == 0) section.addView(text("Événements · " + date.format(new Date(trip.sessionStartedUtc)), 18));
@@ -762,7 +766,7 @@ public final class MainActivity extends AppCompatActivity {
         selectedObservation = event;
         if (map != null) map.select(event);
         for (TripMapPanel.Timeline timeline : timelines) timeline.selectEvent(event);
-        long generation = pageGeneration;
+        long generation = pageGeneration.get();
         io.execute(() -> {
             Store.Event raw = store.observation(event.sessionId, event.eventId);
             if (raw == null) return;
@@ -772,7 +776,7 @@ public final class MainActivity extends AppCompatActivity {
             catch (Exception error) { formatted = raw.json; }
             String content = formatted;
             postUi(() -> {
-                if (generation == pageGeneration && selectedObservation == event) {
+                if (generation == pageGeneration.get() && selectedObservation == event) {
                     message(date.format(new Date(event.utc)) + " · " + event.label, content);
                 }
             });
@@ -785,7 +789,7 @@ public final class MainActivity extends AppCompatActivity {
             @Override public boolean onPreDraw() {
                 if (observer.isAlive()) observer.removeOnPreDrawListener(this);
                 else view.getViewTreeObserver().removeOnPreDrawListener(this);
-                if (!destroyed && generation == pageGeneration) tripTiming(start, stage);
+                if (!destroyed && generation == pageGeneration.get()) tripTiming(start, stage);
                 return true;
             }
         });
@@ -869,7 +873,7 @@ public final class MainActivity extends AppCompatActivity {
         if (mapTransfer.isBusy()) button("Voir ou suspendre le transfert", this::mapTransferPage);
         button("Importer une carte .map", () -> {
             if (RecordingService.isRunning() || mapTransfer.isBusy()) { message("Préparation indisponible", "Termine l’enregistrement ou le transfert en cours."); return; }
-            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT_MAP);
+            importMap.launch(new String[]{"*/*"});
         });
         paragraph("Fond vectoriel Mapsforge · © OpenStreetMap contributors · licence ODbL");
         button("Autorisations et batterie", () -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))));
@@ -903,7 +907,7 @@ public final class MainActivity extends AppCompatActivity {
         boolean registered;
         final Runnable timeout = () -> finish("Vérification interrompue", "Le NUC ou le réseau mobile n’a pas répondu dans le délai de vérification.");
         final ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
-            @Override public void onAvailable(Network network) {
+            @Override public void onAvailable(@NonNull Network network) {
                 if (cancelled.get() || destroyed || !started.compareAndSet(false, true)) return;
                 io.execute(() -> check(network));
             }
@@ -986,21 +990,16 @@ public final class MainActivity extends AppCompatActivity {
     }
     private void renderTransferProgress(MapTransfer.State state) {
         if (destroyed || mapProgressText == null) return;
-        String count = state.bytes > 0 ? "\n" + state.bytes / 1048576 + " Mio" + (state.total > 0 ? " / " + state.total / 1048576 + " Mio" : "") : "";
-        mapProgressText.setText(state.message + count);
+        String count = state.bytes > 0 ? (state.total > 0
+                ? getString(R.string.transfer_size_total, state.bytes / 1048576, state.total / 1048576)
+                : getString(R.string.transfer_size, state.bytes / 1048576)) : "";
+        mapProgressText.setText(getString(R.string.transfer_message, state.message, count));
         if (transferPauseButton != null) transferPauseButton.setEnabled(state.busy);
         if (transferResumeButton != null) transferResumeButton.setEnabled(!state.busy);
         if (mapProgress != null) {
             mapProgress.setIndeterminate(state.busy && state.total <= 0);
             mapProgress.setProgress(state.total > 0 ? (int) (state.bytes * 100 / state.total) : 0);
         }
-    }
-    @Override public void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        if (result != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-        if (request == IMPORT_MAP) prepareMap(uri);
-        if (request == EXPORT) exportTo(uri);
     }
     private void exportTo(Uri uri) {
         long[] selectedIds = exportSessionIds.clone();
