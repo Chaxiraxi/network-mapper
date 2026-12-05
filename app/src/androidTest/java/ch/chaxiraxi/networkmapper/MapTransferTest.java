@@ -35,6 +35,7 @@ public class MapTransferTest {
         File directory = Files.createTempDirectory(base.getCacheDir().toPath(), "map-transfer-").toFile();
         String preferencesName = directory.getName();
         Context isolated = new ContextWrapper(base) {
+            @Override public Context getApplicationContext() { return this; }
             @Override public File getFilesDir() { return directory; }
             @Override public SharedPreferences getSharedPreferences(String name, int mode) {
                 return base.getSharedPreferences(preferencesName + name, mode);

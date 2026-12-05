@@ -3,6 +3,7 @@ package ch.chaxiraxi.networkmapper;
 import android.content.Context;
 import android.os.SystemClock;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.room.*;
 import org.json.JSONObject;
 import java.util.List;
@@ -95,11 +96,11 @@ public final class Store {
         }
         return sessions;
     }
-    public Session session(long sessionId) { return database.dao().session(sessionId); }
+    @Nullable public Session session(long sessionId) { return database.dao().session(sessionId); }
     public List<Event> events(long sessionId) { return database.dao().events(sessionId); }
     long tripRevision(long sessionId) { return database.dao().tripRevision(sessionId); }
     List<Event> tripEvents(long sessionId, long revision) { return database.dao().tripEvents(sessionId, revision); }
-    Event observation(long sessionId, long id) { return database.dao().observation(sessionId, id); }
+    @Nullable Event observation(long sessionId, long id) { return database.dao().observation(sessionId, id); }
     public List<Event> recentEvents(long sessionId, int limit) { return database.dao().recentEvents(sessionId, limit); }
 
     /** Deletes a fixed selection atomically, including its observations through the foreign key. */
@@ -136,8 +137,11 @@ public final class Store {
 
     @Entity(tableName = "sessions")
     public static class Session {
+        // Room populates these fields when reading a session.
+        @SuppressWarnings("unused")
         @PrimaryKey(autoGenerate = true) public long id;
         public long startedUtc;
+        @SuppressWarnings("unused")
         public long endedUtc;
         @Ignore public long recordedDurationMs;
         @NonNull public String status = "active";
@@ -148,6 +152,8 @@ public final class Store {
             parentColumns = "id", childColumns = "sessionId", onDelete = ForeignKey.CASCADE),
             indices = {@Index(value = {"sessionId", "elapsedNanos"}), @Index(value = {"sessionId", "kind"})})
     public static class Event {
+        // Room populates the generated ID when reading an observation.
+        @SuppressWarnings("unused")
         @PrimaryKey(autoGenerate = true) public long id;
         public long sessionId;
         public long utc;
@@ -160,22 +166,24 @@ public final class Store {
         }
     }
 
+    // Room generates the implementation at build time.
+    @SuppressWarnings("unused")
     @Dao
     public interface Queries {
         @Insert long insertSession(Session session);
-        @Insert long insertEvent(Event event);
-        @Query("SELECT * FROM sessions WHERE status = 'active' ORDER BY id DESC LIMIT 1") Session active();
+        @Insert void insertEvent(Event event);
+        @Query("SELECT * FROM sessions WHERE status = 'active' ORDER BY id DESC LIMIT 1") @Nullable Session active();
         @Query("SELECT * FROM sessions ORDER BY id DESC") List<Session> sessions();
-        @Query("SELECT * FROM sessions WHERE id = :sessionId") Session session(long sessionId);
+        @Query("SELECT * FROM sessions WHERE id = :sessionId") @Nullable Session session(long sessionId);
         @Query("SELECT * FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos, id") List<Event> events(long sessionId);
         @Query("SELECT COALESCE(MAX(id), 0) FROM events WHERE sessionId = :sessionId") long tripRevision(long sessionId);
         @Query("SELECT * FROM events WHERE sessionId = :sessionId AND id <= :revision ORDER BY elapsedNanos, id") List<Event> tripEvents(long sessionId, long revision);
-        @Query("SELECT * FROM events WHERE sessionId = :sessionId AND id = :id") Event observation(long sessionId, long id);
+        @Query("SELECT * FROM events WHERE sessionId = :sessionId AND id = :id") @Nullable Event observation(long sessionId, long id);
         @Query("SELECT * FROM (SELECT * FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos DESC, id DESC LIMIT :limit) ORDER BY elapsedNanos, id") List<Event> recentEvents(long sessionId, int limit);
         @Query("UPDATE sessions SET endedUtc = :end, status = :status, profile = :profile WHERE id = :id AND status = 'active'") void finish(long id, long end, String status, String profile);
-        @Query("SELECT utc FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos DESC, id DESC LIMIT 1") Long lastEventUtc(long sessionId);
-        @Query("SELECT MAX(elapsedNanos) FROM events WHERE sessionId = :sessionId") Long lastEventElapsedNanos(long sessionId);
-        @Query("SELECT (MAX(elapsedNanos) - MIN(elapsedNanos))/1000000 FROM events WHERE sessionId = :sessionId") Long recordedDurationMs(long sessionId);
+        @Query("SELECT utc FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos DESC, id DESC LIMIT 1") @Nullable Long lastEventUtc(long sessionId);
+        @Query("SELECT MAX(elapsedNanos) FROM events WHERE sessionId = :sessionId") @Nullable Long lastEventElapsedNanos(long sessionId);
+        @Query("SELECT (MAX(elapsedNanos) - MIN(elapsedNanos))/1000000 FROM events WHERE sessionId = :sessionId") @Nullable Long recordedDurationMs(long sessionId);
         @Query("SELECT COUNT(*) FROM sessions WHERE id IN (:ids) AND status = 'active'") int activeCount(List<Long> ids);
         @Query("DELETE FROM sessions WHERE id IN (:ids) AND status != 'active'") int deleteSessions(List<Long> ids);
     }

@@ -3,12 +3,14 @@ package ch.chaxiraxi.networkmapper;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileFilter;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
@@ -17,11 +19,14 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 /** Disposable, private cache. The Room database owns the original observations. */
 final class TripCache {
+    private static final Logger LOG = Logger.getLogger(TripCache.class.getName());
     private static final int VERSION = 1;
     static final long MAX_BYTES = 64L * 1024 * 1024;
     private final File directory;
@@ -56,7 +61,7 @@ final class TripCache {
         File file = file(key);
         if (!file.isFile()) return null;
         if (file.length() > limit) {
-            file.delete();
+            delete(file);
             return null;
         }
         try (ObjectInputStream in = new ObjectInputStream(new GZIPInputStream(new BufferedInputStream(Files.newInputStream(file.toPath()))))) {
@@ -64,13 +69,17 @@ final class TripCache {
             trip = (TripPresentation) in.readObject();
             // Consume the trailer so gzip validates the checksum.
             if (trip == null || in.read() != -1) throw new IOException("Invalid cached trip");
-            file.setLastModified(System.currentTimeMillis());
-            remember(key, trip);
-            return trip;
-        } catch (IOException | ClassNotFoundException | ClassCastException invalid) {
-            file.delete();
+        } catch (IOException | ClassNotFoundException | ClassCastException | SecurityException invalid) {
+            delete(file);
             return null;
         }
+        try {
+            Files.setLastModifiedTime(file.toPath(), FileTime.fromMillis(System.currentTimeMillis()));
+        } catch (IOException | SecurityException error) {
+            LOG.log(Level.FINE, "Could not update trip cache access time", error);
+        }
+        remember(key, trip);
+        return trip;
     }
 
     synchronized void put(String key, boolean finished, TripPresentation trip, BooleanSupplier current) {
@@ -89,19 +98,20 @@ final class TripCache {
             if (temporary.length() > limit) return;
             Files.move(temporary.toPath(), file(key).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             trim();
-        } catch (IOException ignored) {
+        } catch (IOException | SecurityException ignored) {
             // A low-space or interrupted write must not affect the trip screen.
         } finally {
-            if (temporary != null) temporary.delete();
+            if (temporary != null) delete(temporary);
         }
     }
 
     synchronized void remove(List<Long> ids) {
         File[] files = entries();
-        for (long id : ids) {
+        for (Long id : ids) {
+            if (id == null) continue;
             String prefix = id + "-";
             memory.keySet().removeIf(key -> key.startsWith(prefix));
-            for (File file : files) if (file.getName().startsWith(prefix)) file.delete();
+            for (File file : files) if (file.getName().startsWith(prefix)) delete(file);
         }
     }
 
@@ -113,15 +123,34 @@ final class TripCache {
     private File file(String key) { return new File(directory, key + ".trip"); }
 
     private File[] entries() {
-        File[] files = directory.listFiles(file -> file.getName().endsWith(".trip"));
-        return files == null ? new File[0] : files;
+        return filesMatching(file -> file.getName().endsWith(".trip"));
+    }
+
+    private File[] filesMatching(FileFilter filter) {
+        try {
+            File[] files = directory.listFiles(filter);
+            if (files != null) return files;
+        } catch (SecurityException error) {
+            LOG.log(Level.FINE, "Could not list trip cache files", error);
+        }
+        return new File[0];
+    }
+
+    private static boolean delete(File file) {
+        try {
+            return Files.deleteIfExists(file.toPath());
+        } catch (IOException | SecurityException error) {
+            LOG.log(Level.FINE, "Could not delete trip cache file", error);
+            return false;
+        }
     }
 
     private void cleanInterruptedWrites() {
         if (initialized) return;
         initialized = true;
-        File[] temporary = directory.listFiles(file -> file.getName().startsWith("trip-") && file.getName().endsWith(".tmp"));
-        if (temporary != null) for (File file : temporary) file.delete();
+        for (File file : filesMatching(entry -> entry.getName().startsWith("trip-") && entry.getName().endsWith(".tmp"))) {
+            delete(file);
+        }
     }
 
     private void trim() {
@@ -132,7 +161,7 @@ final class TripCache {
         for (File file : files) {
             if (bytes <= limit) break;
             long length = file.length();
-            if (file.delete()) bytes -= length;
+            if (delete(file)) bytes -= length;
         }
     }
 }

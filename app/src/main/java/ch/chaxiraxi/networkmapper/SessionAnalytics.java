@@ -2,6 +2,8 @@ package ch.chaxiraxi.networkmapper;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.Serial;
+import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -30,7 +32,8 @@ final class SessionAnalytics {
         final List<Double> upload = new ArrayList<>();
     }
 
-    static final class SpatialCell implements java.io.Serializable {
+    static final class SpatialCell implements Serializable {
+        @Serial
         private static final long serialVersionUID = 1L;
         final String key;
         final double latitude;
@@ -41,15 +44,15 @@ final class SessionAnalytics {
         long outageMs;
         private final Set<Long> sessions = new HashSet<>();
         private final Set<Long> incidentSessions = new HashSet<>();
-        SpatialCell(SpatialCell cell) {
-            key = cell.key;
-            latitude = cell.latitude;
-            longitude = cell.longitude;
+        SpatialCell(String key, double latitude, double longitude) {
+            this.key = key;
+            this.latitude = latitude;
+            this.longitude = longitude;
         }
         SpatialCell(long x, long y) {
-            key = x + "/" + y;
-            latitude = GRID_LATITUDE + Math.toDegrees((y + .5) * GRID_METRES / EARTH_RADIUS_M);
-            longitude = GRID_LONGITUDE + Math.toDegrees((x + .5) * GRID_METRES / (EARTH_RADIUS_M * LONGITUDE_SCALE));
+            this(x + "/" + y,
+                    GRID_LATITUDE + Math.toDegrees((y + .5) * GRID_METRES / EARTH_RADIUS_M),
+                    GRID_LONGITUDE + Math.toDegrees((x + .5) * GRID_METRES / (EARTH_RADIUS_M * LONGITUDE_SCALE)));
         }
     }
 
@@ -84,8 +87,12 @@ final class SessionAnalytics {
         final long start;
         final long end;
         final JSONObject context;
-        Frame(long start, long end, JSONObject context) {
-            this.start = start; this.end = end; this.context = context;
+        final Group group;
+        Frame(long start, long end, JSONObject context, Group group) {
+            this.start = start;
+            this.end = end;
+            this.context = context;
+            this.group = group;
         }
     }
 
@@ -103,14 +110,14 @@ final class SessionAnalytics {
     final List<long[]> loads;
     private final List<long[]> measured = new ArrayList<>();
     private final List<long[]> measuredDown = new ArrayList<>();
-    long totalMs;
-    long collectionMs;
-    long observedMs;
-    long outageMs;
+    final long totalMs;
+    final long collectionMs;
+    final long observedMs;
+    final long outageMs;
     long maximumOutageMs;
     long roamingMs;
     long transferredBytes;
-    int outageCount;
+    final int outageCount;
     int partialTests;
     double distanceM;
     int firstBattery = -1;
@@ -172,10 +179,10 @@ final class SessionAnalytics {
                     if (previousSample != null && item.time > previousSample.time
                             && item.time - previousSample.time <= FRESHNESS_MS
                             && matches(previousSample.data, operatorFilter, technologyFilter)) {
-                        Frame frame = new Frame(previousSample.time, item.time, previousSample.data);
+                        Group group = operators.computeIfAbsent(operator(previousSample.data), ignored -> new Group());
+                        Frame frame = new Frame(previousSample.time, item.time, previousSample.data, group);
                         frames.add(frame);
                         collection.add(new long[]{frame.start, frame.end});
-                        operators.computeIfAbsent(operator(frame.context), ignored -> new Group());
                         if (!hasStateEvents) {
                             String state = previousSample.data.optString("status", "unknown");
                             if (knownState(state)) known.add(new long[]{frame.start, frame.end});
@@ -298,12 +305,12 @@ final class SessionAnalytics {
             while (knownCursor < measured.size() && measured.get(knownCursor)[1] <= frame.start) knownCursor++;
             while (downCursor < measuredDown.size() && measuredDown.get(downCursor)[1] <= frame.start) downCursor++;
             while (collectionCursor < available.size() && available.get(collectionCursor)[1] <= frame.start) collectionCursor++;
-            Group group = operators.get(operator(frame.context));
+            Group group = frame.group;
             long collected = overlap(available, collectionCursor, frame.start, frame.end);
             group.millis += collected;
             if (collected > 0) group.samples++;
             String technology = technology(frame.context);
-            technologies.put(technology, technologies.getOrDefault(technology, 0L) + collected);
+            technologies.merge(technology, collected, Long::sum);
             if (frame.context.optBoolean("roaming")) roamingMs += collected;
             group.observedMs += overlap(measured, knownCursor, frame.start, frame.end);
             group.outageMs += overlap(measuredDown, downCursor, frame.start, frame.end);
@@ -599,19 +606,22 @@ final class SessionAnalytics {
         }
         if (!speedCadences.isEmpty()) report.append("\nIntervalle des cycles de débit  ").append(cadences(speedCadences));
         report.append("\nItinérance  ").append(duration(roamingMs));
-        for (String technology : technologies.keySet()) report.append("\n").append(technology).append("  ").append(duration(technologies.get(technology)));
+        for (Map.Entry<String, Long> entry : technologies.entrySet()) {
+            report.append("\n").append(entry.getKey()).append("  ").append(duration(entry.getValue()));
+        }
         report.append("\nDébit descendant médian  ").append(rate(median(downloads)));
         report.append("\nDébit montant médian  ").append(rate(median(uploads)));
         report.append("\nPhases complètes  ").append(downloads.size() + uploads.size()).append(" · partielles  ").append(partialTests);
         report.append("\nDonnées utiles des transferts  ").append(String.format(Locale.FRANCE, "%.1f Mio", transferredBytes / 1048576.0));
         if (firstBattery >= 0) report.append("\nBatterie observée  ").append(firstBattery).append(" % → ").append(lastBattery).append(" %");
         if (!Double.isNaN(maxTemperature)) report.append(String.format(Locale.FRANCE, "\nTempérature maximale  %.1f °C · état thermique %d", maxTemperature, maxThermal));
-        for (String target : attempts.keySet()) {
-            int[] counts = attempts.get(target);
-            List<Double> values = latencies.getOrDefault(target, Collections.emptyList());
-            report.append("\n\n").append(target).append("\n").append(counts[0]).append(" sondes · ").append(counts[1]).append(" échecs")
+        for (Map.Entry<String, int[]> entry : attempts.entrySet()) {
+            int[] counts = entry.getValue();
+            List<Double> values = latencies.get(entry.getKey());
+            if (values == null) values = Collections.emptyList();
+            report.append("\n\n").append(entry.getKey()).append("\n").append(counts[0]).append(" sondes · ").append(counts[1]).append(" échecs")
                     .append(String.format(Locale.FRANCE, " (%.1f %%)", counts[1] * 100.0 / counts[0]))
-                    .append("\nMédiane ").append(ms(median(values))).append(" · P95 ").append(ms(percentile(values, .95)));
+                    .append("\nMédiane ").append(ms(median(values))).append(" · P95 ").append(ms(p95(values)));
         }
         for (Map.Entry<String, RadioSummary> entry : radioSummaries.entrySet()) {
             RadioSummary summary = entry.getValue();
@@ -649,11 +659,11 @@ final class SessionAnalytics {
         int middle = sorted.size() / 2;
         return sorted.size() % 2 == 0 ? (sorted.get(middle - 1) + sorted.get(middle)) / 2 : sorted.get(middle);
     }
-    static double percentile(List<Double> values, double quantile) {
+    private static double p95(List<Double> values) {
         if (values.isEmpty()) return Double.NaN;
         List<Double> sorted = new ArrayList<>(values);
         Collections.sort(sorted);
-        int index = Math.min(sorted.size() - 1, Math.max(0, (int) Math.ceil(sorted.size() * quantile) - 1));
+        int index = (int) Math.ceil(sorted.size() * .95) - 1;
         return sorted.get(index);
     }
     static String rate(double value) { return Double.isNaN(value) ? "—" : String.format(Locale.FRANCE, "%.2f Mbit/s", value); }

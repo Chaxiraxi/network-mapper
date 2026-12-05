@@ -2,6 +2,7 @@ package ch.chaxiraxi.networkmapper;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.Serial;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -17,6 +18,7 @@ import ch.chaxiraxi.networkmapper.SessionAnalytics.SpatialCell;
 
 /** The prepared values contain no Views, theme colors, or raw observation JSON. */
 final class TripPresentation implements Serializable {
+    @Serial
     private static final long serialVersionUID = 1L;
     static final String[] SIGNAL_FIELDS = {"rsrp", "ssRsrp", "signalDbm"};
     static final int CONNECTION = 0, LATENCY = 1, RATE = 2, SIGNAL = 3;
@@ -34,6 +36,7 @@ final class TripPresentation implements Serializable {
     boolean moreEvents;
 
     static final class Summary implements Serializable {
+        @Serial
         private static final long serialVersionUID = 1L;
         final String report, overview;
         final Set<String> operators = new LinkedHashSet<>(), technologies = new LinkedHashSet<>();
@@ -61,6 +64,7 @@ final class TripPresentation implements Serializable {
     }
 
     static final class Position implements Serializable {
+        @Serial
         private static final long serialVersionUID = 1L;
         final double latitude, longitude, accuracy;
         final long time;
@@ -76,6 +80,7 @@ final class TripPresentation implements Serializable {
     }
 
     static final class RouteSegment implements Serializable {
+        @Serial
         private static final long serialVersionUID = 1L;
         final int color, first;
         int last;
@@ -88,6 +93,7 @@ final class TripPresentation implements Serializable {
     }
 
     static final class Selection implements Serializable {
+        @Serial
         private static final long serialVersionUID = 1L;
         final long sessionId, eventId, utc, start, end;
         final String label, kind;
@@ -107,6 +113,7 @@ final class TripPresentation implements Serializable {
     }
 
     static final class Mark implements Serializable {
+        @Serial
         private static final long serialVersionUID = 1L;
         final int shape, row, color, size;
         final long start, end;
@@ -119,6 +126,7 @@ final class TripPresentation implements Serializable {
     }
 
     static final class Chart implements Serializable {
+        @Serial
         private static final long serialVersionUID = 1L;
         final long sessionId, begin, end;
         final List<Mark> marks = new ArrayList<>();
@@ -211,15 +219,20 @@ final class TripPresentation implements Serializable {
             boolean show = visible[i];
             int row = row(kind);
             boolean listEvent = kind.equals("connectivity") || kind.equals("throughput") || kind.equals("network");
-            Selection selection = null;
-            if ((show && row >= 0) || (listEvent && eventRows.size() < 200)) {
-                selection = new Selection(event, interval(event, events, outages));
-                if (show && row >= 0) chart.selections.get(row).add(selection);
+            boolean showOnChart = show && row >= 0;
+            boolean showInList = listEvent && eventRows.size() < 200;
+            if (showOnChart || showInList) {
+                Selection selection = new Selection(event, interval(event, events, outages));
+                if (showInList) eventRows.add(selection);
+                if (showOnChart) {
+                    chart.selections.get(row).add(selection);
+                    if (row == RATE) {
+                        mark(BAR, RATE, data.optString("direction").equals("download") ? TEAL : BLUE,
+                                data.optBoolean("complete") ? 1 : 0, selection.start, selection.end, data.optDouble("mbps", 0), 0);
+                    }
+                }
             }
-            if (listEvent) {
-                if (eventRows.size() < 200) eventRows.add(selection);
-                else moreEvents = true;
-            }
+            if (listEvent && !showInList) moreEvents = true;
             switch (kind) {
                 case "connectivity":
                     connection = data.optString("state", "unknown");
@@ -254,10 +267,6 @@ final class TripPresentation implements Serializable {
                     break;
                 case "probe":
                     if (show) addProbe(event, probes, maximumProbeGap, coverage.loads);
-                    break;
-                case "throughput":
-                    if (show) mark(BAR, RATE, data.optString("direction").equals("download") ? TEAL : BLUE,
-                            data.optBoolean("complete") ? 1 : 0, selection.start, selection.end, data.optDouble("mbps", 0), 0);
                     break;
                 default:
                     break;
@@ -420,7 +429,7 @@ final class TripPresentation implements Serializable {
         Map<String, SpatialCell> cells = new LinkedHashMap<>();
         for (TripPresentation trip : trips) for (SpatialCell source : trip.cells) {
             checkCancelled();
-            SpatialCell target = cells.computeIfAbsent(source.key, ignored -> new SpatialCell(source));
+            SpatialCell target = cells.computeIfAbsent(source.key, ignored -> new SpatialCell(source.key, source.latitude, source.longitude));
             target.visits += source.visits;
             target.incidentVisits += source.incidentVisits;
             target.outageMs += source.outageMs;
