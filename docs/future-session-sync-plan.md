@@ -84,12 +84,12 @@ Le même utilisateur peut envoyer des sessions depuis plusieurs téléphones. L�
 
 ### Routes
 
-| Route | Fonction et réponse |
-|---|---|
-| `GET /v1/me` | Retourne `userId` et `displayName` pour le jeton présenté |
-| `GET /v1/capabilities` | Ajoute `sessionStorage` avec `apiVersion: 1`, `incremental: true`, `maxBatchEvents` et `maxBatchBytes` |
-| `PUT /v1/sessions/{sessionUuid}` | Crée ou confirme les métadonnées de la session pour l’utilisateur authentifié |
-| `POST /v1/sessions/{sessionUuid}/events` | Enregistre un lot d’observations et confirme le dernier identifiant accepté |
+| Route                                    | Fonction et réponse                                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `GET /v1/me`                             | Retourne `userId` et `displayName` pour le jeton présenté                                              |
+| `GET /v1/capabilities`                   | Ajoute `sessionStorage` avec `apiVersion: 1`, `incremental: true`, `maxBatchEvents` et `maxBatchBytes` |
+| `PUT /v1/sessions/{sessionUuid}`         | Crée ou confirme les métadonnées de la session pour l’utilisateur authentifié                          |
+| `POST /v1/sessions/{sessionUuid}/events` | Enregistre un lot d’observations et confirme le dernier identifiant accepté                            |
 
 Les métadonnées comprennent la version du format, l’UUID, les heures de début et de fin, le statut de clôture, le profil de mesure et le dernier identifiant d’événement annoncé par le client.
 
