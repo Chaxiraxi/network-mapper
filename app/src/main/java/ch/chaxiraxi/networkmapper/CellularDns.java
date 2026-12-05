@@ -3,6 +3,9 @@ package ch.chaxiraxi.networkmapper;
 import android.net.DnsResolver;
 import android.net.Network;
 import android.os.CancellationSignal;
+
+import androidx.annotation.NonNull;
+
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.List;
@@ -28,19 +31,22 @@ final class CellularDns implements Dns {
         this.deadlineMs = deadlineMs;
     }
 
-    @Override public List<InetAddress> lookup(String hostname) throws UnknownHostException {
+    @Override @NonNull public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {
         CountDownLatch completed = new CountDownLatch(1);
         AtomicReference<List<InetAddress>> answer = new AtomicReference<>();
         AtomicReference<Throwable> error = new AtomicReference<>();
         CancellationSignal cancellation = new CancellationSignal();
         try {
-            DnsResolver.getInstance().query(network, hostname, DnsResolver.FLAG_EMPTY,
-                    CALLBACKS, cancellation, new DnsResolver.Callback<List<InetAddress>>() {
-                        @Override public void onAnswer(List<InetAddress> addresses, int rcode) {
+            // The replacement constructor requires Android 37 or a newer SDK extension.
+            @SuppressWarnings("deprecation")
+            DnsResolver resolver = DnsResolver.getInstance();
+            resolver.query(network, hostname, DnsResolver.FLAG_EMPTY,
+                    CALLBACKS, cancellation, new DnsResolver.Callback<>() {
+                        @Override public void onAnswer(@NonNull List<InetAddress> addresses, int rcode) {
                             if (rcode == 0) answer.set(addresses);
                             completed.countDown();
                         }
-                        @Override public void onError(DnsResolver.DnsException failure) {
+                        @Override public void onError(@NonNull DnsResolver.DnsException failure) {
                             error.set(failure);
                             completed.countDown();
                         }

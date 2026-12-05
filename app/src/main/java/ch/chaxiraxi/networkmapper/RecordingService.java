@@ -47,6 +47,8 @@ import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
 import android.util.Log;
 
+import androidx.annotation.NonNull;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -104,7 +106,7 @@ public class RecordingService extends Service {
     private ActiveSubscriptionCallback activeSubscriptionCallback;
 
     private final LocationListener locationListener = new LocationListener() {
-        @Override public void onLocationChanged(Location location) {
+        @Override public void onLocationChanged(@NonNull Location location) {
             if (sessionId == 0) return;
             if (position == null || location.getElapsedRealtimeNanos() > position.getElapsedRealtimeNanos()) {
                 position = new Location(location);
@@ -113,11 +115,11 @@ public class RecordingService extends Service {
             updateMeasurementContext();
         }
 
-        @Override public void onProviderEnabled(String provider) {
+        @Override public void onProviderEnabled(@NonNull String provider) {
             record("location_state", object("provider", provider, "enabled", true));
         }
 
-        @Override public void onProviderDisabled(String provider) {
+        @Override public void onProviderDisabled(@NonNull String provider) {
             record("location_state", object("provider", provider, "enabled", false));
         }
     };
@@ -222,7 +224,7 @@ public class RecordingService extends Service {
         } catch (RuntimeException error) {
             record("error", object("component", "service_start", "error", error.toString()));
             statusText = "Enregistrement interrompu : " + error.getClass().getSimpleName();
-            stopRecording("interrupted");
+            interruptRecording();
         }
     }
 
@@ -254,7 +256,7 @@ public class RecordingService extends Service {
                 configureSubscription();
                 if (!has(Manifest.permission.ACCESS_FINE_LOCATION) && !has(Manifest.permission.ACCESS_COARSE_LOCATION)) {
                     record("permission", object("permission", "location", "granted", false));
-                    stopRecording("interrupted");
+                    interruptRecording();
                     return;
                 }
                 refreshRadio(false);
@@ -326,7 +328,7 @@ public class RecordingService extends Service {
         }
         networkCallback = new ConnectivityManager.NetworkCallback() {
             private final int generation = networkGeneration;
-            @Override public void onAvailable(Network available) {
+            @Override public void onAvailable(@NonNull Network available) {
                 if (generation != networkGeneration || sessionId == 0) return;
                 network = available;
                 capabilities = null;
@@ -336,7 +338,7 @@ public class RecordingService extends Service {
                 updateMeasurementContext();
             }
 
-            @Override public void onCapabilitiesChanged(Network available, NetworkCapabilities changed) {
+            @Override public void onCapabilitiesChanged(@NonNull Network available, @NonNull NetworkCapabilities changed) {
                 if (generation != networkGeneration || sessionId == 0) return;
                 if (!available.equals(network)) return;
                 capabilities = changed;
@@ -347,7 +349,7 @@ public class RecordingService extends Service {
                 updateMeasurementContext();
             }
 
-            @Override public void onLinkPropertiesChanged(Network available, LinkProperties properties) {
+            @Override public void onLinkPropertiesChanged(@NonNull Network available, @NonNull LinkProperties properties) {
                 if (generation != networkGeneration || sessionId == 0) return;
                 if (!available.equals(network)) return;
                 record("network", object("state", "link", "networkHandle", available.getNetworkHandle(),
@@ -355,7 +357,7 @@ public class RecordingService extends Service {
                         "dnsServers", properties.getDnsServers().toString()));
             }
 
-            @Override public void onLost(Network lost) {
+            @Override public void onLost(@NonNull Network lost) {
                 if (generation != networkGeneration || sessionId == 0) return;
                 if (!lost.equals(network)) return;
                 network = null;
@@ -375,7 +377,7 @@ public class RecordingService extends Service {
                 record("network", object("state", "unavailable"));
             }
 
-            @Override public void onBlockedStatusChanged(Network selected, boolean blocked) {
+            @Override public void onBlockedStatusChanged(@NonNull Network selected, boolean blocked) {
                 if (generation != networkGeneration || sessionId == 0 || !selected.equals(network)) return;
                 networkBlocked = blocked;
                 record("network", object("state", "blocked_status", "networkHandle", selected.getNetworkHandle(),
@@ -396,15 +398,15 @@ public class RecordingService extends Service {
     private final class RadioCallback extends TelephonyCallback implements TelephonyCallback.ServiceStateListener,
             TelephonyCallback.SignalStrengthsListener, TelephonyCallback.DisplayInfoListener,
             TelephonyCallback.DataConnectionStateListener {
-        @Override public void onServiceStateChanged(ServiceState state) {
+        @Override public void onServiceStateChanged(@NonNull ServiceState state) {
             if (this != radioCallback) return;
             serviceState = state; refreshRadio(true);
         }
-        @Override public void onSignalStrengthsChanged(SignalStrength strength) {
+        @Override public void onSignalStrengthsChanged(@NonNull SignalStrength strength) {
             if (this != radioCallback) return;
             signal = strength; signalElapsed = SystemClock.elapsedRealtime(); refreshRadio(true);
         }
-        @Override public void onDisplayInfoChanged(TelephonyDisplayInfo info) {
+        @Override public void onDisplayInfoChanged(@NonNull TelephonyDisplayInfo info) {
             if (this != radioCallback) return;
             displayInfo = info; refreshRadio(true);
         }
@@ -416,7 +418,7 @@ public class RecordingService extends Service {
     }
 
     private final class CellCallback extends TelephonyCallback implements TelephonyCallback.CellInfoListener {
-        @Override public void onCellInfoChanged(List<CellInfo> info) {
+        @Override public void onCellInfoChanged(@NonNull List<CellInfo> info) {
             if (this != cellCallback) return;
             cells = info;
             refreshRadio(true);
@@ -613,8 +615,8 @@ public class RecordingService extends Service {
         if (engine != null) engine.setNetwork(null, snapshot());
     }
 
-    private void stopRecording(String status) {
-        stopRecording(status, latestStartId);
+    private void interruptRecording() {
+        stopRecording("interrupted", latestStartId);
     }
 
     private void stopRecording(String status, int stopStartId) {
@@ -656,7 +658,7 @@ public class RecordingService extends Service {
 
     @Override public void onDestroy() {
         worker.post(() -> {
-            if (sessionId != 0) stopRecording("interrupted");
+            if (sessionId != 0) interruptRecording();
             workerThread.quitSafely();
         });
         super.onDestroy();

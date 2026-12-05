@@ -10,9 +10,9 @@ final class MeasurementMath {
 
     static boolean validUploadCounters(long receivedBytes, long measuredBytes,
             long receiveDurationNanos, long measuredDurationNanos, long sentBytes) {
-        return receivedBytes >= 0 && receivedBytes <= sentBytes
+        return receivedBytes <= sentBytes
                 && measuredBytes >= 0 && measuredBytes <= receivedBytes
-                && receiveDurationNanos > 0 && measuredDurationNanos > 0
+                && measuredDurationNanos > 0
                 && measuredDurationNanos <= receiveDurationNanos;
     }
 }

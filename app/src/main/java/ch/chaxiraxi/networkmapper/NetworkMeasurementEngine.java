@@ -3,6 +3,10 @@ package ch.chaxiraxi.networkmapper;
 import android.content.Context;
 import android.net.Network;
 import android.os.SystemClock;
+import android.util.Log;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -11,28 +15,23 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.UUID;
-
-
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
-
-
 import okhttp3.Call;
-import okhttp3.Connection;
 import okhttp3.EventListener;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
@@ -46,6 +45,7 @@ import okio.BufferedSink;
 
 /** Measures only the explicitly supplied cellular Network, including DNS resolution. */
 public final class NetworkMeasurementEngine implements AutoCloseable {
+    private static final String TAG = "NetworkMeasurement";
     private static final long PROBE_DEADLINE_MS = 3000;
     private static final long WARMUP_NS = TimeUnit.SECONDS.toNanos(2);
     private static final long TRANSFER_NS = TimeUnit.SECONDS.toNanos(10);
@@ -75,8 +75,8 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
     private volatile String phase = "idle";
     private volatile String nucState = "not_configured";
     private volatile String cancellationReason = "network_changed";
-    private long lastProbeTick;
-    private long lastSpeedTick;
+    private long lastProbeTick = -1;
+    private long lastSpeedTick = -1;
     private long outageStart = -1;
     private long lastObservation;
     private volatile OkHttpClient probeClient;
@@ -101,12 +101,37 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         catch (Exception ignored) { }
         probeIntervalMs = profile.optLong("probeMs", settings.probeIntervalMs());
         speedIntervalMs = profile.optLong("speedMs", settings.speedIntervalMs());
-        clock.scheduleAtFixedRate(this::probeTick, 0, probeIntervalMs, TimeUnit.MILLISECONDS);
-        clock.scheduleAtFixedRate(this::speedTick, speedIntervalMs, speedIntervalMs, TimeUnit.MILLISECONDS);
+        if (probeIntervalMs <= 0 || speedIntervalMs <= 0) {
+            throw new IllegalArgumentException("Les intervalles de mesure doivent être positifs.");
+        }
+        long startMs = SystemClock.elapsedRealtime();
+        scheduleTick(this::probeTick, startMs, probeIntervalMs);
+        scheduleTick(this::speedTick, startMs + speedIntervalMs, speedIntervalMs);
+    }
+
+    private void scheduleTick(Runnable tick, long deadlineMs, long intervalMs) {
+        if (closed.get()) return;
+        long delayMs = Math.max(0, deadlineMs - SystemClock.elapsedRealtime());
+        clock.schedule(() -> {
+            if (closed.get()) return;
+            try {
+                tick.run();
+                long nextMs = nextDeadlineMs(deadlineMs, SystemClock.elapsedRealtime(), intervalMs);
+                scheduleTick(tick, nextMs, intervalMs);
+            } catch (RejectedExecutionException rejected) {
+                // Closing the session can shut down the scheduler or a measurement worker.
+                if (!closed.get()) throw rejected;
+            }
+        }, delayMs, TimeUnit.MILLISECONDS);
+    }
+
+    static long nextDeadlineMs(long deadlineMs, long nowMs, long intervalMs) {
+        // Keep the original cadence and skip any deadlines reached while the task was delayed.
+        long elapsedMs = Math.max(0, nowMs - deadlineMs);
+        return deadlineMs + (elapsedMs / intervalMs + 1) * intervalMs;
     }
 
     public String getConnectivityState() { return classifier.state(); }
-    public String getNucState() { return nucState; }
 
     public synchronized void setNetwork(Network selectedNetwork, JSONObject selectedContext) {
         setContext(selectedContext);
@@ -114,7 +139,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
     }
 
     public synchronized void setNetwork(Network selectedNetwork) {
-        if (closed.get() || (network == null ? selectedNetwork == null : network.equals(selectedNetwork))) {
+        if (closed.get() || Objects.equals(network, selectedNetwork)) {
             return;
         }
         network = selectedNetwork;
@@ -179,8 +204,8 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
     private void probeTick() {
         if (closed.get()) return;
         long now = SystemClock.elapsedRealtime();
-        if (now - lastProbeTick < Math.max(1, probeIntervalMs - 500)) return;
-        if (lastProbeTick != 0 && now - lastProbeTick > Math.max(5000, probeIntervalMs * 2 + 1000)) {
+        if (lastProbeTick >= 0 && now - lastProbeTick < Math.max(1, probeIntervalMs - 500)) return;
+        if (lastProbeTick >= 0 && now - lastProbeTick > Math.max(5000, probeIntervalMs * 2 + 1000)) {
             store.add(sessionId, "measurement_gap", json("fromElapsedMs", lastProbeTick,
                     "toElapsedMs", now, "kind", "probes"));
             String previous = classifier.state();
@@ -358,8 +383,8 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
     private void speedTick() {
         if (closed.get()) return;
         long now = SystemClock.elapsedRealtime();
-        if (now - lastSpeedTick < Math.max(1, speedIntervalMs - 500)) return;
-        if (lastSpeedTick != 0 && now - lastSpeedTick > speedIntervalMs + 5000) {
+        if (lastSpeedTick >= 0 && now - lastSpeedTick < Math.max(1, speedIntervalMs - 500)) return;
+        if (lastSpeedTick >= 0 && now - lastSpeedTick > speedIntervalMs + 5000) {
             store.add(sessionId, "speed_skipped", json("reason", "scheduler_gap", "fromElapsedMs", lastSpeedTick, "toElapsedMs", now));
         }
         lastSpeedTick = now;
@@ -534,7 +559,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         }
         @Override public MediaType contentType() { return MediaType.get("application/octet-stream"); }
         @Override public boolean isOneShot() { return true; }
-        @Override public void writeTo(BufferedSink sink) throws IOException {
+        @Override public void writeTo(@NonNull BufferedSink sink) throws IOException {
             byte[] buffer = new byte[65536];
             new Random().nextBytes(buffer);
             counter.start();
@@ -553,7 +578,6 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         final String direction;
         final int streamId;
         long startNs;
-        long lastNs;
         long bytes;
         long measuredBytes;
         long lastTickNs;
@@ -566,7 +590,6 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             long now = SystemClock.elapsedRealtimeNanos();
             bytes += count;
             if (now - startNs >= WARMUP_NS && now - startNs <= TRANSFER_NS) measuredBytes += count;
-            lastNs = now;
             if (now - lastTickNs >= TimeUnit.SECONDS.toNanos(1)) {
                 store.add(sessionId, "throughput_tick", json("testId", testId, "direction", direction,
                         "streamId", streamId, "bytes", bytes, "elapsedMs", TimeUnit.NANOSECONDS.toMillis(now - startNs),
@@ -621,8 +644,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
 
     private static String readLimited(ResponseBody body, int maximum) throws IOException {
         okio.Buffer buffer = new okio.Buffer();
-        long count;
-        while ((count = body.source().read(buffer, Math.min(8192, maximum + 1L - buffer.size()))) != -1) {
+        while (body.source().read(buffer, Math.min(8192, maximum + 1L - buffer.size())) != -1) {
             if (buffer.size() > maximum) throw new IOException("Réponse JSON trop volumineuse");
         }
         return buffer.readUtf8();
@@ -653,8 +675,12 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         speedWorker.shutdownNow();
         streamWorkers.shutdownNow();
         try {
-            speedWorker.awaitTermination(2, TimeUnit.SECONDS);
-            roundWorker.awaitTermination(1, TimeUnit.SECONDS);
+            if (!speedWorker.awaitTermination(2, TimeUnit.SECONDS)) {
+                Log.w(TAG, "Le worker de débit ne s’arrête pas dans le délai imparti.");
+            }
+            if (!roundWorker.awaitTermination(1, TimeUnit.SECONDS)) {
+                Log.w(TAG, "Le worker de sondes ne s’arrête pas dans le délai imparti.");
+            }
         } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         synchronized (clients) { clients.clear(); }
     }
@@ -705,15 +731,15 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         long callStart, dnsStart, tcpStart, tlsStart;
         long dns = -1, tcp = -1, tls = -1, firstByte = -1;
         boolean reused = true;
-        @Override public void callStart(Call call) { callStart = SystemClock.elapsedRealtimeNanos(); }
-        @Override public void dnsStart(Call call, String domainName) { dnsStart = SystemClock.elapsedRealtimeNanos(); }
-        @Override public void dnsEnd(Call call, String domainName, List<InetAddress> addresses) { dns = SystemClock.elapsedRealtimeNanos() - dnsStart; }
-        @Override public void connectStart(Call call, java.net.InetSocketAddress address, java.net.Proxy proxy) {
+        @Override public void callStart(@NonNull Call call) { callStart = SystemClock.elapsedRealtimeNanos(); }
+        @Override public void dnsStart(@NonNull Call call, @NonNull String domainName) { dnsStart = SystemClock.elapsedRealtimeNanos(); }
+        @Override public void dnsEnd(@NonNull Call call, @NonNull String domainName, @NonNull List<InetAddress> addresses) { dns = SystemClock.elapsedRealtimeNanos() - dnsStart; }
+        @Override public void connectStart(@NonNull Call call, @NonNull java.net.InetSocketAddress address, @NonNull java.net.Proxy proxy) {
             reused = false; tcpStart = SystemClock.elapsedRealtimeNanos();
         }
-        @Override public void secureConnectStart(Call call) { tlsStart = SystemClock.elapsedRealtimeNanos(); tcp = tlsStart - tcpStart; }
-        @Override public void secureConnectEnd(Call call, okhttp3.Handshake handshake) { tls = SystemClock.elapsedRealtimeNanos() - tlsStart; }
-        @Override public void responseHeadersStart(Call call) { firstByte = SystemClock.elapsedRealtimeNanos() - callStart; }
+        @Override public void secureConnectStart(@NonNull Call call) { tlsStart = SystemClock.elapsedRealtimeNanos(); tcp = tlsStart - tcpStart; }
+        @Override public void secureConnectEnd(@NonNull Call call, @Nullable okhttp3.Handshake handshake) { tls = SystemClock.elapsedRealtimeNanos() - tlsStart; }
+        @Override public void responseHeadersStart(@NonNull Call call) { firstByte = SystemClock.elapsedRealtimeNanos() - callStart; }
         void write(JSONObject result) {
             put(result, "dnsMs", milliseconds(dns)); put(result, "tcpMs", milliseconds(tcp));
             put(result, "tlsMs", milliseconds(tls)); put(result, "ttfbMs", milliseconds(firstByte));
