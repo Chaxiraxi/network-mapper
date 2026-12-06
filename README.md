@@ -1,3 +1,5 @@
+![Logo Network Mapper, carte d’un trajet colorée selon la connexion mobile et graphiques de latence, de débit et de signal](docs/network-mapper-banner.webp)
+
 # Network Mapper
 
 Network Mapper est une application Android qui enregistre la qualité de ta connexion mobile le long d’un trajet. Retrouve sur la carte les endroits où la connexion répond, ralentit ou se coupe, puis compare plusieurs passages au même endroit.
@@ -5,6 +7,14 @@ Network Mapper est une application Android qui enregistre la qualité de ta conn
 ## Installer l’application
 
 [Télécharger l’APK depuis la dernière version GitHub](https://github.com/Chaxiraxi/network-mapper/releases/latest) sur un téléphone sous Android 16 ou ultérieur. Ouvre le fichier APK pour installer l’application ou mettre à jour une installation existante.
+
+## Aperçu de l’application
+
+| Historique | Carte du trajet | Chronologie des mesures |
+| --- | --- | --- |
+| <img src="docs/screenshots/trajets.png" width="240" alt="Historique de trois trajets fictifs enregistrés dans Network Mapper"> | <img src="docs/screenshots/carte.png" width="240" alt="Carte d’un trajet fictif à Monaco, avec les segments colorés selon l’état de la connexion et les zones de coupure"> | <img src="docs/screenshots/chronologie.png" width="240" alt="Graphiques de la connexion, de la latence HTTPS, du débit montant et descendant et du signal mobile"> |
+
+Les captures utilisent des trajets et des mesures fictifs. Fond cartographique © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
 ## Enregistrer un trajet
 
