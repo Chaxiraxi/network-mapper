@@ -5,11 +5,29 @@ import android.os.SystemClock;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.room.*;
+import androidx.room.migration.Migration;
+import androidx.sqlite.db.SupportSQLiteDatabase;
 import org.json.JSONObject;
+import java.util.Iterator;
 import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.UUID;
 
 /** Durable observations. Call database methods on a worker thread. */
 public final class Store {
+    private static final int EXPORT_BATCH_SIZE = 500;
+    private static final Migration MIGRATION_1_2 = new Migration(1, 2) {
+        @Override public void migrate(@NonNull SupportSQLiteDatabase database) {
+            database.execSQL("ALTER TABLE sessions ADD COLUMN uuid TEXT NOT NULL DEFAULT ''");
+            // Generate an RFC 4122 version 4 UUID for each row without changing its local ID.
+            database.execSQL("UPDATE sessions SET uuid = lower(hex(randomblob(4)) || '-' || "
+                    + "hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || "
+                    + "substr('89ab', (random() & 3) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || "
+                    + "hex(randomblob(6)))");
+            database.execSQL("CREATE UNIQUE INDEX index_sessions_uuid ON sessions (uuid)");
+            database.execSQL("CREATE INDEX index_events_sessionId_id ON events (sessionId, id)");
+        }
+    };
     private static volatile Store instance;
     private final Database database;
     private final Settings settings;
@@ -19,7 +37,8 @@ public final class Store {
         settings = new Settings(context);
         tripCache = new TripCache(new java.io.File(context.getCacheDir(), "trip-presentations"));
         database = Room.databaseBuilder(context.getApplicationContext(), Database.class,
-                "network-mapper.db").setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING).build();
+                "network-mapper.db").addMigrations(MIGRATION_1_2)
+                .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING).build();
     }
 
     public static Store get(Context context) {
@@ -97,11 +116,98 @@ public final class Store {
         return sessions;
     }
     @Nullable public Session session(long sessionId) { return database.dao().session(sessionId); }
+    @Nullable Session sessionByUuid(String uuid) { return database.dao().sessionByUuid(uuid); }
     public List<Event> events(long sessionId) { return database.dao().events(sessionId); }
+    int eventCount(long sessionId) { return database.dao().eventCount(sessionId); }
     long tripRevision(long sessionId) { return database.dao().tripRevision(sessionId); }
+    InvalidationTracker tripInvalidationTracker() { return database.getInvalidationTracker(); }
+    TripHead tripHead(long sessionId) {
+        return database.runInTransaction(() -> new TripHead(session(sessionId), tripRevision(sessionId)));
+    }
     List<Event> tripEvents(long sessionId, long revision) { return database.dao().tripEvents(sessionId, revision); }
+    List<Event> tripEventsAfter(long sessionId, long afterExclusive, long throughInclusive) {
+        return database.dao().tripEventsAfter(sessionId, afterExclusive, throughInclusive);
+    }
     @Nullable Event observation(long sessionId, long id) { return database.dao().observation(sessionId, id); }
     public List<Event> recentEvents(long sessionId, int limit) { return database.dao().recentEvents(sessionId, limit); }
+
+    Iterable<Event> exportEvents(long sessionId) {
+        long revision = tripRevision(sessionId);
+        return () -> new Iterator<Event>() {
+            private List<Event> batch = List.of();
+            private int index;
+            private boolean lastBatch;
+            private long lastElapsed = Long.MIN_VALUE;
+            private long lastId;
+
+            @Override public boolean hasNext() {
+                if (index < batch.size()) return true;
+                if (lastBatch) return verifyEnd();
+                batch = database.dao().exportEvents(sessionId, revision, lastElapsed, lastId, EXPORT_BATCH_SIZE);
+                index = 0;
+                lastBatch = batch.size() < EXPORT_BATCH_SIZE;
+                return !batch.isEmpty() || verifyEnd();
+            }
+
+            private boolean verifyEnd() {
+                TripHead current = tripHead(sessionId);
+                if (current.session == null || current.revision < revision) {
+                    throw new IllegalStateException("Trajet supprimé ou remplacé pendant l’export. Relance l’export.");
+                }
+                return false;
+            }
+
+            @Override public Event next() {
+                if (!hasNext()) throw new NoSuchElementException();
+                Event event = batch.get(index++);
+                lastElapsed = event.elapsedNanos;
+                lastId = event.id;
+                return event;
+            }
+        };
+    }
+
+    /** Imports one closed session and its observations atomically, assigning fresh local IDs. */
+    synchronized long importSession(Session incoming, Iterable<Event> events, boolean replace) {
+        if (!"completed".equals(incoming.status) && !"interrupted".equals(incoming.status)) {
+            throw new IllegalArgumentException("Seuls les trajets terminés ou interrompus peuvent être importés.");
+        }
+        if (incoming.uuid == null || incoming.uuid.isEmpty()) {
+            throw new IllegalArgumentException("Le trajet à importer doit avoir un UUID.");
+        }
+        long[] replacedId = {0};
+        long importedId = database.runInTransaction(() -> {
+            Queries dao = database.dao();
+            Session existing = dao.sessionByUuid(incoming.uuid);
+            if (dao.active() != null) {
+                throw new IllegalStateException("Termine l’enregistrement avant d’importer des trajets.");
+            }
+            if (existing != null) {
+                if (!replace) throw new IllegalStateException("Ce trajet existe déjà.");
+                dao.deleteSessions(List.of(existing.id));
+                replacedId[0] = existing.id;
+            }
+            Session session = new Session();
+            session.uuid = incoming.uuid;
+            session.startedUtc = incoming.startedUtc;
+            session.endedUtc = incoming.endedUtc;
+            session.status = incoming.status;
+            session.profile = incoming.profile;
+            long sessionId = dao.insertSession(session);
+            for (Event incomingEvent : events) {
+                Event event = new Event();
+                event.sessionId = sessionId;
+                event.utc = incomingEvent.utc;
+                event.elapsedNanos = incomingEvent.elapsedNanos;
+                event.kind = incomingEvent.kind;
+                event.json = incomingEvent.json;
+                dao.insertEvent(event);
+            }
+            return sessionId;
+        });
+        if (replacedId[0] > 0) tripCache.remove(List.of(replacedId[0]));
+        return importedId;
+    }
 
     /** Deletes a fixed selection atomically, including its observations through the foreign key. */
     public synchronized int deleteSessions(List<Long> sessionIds) {
@@ -135,11 +241,22 @@ public final class Store {
         });
     }
 
-    @Entity(tableName = "sessions")
+    static final class TripHead {
+        @Nullable final Session session;
+        final long revision;
+
+        TripHead(@Nullable Session session, long revision) {
+            this.session = session;
+            this.revision = revision;
+        }
+    }
+
+    @Entity(tableName = "sessions", indices = @Index(value = "uuid", unique = true))
     public static class Session {
         // Room populates these fields when reading a session.
         @SuppressWarnings("unused")
         @PrimaryKey(autoGenerate = true) public long id;
+        @ColumnInfo(defaultValue = "''") @NonNull public String uuid = UUID.randomUUID().toString();
         public long startedUtc;
         @SuppressWarnings("unused")
         public long endedUtc;
@@ -150,7 +267,8 @@ public final class Store {
 
     @Entity(tableName = "events", foreignKeys = @ForeignKey(entity = Session.class,
             parentColumns = "id", childColumns = "sessionId", onDelete = ForeignKey.CASCADE),
-            indices = {@Index(value = {"sessionId", "elapsedNanos"}), @Index(value = {"sessionId", "kind"})})
+            indices = {@Index(value = {"sessionId", "elapsedNanos"}), @Index(value = {"sessionId", "kind"}),
+                    @Index(value = {"sessionId", "id"})})
     public static class Event {
         // Room populates the generated ID when reading an observation.
         @SuppressWarnings("unused")
@@ -175,9 +293,16 @@ public final class Store {
         @Query("SELECT * FROM sessions WHERE status = 'active' ORDER BY id DESC LIMIT 1") @Nullable Session active();
         @Query("SELECT * FROM sessions ORDER BY id DESC") List<Session> sessions();
         @Query("SELECT * FROM sessions WHERE id = :sessionId") @Nullable Session session(long sessionId);
+        @Query("SELECT * FROM sessions WHERE uuid = :uuid") @Nullable Session sessionByUuid(String uuid);
         @Query("SELECT * FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos, id") List<Event> events(long sessionId);
+        @Query("SELECT COUNT(*) FROM events WHERE sessionId = :sessionId") int eventCount(long sessionId);
         @Query("SELECT COALESCE(MAX(id), 0) FROM events WHERE sessionId = :sessionId") long tripRevision(long sessionId);
         @Query("SELECT * FROM events WHERE sessionId = :sessionId AND id <= :revision ORDER BY elapsedNanos, id") List<Event> tripEvents(long sessionId, long revision);
+        @Query("SELECT * FROM events INDEXED BY index_events_sessionId_id WHERE sessionId = :sessionId AND id > :afterExclusive AND id <= :throughInclusive ORDER BY elapsedNanos, id")
+        List<Event> tripEventsAfter(long sessionId, long afterExclusive, long throughInclusive);
+        @Query("SELECT * FROM events WHERE sessionId = :sessionId AND id <= :revision AND elapsedNanos >= :afterElapsed "
+                + "AND (elapsedNanos != :afterElapsed OR id > :afterId) ORDER BY elapsedNanos, id LIMIT :limit")
+        List<Event> exportEvents(long sessionId, long revision, long afterElapsed, long afterId, int limit);
         @Query("SELECT * FROM events WHERE sessionId = :sessionId AND id = :id") @Nullable Event observation(long sessionId, long id);
         @Query("SELECT * FROM (SELECT * FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos DESC, id DESC LIMIT :limit) ORDER BY elapsedNanos, id") List<Event> recentEvents(long sessionId, int limit);
         @Query("UPDATE sessions SET endedUtc = :end, status = :status, profile = :profile WHERE id = :id AND status = 'active'") void finish(long id, long end, String status, String profile);
@@ -188,7 +313,7 @@ public final class Store {
         @Query("DELETE FROM sessions WHERE id IN (:ids) AND status != 'active'") int deleteSessions(List<Long> ids);
     }
 
-    @androidx.room.Database(entities = {Session.class, Event.class}, version = 1, exportSchema = false)
+    @androidx.room.Database(entities = {Session.class, Event.class}, version = 2, exportSchema = false)
     public abstract static class Database extends RoomDatabase {
         public abstract Queries dao();
     }

@@ -60,4 +60,24 @@ public class TripMapPanelTest {
                 new JSONObject().put("status", "outage")));
         assertArrayEquals(new long[]{0, 10000}, TripMapPanel.interval(outage, events));
     }
+
+    @Test public void latestValidGpsFixIsAvailableBeforeNextSampleAndDoesNotBridgeGpsLoss() throws Exception {
+        JSONObject first = new JSONObject().put("latitude", 46.1).put("longitude", 7.0);
+        JSONObject next = new JSONObject().put("latitude", 46.2).put("longitude", 7.0);
+        JSONObject raw = new JSONObject().put("latitude", 46.3).put("longitude", 7.0).put("measuredElapsedNanos", 4_000_000_000L);
+        JSONObject stale = new JSONObject().put("latitude", 46.4).put("longitude", 7.0).put("locationAgeMs", 4000);
+        List<Store.Event> events = Arrays.asList(event(1, "sample", 1000, first),
+                event(1, "sample", 2000, new JSONObject()), event(1, "sample", 3000, next),
+                event(1, "location", 4000, raw), event(1, "sample", 5000, stale));
+
+        SessionAnalytics.Input input = new SessionAnalytics.Input(events);
+        SessionAnalytics analytics = new SessionAnalytics(input, 4000, null, null);
+        TripPresentation trip = new TripPresentation(1, 0, new TripPresentation.Summary(analytics, input.ordered, null),
+                input, analytics, 4000, null, null);
+        assertEquals(46.3, trip.latestPosition.latitude, 0.00001);
+        assertEquals(2, trip.positions.size());
+        assertEquals(2, trip.route.size());
+        assertNotEquals(trip.positions.get(0).run, trip.positions.get(1).run);
+        assertEquals(5, trip.observationCount);
+    }
 }

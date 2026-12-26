@@ -27,7 +27,7 @@ import java.util.zip.GZIPOutputStream;
 /** Disposable, private cache. The Room database owns the original observations. */
 final class TripCache {
     private static final Logger LOG = Logger.getLogger(TripCache.class.getName());
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     static final long MAX_BYTES = 64L * 1024 * 1024;
     private final File directory;
     private final long limit;

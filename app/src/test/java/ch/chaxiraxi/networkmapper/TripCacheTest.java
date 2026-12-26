@@ -24,6 +24,9 @@ public class TripCacheTest {
         TripPresentation restored = new TripCache(directory).get(key, true);
         assertNotNull(restored);
         assertEquals(trip.summary.report, restored.summary.report);
+        assertEquals(trip.observationCount, restored.observationCount);
+        assertEquals(trip.recordedSpanMs, restored.recordedSpanMs);
+        assertEquals(trip.latestPosition.latitude, restored.latestPosition.latitude, 0);
         assertEquals(2, restored.positions.size());
         assertEquals(2, restored.route.size());
         assertEquals(TripPresentation.OUTAGE, restored.route.get(0).color);

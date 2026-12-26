@@ -15,4 +15,6 @@
     <string name="map_incident_zones">Zones avec incidents · mailles de 250 m · toucher pour comparer les passages</string>
     <string name="map_selection_no_position">%1$s · %2$s · aucune position récente associable</string>
     <string name="map_selection_position">%1$s · %2$s · précision GPS ±%3$d m</string>
+    <string name="import_apply_all">Appliquer pour tous</string>
+    <string name="map_recenter">Recentrer sur la position actuelle</string>
 </resources>

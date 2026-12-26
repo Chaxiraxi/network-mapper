@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -22,12 +23,14 @@ import org.mapsforge.map.android.graphics.AndroidGraphicFactory;
 import org.mapsforge.map.android.util.AndroidUtil;
 import org.mapsforge.map.android.view.MapView;
 import org.mapsforge.map.layer.Layer;
+import org.mapsforge.map.layer.GroupLayer;
 import org.mapsforge.map.layer.cache.TileCache;
 import org.mapsforge.map.layer.overlay.Circle;
 import org.mapsforge.map.layer.overlay.Polyline;
 import org.mapsforge.map.layer.overlay.Polygon;
 import org.mapsforge.map.reader.MapFile;
 import org.mapsforge.map.rendertheme.internal.MapsforgeThemes;
+import org.mapsforge.map.view.InputListener;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +38,7 @@ import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.concurrent.Executor;
 import java.util.LinkedHashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
 
 import static ch.chaxiraxi.networkmapper.TripPresentation.*;
@@ -42,18 +46,30 @@ import static ch.chaxiraxi.networkmapper.TripPresentation.*;
 /** Route and selected measurement intervals use the recorder's monotonic clock. */
 @SuppressLint("ViewConstructor") // Created in code with the trip data required for rendering.
 final class TripMapPanel extends LinearLayout {
+    private static final String LEGEND = "Vert · connecté    Orange · accès partiel    Rouge · coupure    Gris · inconnu";
     private final MapView map;
     private final Map<Long, TripPresentation> trips = new LinkedHashMap<>();
     private final List<Layer> selection = new ArrayList<>();
-    private final List<Layer> spatialLayers = new ArrayList<>();
+    private final GroupLayer routes = new GroupLayer();
+    private final GroupLayer spatial = new GroupLayer();
+    private Map<RouteSegment, Layer> routeLayers = new IdentityHashMap<>();
+    private Map<String, IncidentLayer> incidentLayers = new LinkedHashMap<>();
     private final TextView detail;
     private final TextView attribution;
+    private final CheckBox zones;
+    private final Button recenter;
     private final boolean dark;
+    private boolean following;
+    private boolean waitingForFirstPosition;
+    private long activeId;
+    private LatLong currentPosition;
     private boolean destroyed;
 
-    TripMapPanel(Context context, List<TripPresentation> trips, List<SessionAnalytics.SpatialCell> cells) {
+    TripMapPanel(Context context, List<TripPresentation> trips, List<SessionAnalytics.SpatialCell> cells,
+                 long activeId, Runnable clearSelected) {
         super(context);
-        for (TripPresentation trip : trips) this.trips.put(trip.chart.sessionId, trip);
+        this.activeId = activeId;
+        following = activeId > 0;
         setOrientation(VERTICAL);
         map = new MapView(context);
         dark = AppTheme.isDark(context);
@@ -78,23 +94,105 @@ final class TripMapPanel extends LinearLayout {
         addView(mapContainer, new LayoutParams(LayoutParams.MATCH_PARENT, dp(340)));
         attribution = label("Chargement du fond suisse hors ligne…", 11);
         addView(attribution);
-        detail = label("Vert · connecté    Orange · accès partiel    Rouge · coupure    Gris · inconnu", 12);
+        detail = label(LEGEND, 12);
         addView(detail);
-        addSpatialIncidents(cells);
+        recenter = new Button(context);
+        recenter.setAllCaps(false);
+        recenter.setText(R.string.map_recenter);
+        recenter.setOnClickListener(view -> {
+            following = true;
+            clearSelected.run();
+            clearSelection();
+            centerOnCurrentPosition();
+        });
+        recenter.setVisibility(following ? VISIBLE : GONE);
+        addView(recenter);
+        zones = new CheckBox(context);
+        zones.setText(R.string.map_incident_zones);
+        zones.setTextSize(12);
+        zones.setChecked(true);
+        zones.setOnCheckedChangeListener((button, checked) -> {
+            spatial.setVisible(checked);
+            map.getLayerManager().redrawLayers();
+        });
+        addView(zones);
+        map.getLayerManager().getLayers().add(spatial, false);
+        map.getLayerManager().getLayers().add(routes, false);
+        map.addInputListener(new InputListener() {
+            @Override public void onMoveEvent() { suspendFollowing(); }
+            @Override public void onZoomEvent() { waitingForFirstPosition = false; }
+        });
         Position first = null;
-        List<Layer> routes = new ArrayList<>();
-        int[] colors = palette(context);
         for (TripPresentation trip : trips) {
-            if (first == null && !trip.positions.isEmpty()) first = trip.positions.get(0);
-            for (RouteSegment segment : trip.route) {
-                Polyline path = line(colors[segment.color], 4);
-                path.setPoints(points(trip.positions, segment.first, segment.last + 1));
-                routes.add(path);
+            if (following && trip.chart.sessionId == activeId) {
+                first = trip.latestPosition;
+                break;
+            }
+            if (!following && !trip.positions.isEmpty()) {
+                first = trip.positions.get(0);
+                break;
             }
         }
-        map.getLayerManager().getLayers().addAll(routes);
         map.setCenter(first == null ? new LatLong(46.8, 8.2) : position(first));
         map.setZoomLevel((byte) (first == null ? 8 : 12));
+        waitingForFirstPosition = following && first == null;
+        update(trips, cells, activeId);
+    }
+
+    void update(List<TripPresentation> prepared, List<SessionAnalytics.SpatialCell> cells, long recordingId) {
+        trips.clear();
+        List<Layer> paths = new ArrayList<>();
+        Map<RouteSegment, Layer> retained = new IdentityHashMap<>();
+        int[] colors = palette(getContext());
+        for (TripPresentation trip : prepared) {
+            trips.put(trip.chart.sessionId, trip);
+            for (RouteSegment segment : trip.route) {
+                Layer layer = routeLayers.get(segment);
+                if (layer == null) {
+                    Polyline path = line(colors[segment.color], 4);
+                    path.setPoints(points(trip.positions, segment.first, segment.last + 1));
+                    layer = path;
+                }
+                retained.put(segment, layer);
+                paths.add(layer);
+            }
+        }
+        routeLayers = retained;
+        replaceLayers(routes, paths);
+        updateSpatialIncidents(cells);
+        activeId = recordingId;
+        recenter.setVisibility(activeId > 0 ? VISIBLE : GONE);
+        TripPresentation active = trips.get(activeId);
+        if (active == null) following = false;
+        else {
+            LatLong latest = active.latestPosition == null ? null : position(active.latestPosition);
+            recenter.setEnabled(latest != null);
+            if (latest != null && !latest.equals(currentPosition)) {
+                currentPosition = latest;
+                if (following) centerOnCurrentPosition();
+            }
+        }
+        map.getLayerManager().redrawLayers();
+    }
+
+    private void centerOnCurrentPosition() {
+        if (currentPosition == null) return;
+        map.setCenter(currentPosition);
+        if (waitingForFirstPosition) map.setZoomLevel((byte) 12);
+        waitingForFirstPosition = false;
+    }
+
+    private void suspendFollowing() {
+        following = false;
+        waitingForFirstPosition = false;
+    }
+
+    private void replaceLayers(GroupLayer group, List<Layer> layers) {
+        synchronized (group) {
+            group.layers.clear();
+            group.layers.addAll(layers);
+            group.setDisplayModel(map.getModel().displayModel);
+        }
     }
 
     void loadBackground(File countryMap, Executor worker) {
@@ -150,43 +248,65 @@ final class TripMapPanel extends LinearLayout {
         view.setTextColor(getContext().getColor(R.color.nm_text));
         return view;
     }
-    private void addSpatialIncidents(List<SessionAnalytics.SpatialCell> cells) {
-        if (cells.isEmpty()) return;
+    private void updateSpatialIncidents(List<SessionAnalytics.SpatialCell> cells) {
+        Map<String, IncidentLayer> retained = new LinkedHashMap<>();
         for (SessionAnalytics.SpatialCell cell : cells) {
             if (cell.incidentVisits == 0) continue;
-            int alpha = 35 + (int) (115.0 * cell.incidentVisits / Math.max(1, cell.visits));
-            double halfLatitude = Math.toDegrees(125 / 6371000.0);
-            double halfLongitude = halfLatitude / Math.cos(Math.toRadians(46.8));
-            Polygon layer = new Polygon(fill(withAlpha(getContext().getColor(R.color.nm_state_outage), alpha)), null, AndroidGraphicFactory.INSTANCE) {
-                @Override public boolean onTap(LatLong tapped, Point layerXY, Point tapXY) {
-                    if (Math.abs(tapped.latitude - cell.latitude) > halfLatitude
-                            || Math.abs(tapped.longitude - cell.longitude) > halfLongitude) return false;
-                    detail.setText(String.format(Locale.FRANCE,
-                            "Zone de 250 m · %d passage(s), %d avec incident · %s de coupure sur %s observées",
-                            cell.visits, cell.incidentVisits, SessionAnalytics.duration(cell.outageMs),
-                            SessionAnalytics.duration(cell.observedMs)));
-                    return true;
-                }
-            };
-            layer.addPoint(new LatLong(cell.latitude - halfLatitude, cell.longitude - halfLongitude));
-            layer.addPoint(new LatLong(cell.latitude - halfLatitude, cell.longitude + halfLongitude));
-            layer.addPoint(new LatLong(cell.latitude + halfLatitude, cell.longitude + halfLongitude));
-            layer.addPoint(new LatLong(cell.latitude + halfLatitude, cell.longitude - halfLongitude));
-            spatialLayers.add(layer);
+            IncidentLayer previous = incidentLayers.get(cell.key);
+            if (previous != null && previous.sameCell(cell)) retained.put(cell.key, previous);
+            else retained.put(cell.key, new IncidentLayer(cell));
         }
-        map.getLayerManager().getLayers().addAll(spatialLayers);
-        CheckBox toggle = new CheckBox(getContext());
-        toggle.setText(R.string.map_incident_zones);
-        toggle.setTextSize(12); toggle.setChecked(true);
-        toggle.setOnCheckedChangeListener((button, checked) -> {
-            for (Layer layer : spatialLayers) layer.setVisible(checked);
-            map.getLayerManager().redrawLayers();
-        });
-        addView(toggle);
+        incidentLayers = retained;
+        replaceLayers(spatial, new ArrayList<>(retained.values()));
+        zones.setVisibility(retained.isEmpty() ? GONE : VISIBLE);
+    }
+
+    private final class IncidentLayer extends Polygon {
+        private final SessionAnalytics.SpatialCell cell;
+        private final double halfLatitude = Math.toDegrees(125 / 6371000.0);
+        private final double halfLongitude = halfLatitude / Math.cos(Math.toRadians(46.8));
+
+        IncidentLayer(SessionAnalytics.SpatialCell cell) {
+            super(null, null, AndroidGraphicFactory.INSTANCE);
+            this.cell = cell;
+            int alpha = 35 + (int) (115.0 * cell.incidentVisits / Math.max(1, cell.visits));
+            setPaintFill(fill(withAlpha(getContext().getColor(R.color.nm_state_outage), alpha)));
+            addPoint(new LatLong(cell.latitude - halfLatitude, cell.longitude - halfLongitude));
+            addPoint(new LatLong(cell.latitude - halfLatitude, cell.longitude + halfLongitude));
+            addPoint(new LatLong(cell.latitude + halfLatitude, cell.longitude + halfLongitude));
+            addPoint(new LatLong(cell.latitude + halfLatitude, cell.longitude - halfLongitude));
+        }
+
+        boolean sameCell(SessionAnalytics.SpatialCell next) {
+            return cell.incidentVisits == next.incidentVisits && cell.visits == next.visits
+                    && cell.observedMs == next.observedMs && cell.outageMs == next.outageMs;
+        }
+
+        @Override public boolean onTap(LatLong tapped, Point layerXY, Point tapXY) {
+            if (!zones.isChecked() || Math.abs(tapped.latitude - cell.latitude) > halfLatitude
+                    || Math.abs(tapped.longitude - cell.longitude) > halfLongitude) return false;
+            detail.setText(String.format(Locale.FRANCE,
+                    "Zone de 250 m · %d passage(s), %d avec incident · %s de coupure sur %s observées",
+                    cell.visits, cell.incidentVisits, SessionAnalytics.duration(cell.outageMs),
+                    SessionAnalytics.duration(cell.observedMs)));
+            return true;
+        }
     }
     void select(Selection event) {
+        suspendFollowing();
+        renderSelection(event, true);
+    }
+
+    void clearSelection() { renderSelection(null, false); }
+
+    void renderSelection(Selection event, boolean focus) {
         map.getLayerManager().getLayers().removeAll(selection, false);
         selection.clear();
+        if (event == null) {
+            detail.setText(LEGEND);
+            map.getLayerManager().redrawLayers();
+            return;
+        }
         TripPresentation trip = trips.get(event.sessionId);
         if (trip == null) return;
         List<Position> positions = trip.positions;
@@ -213,7 +333,7 @@ final class TripMapPanel extends LinearLayout {
                 : getContext().getString(R.string.map_selection_position, title, SessionAnalytics.duration(event.end - event.start), Math.round(nearest.accuracy)));
         if (nearest != null) {
             addSelectionCircle(nearest, withAlpha(getContext().getColor(R.color.nm_chart_blue), 150));
-            map.setCenter(position(nearest));
+            if (focus) map.setCenter(position(nearest));
             if (after - first > 1) addSelectionCircle(positions.get(after - 1), withAlpha(getContext().getColor(R.color.nm_chart_purple), 150));
         }
         map.getLayerManager().getLayers().addAll(selection);
@@ -279,7 +399,7 @@ final class TripMapPanel extends LinearLayout {
 
     @SuppressLint("ViewConstructor") // Created in code with a chart and selection callback.
     static final class Timeline extends View {
-        private final Chart chart;
+        private Chart chart;
         private final int[] colors;
         private final Consumer<Selection> select;
         private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -425,11 +545,18 @@ final class TripMapPanel extends LinearLayout {
             return true;
         }
         @Override public boolean performClick() { super.performClick(); return true; }
+        void update(Chart chart) {
+            if (this.chart == chart) return;
+            this.chart = chart;
+            drawing = null;
+            invalidate();
+        }
+
         void selectEvent(Selection event) {
-            if (event.sessionId == chart.sessionId) {
-                selected = event;
-                invalidate();
-            }
+            Selection next = event != null && event.sessionId == chart.sessionId ? event : null;
+            if (next == selected) return;
+            selected = next;
+            invalidate();
         }
         private int dp(float value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
     }

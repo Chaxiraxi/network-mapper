@@ -43,6 +43,32 @@ public class SessionAnalyticsTest {
         assertEquals(21000, result.totalMs);
     }
 
+    @Test public void lateRoomBatchMatchesFullReadAndKeepsPreviouslyParsedObservations() throws Exception {
+        Store.Event first = event(1, "sample", 1000, context("22801", "4G LTE", "online"));
+        first.id = 1;
+        Store.Event last = event(1, "sample", 3000, context("22801", "4G LTE", "online"));
+        last.id = 2;
+        Store.Event delayed = event(1, "sample", 2000, context("22801", "4G LTE", "outage"));
+        delayed.id = 3;
+        Store.Event sameTime = event(1, "sample", 3000, context("22801", "4G LTE", "partial"));
+        sameTime.id = 4;
+
+        SessionAnalytics.Input live = new SessionAnalytics.Input(Arrays.asList(first, last));
+        SessionAnalytics.Observation parsedFirst = live.ordered.get(0);
+        live.append(Arrays.asList(delayed, sameTime));
+        assertSame(parsedFirst, live.ordered.get(0));
+        assertSame(delayed, live.ordered.get(1).event);
+        assertSame(last, live.ordered.get(2).event);
+        assertSame(sameTime, live.ordered.get(3).event);
+        assertEquals(2000, live.spanMs());
+
+        String operator = SessionAnalytics.operator(first.data());
+        SessionAnalytics full = new SessionAnalytics(Arrays.asList(first, delayed, last, sameTime), 2000, operator, "4G LTE");
+        SessionAnalytics incremental = new SessionAnalytics(live, 2000, operator, "4G LTE");
+        assertEquals(1000, incremental.outageMs);
+        assertEquals(full.report(), incremental.report());
+    }
+
     @Test public void backdatedOutageStopsAtExplicitBoundaryBeforeUnknown() throws Exception {
         List<Store.Event> events = new ArrayList<>();
         for (int second = 0; second <= 8; second++) events.add(event(1, "sample", second * 1000, context("22801", "4G LTE", "unknown")));

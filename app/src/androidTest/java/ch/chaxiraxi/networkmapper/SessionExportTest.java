@@ -28,6 +28,7 @@ public class SessionExportTest {
     @Test public void archiveKeepsProfileAndEscapesObservationJson() throws Exception {
         Store.Session session = new Store.Session();
         session.id = 42;
+        session.uuid = "0a40cf98-442c-4086-a6ec-72435ef0a829";
         session.startedUtc = 1700000000000L;
         session.endedUtc = 1700000010000L;
         session.status = "interrupted";
@@ -40,7 +41,7 @@ public class SessionExportTest {
         event.elapsedNanos = 1234567890000L;
         event.json = new JSONObject().put("error", "Échec, \"réseau\"\nfrançais").toString();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
-        MainActivity.writeSessionArchive(output, Collections.singletonList(session), id -> Collections.singletonList(event));
+        SessionArchiveWriter.write(output, Collections.singletonList(session), id -> Collections.singletonList(event));
         Map<String, String> files = new LinkedHashMap<>();
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(output.toByteArray()))) {
             ZipEntry entry;
@@ -54,6 +55,8 @@ public class SessionExportTest {
         }
         assertEquals(2, files.size());
         JSONObject metadata = new JSONObject(files.get("session-42/metadata.json"));
+        assertEquals(1, metadata.getInt("formatVersion"));
+        assertEquals(session.uuid, metadata.getString("uuid"));
         assertEquals("interrupted", metadata.getString("status"));
         assertEquals("cellular", metadata.getJSONObject("profile").getString("network"));
         String csv = files.get("session-42/observations.csv");

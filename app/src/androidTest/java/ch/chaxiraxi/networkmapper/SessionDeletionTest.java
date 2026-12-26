@@ -48,6 +48,7 @@ public class SessionDeletionTest {
             }
             clickButton(activity.get(), "Trajets");
             await(() -> hasButton(activity.get(), "Sélectionner des trajets"));
+            assertTrue(hasButton(activity.get(), "Importer des trajets"));
             clickButton(activity.get(), "Sélectionner des trajets");
             await(() -> choice(activity.get(), fixtures.get(0)) != null);
             main(() -> choice(activity.get(), fixtures.get(0)).setChecked(true));
@@ -69,11 +70,13 @@ public class SessionDeletionTest {
                 assertNotNull(all);
                 all.performClick();
                 assertFalse(choice(activity.get(), active).isEnabled());
+                assertTrue(button(activity.get(), "Exporter la sélection").isEnabled());
                 assertFalse(choice(activity.get(), active).isChecked());
                 for (long id : originalIds) assertTrue(choice(activity.get(), id).isChecked());
                 for (int i = 0; i < 3; i++) assertTrue(choice(activity.get(), fixtures.get(i)).isChecked());
                 all.performClick();
                 assertTrue(checkedIds(activity.get()).isEmpty());
+                assertFalse(button(activity.get(), "Exporter la sélection").isEnabled());
                 choice(activity.get(), fixtures.get(0)).setChecked(true);
                 choice(activity.get(), fixtures.get(1)).setChecked(true);
                 assertEquals(new HashSet<>(fixtures.subList(0, 2)), checkedIds(activity.get()));

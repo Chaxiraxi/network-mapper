@@ -25,6 +25,8 @@ final class TripPresentation implements Serializable {
     static final int UNKNOWN = 0, ONLINE = 1, PARTIAL = 2, OUTAGE = 3;
     static final int TEAL = 4, BLUE = 5, PURPLE = 6, TEXT = 7;
     static final int BAND = 0, LINE = 1, DOT = 2, CROSS = 3, BAR = 4, MARKER = 5;
+    private static final int ROUTE_CHUNK_POINTS = 256;
+    private static final String COLLECTION_GAPS = "\nLacunes de collecte  ";
 
     final long sessionStartedUtc;
     final Summary summary;
@@ -33,16 +35,24 @@ final class TripPresentation implements Serializable {
     final List<RouteSegment> route = new ArrayList<>();
     final List<SpatialCell> cells;
     final List<Selection> eventRows = new ArrayList<>();
-    boolean moreEvents;
+    final int observationCount;
+    final long recordedSpanMs;
+    final Position latestPosition;
+    private final transient Map<Long, Selection> selectionById = new HashMap<>();
 
     static final class Summary implements Serializable {
         @Serial
         private static final long serialVersionUID = 1L;
         final String report, overview;
+        final long durationMs, collectionMs;
+        final boolean unfiltered;
         final Set<String> operators = new LinkedHashSet<>(), technologies = new LinkedHashSet<>();
         final List<String> groups = new ArrayList<>();
 
         Summary(SessionAnalytics analytics, List<Observation> events, String operator) {
+            durationMs = analytics.totalMs;
+            collectionMs = analytics.collectionMs;
+            unfiltered = !analytics.filtered;
             report = analytics.report();
             overview = "Durée " + SessionAnalytics.duration(analytics.totalMs) + " · Réseau observé "
                     + SessionAnalytics.duration(analytics.observedMs) + " · Coupures "
@@ -60,6 +70,20 @@ final class TripPresentation implements Serializable {
                         + " · ↑ " + SessionAnalytics.rate(SessionAnalytics.median(group.upload)) + "\n"
                         + (group.download.size() + group.upload.size()) + " phases complètes");
             }
+        }
+
+        String overview(long duration) { return updateDuration(overview, "Durée ", duration); }
+        String report(long duration) {
+            if (!unfiltered || duration == durationMs) return report;
+            return updateDuration(report, "Durée  ", duration).replace(
+                    COLLECTION_GAPS + SessionAnalytics.duration(Math.max(0, durationMs - collectionMs)),
+                    COLLECTION_GAPS + SessionAnalytics.duration(Math.max(0, duration - collectionMs)));
+        }
+
+        private String updateDuration(String text, String prefix, long duration) {
+            if (!unfiltered || duration == durationMs) return text;
+            return prefix + SessionAnalytics.duration(duration)
+                    + text.substring(prefix.length() + SessionAnalytics.duration(durationMs).length());
         }
     }
 
@@ -109,6 +133,10 @@ final class TripPresentation implements Serializable {
             end = interval[1];
             extended = kind.equals("throughput") || isOutage(observation.data.optString("state"));
             label = label(observation);
+        }
+
+        boolean sameEvent(Selection other) {
+            return other != null && sessionId == other.sessionId && eventId == other.eventId;
         }
     }
 
@@ -172,6 +200,8 @@ final class TripPresentation implements Serializable {
         this.sessionStartedUtc = startedUtc;
         this.summary = summary;
         List<Observation> events = input.ordered;
+        observationCount = events.size();
+        recordedSpanMs = input.spanMs();
         // Coverage and outage windows were always unfiltered for the map and timeline.
         SessionAnalytics coverage = analytics.filtered ? new SessionAnalytics(input, duration, null, null) : analytics;
         List<long[]> observed = coverage.observedIntervals(), outages = coverage.outageIntervals();
@@ -209,6 +239,8 @@ final class TripPresentation implements Serializable {
         int run = 0;
         String connection = "unknown";
         RouteSegment segment = null;
+        Position latest = null;
+        long latestFixNanos = Long.MIN_VALUE;
         Map<String, Probe> probes = new HashMap<>();
         Observation[] previousSignals = new Observation[SIGNAL_FIELDS.length];
         for (int i = 0; i < events.size(); i++) {
@@ -220,10 +252,19 @@ final class TripPresentation implements Serializable {
             int row = row(kind);
             boolean listEvent = kind.equals("connectivity") || kind.equals("throughput") || kind.equals("network");
             boolean showOnChart = show && row >= 0;
-            boolean showInList = listEvent && eventRows.size() < 200;
-            if (showOnChart || showInList) {
+            if ((kind.equals("location") || kind.equals("sample")) && mapPosition(data)) {
+                long fixNanos = kind.equals("location") ? data.optLong("measuredElapsedNanos", event.event.elapsedNanos)
+                        : event.event.elapsedNanos - data.optLong("locationAgeMs", 0) * 1_000_000;
+                if (fixNanos > latestFixNanos && fixNanos <= event.event.elapsedNanos
+                        && event.event.elapsedNanos - fixNanos <= 3_000_000_000L) {
+                    latest = new Position(event, 0);
+                    latestFixNanos = fixNanos;
+                }
+            }
+            if (showOnChart || listEvent) {
                 Selection selection = new Selection(event, interval(event, events, outages));
-                if (showInList) eventRows.add(selection);
+                selectionById.put(selection.eventId, selection);
+                if (listEvent) eventRows.add(selection);
                 if (showOnChart) {
                     chart.selections.get(row).add(selection);
                     if (row == RATE) {
@@ -232,7 +273,6 @@ final class TripPresentation implements Serializable {
                     }
                 }
             }
-            if (listEvent && !showInList) moreEvents = true;
             switch (kind) {
                 case "connectivity":
                     connection = data.optString("state", "unknown");
@@ -254,7 +294,7 @@ final class TripPresentation implements Serializable {
                     boolean contiguous = previousPosition != null && event.time - previousPosition.time <= 5000;
                     if (!contiguous) run++;
                     int index = positions.size();
-                    if (!contiguous || segment == null || color != segment.color) {
+                    if (!contiguous || segment == null || color != segment.color || index - segment.first >= ROUTE_CHUNK_POINTS) {
                         segment = new RouteSegment(color, contiguous ? index - 1 : index, index);
                         route.add(segment);
                     }
@@ -271,6 +311,27 @@ final class TripPresentation implements Serializable {
                 default:
                     break;
             }
+        }
+        latestPosition = latest;
+    }
+
+    Selection refreshSelection(Selection selected) {
+        if (selected == null || selected.sessionId != chart.sessionId || selectionById == null) return selected;
+        return selectionById.getOrDefault(selected.eventId, selected);
+    }
+
+    /** Share unchanged chunks so the map can retain their existing polyline layers. */
+    void reuseRoute(TripPresentation previous) {
+        for (int i = 0; i < Math.min(route.size(), previous.route.size()); i++) {
+            checkCancelled();
+            RouteSegment candidate = route.get(i), rendered = previous.route.get(i);
+            if (candidate.color != rendered.color || candidate.first != rendered.first || candidate.last != rendered.last) continue;
+            int point = candidate.first;
+            for (; point <= candidate.last; point++) {
+                Position a = positions.get(point), b = previous.positions.get(point);
+                if (a.latitude != b.latitude || a.longitude != b.longitude) break;
+            }
+            if (point > candidate.last) route.set(i, rendered);
         }
     }
 

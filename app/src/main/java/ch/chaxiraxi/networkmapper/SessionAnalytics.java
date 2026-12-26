@@ -133,14 +133,31 @@ final class SessionAnalytics {
     }
 
     static final class Input {
+        private static final Comparator<Observation> ORDER = Comparator
+                .comparingLong((Observation item) -> item.event.elapsedNanos)
+                .thenComparingLong(item -> item.event.id);
         final List<Observation> ordered = new ArrayList<>();
 
         Input(List<Store.Event> events) {
+            append(events);
+        }
+
+        /** Room supplies each committed ID once, but recording time can precede a prior batch. */
+        void append(List<Store.Event> events) {
+            int previousSize = ordered.size();
             for (Store.Event event : events) {
                 TripPresentation.checkCancelled();
                 ordered.add(new Observation(event));
             }
-            ordered.sort(Comparator.comparingLong(item -> item.time));
+            if (!events.isEmpty() && (previousSize == 0
+                    || ORDER.compare(ordered.get(previousSize - 1), ordered.get(previousSize)) > 0)) {
+                ordered.sort(ORDER);
+            }
+        }
+
+        long spanMs() {
+            if (ordered.isEmpty()) return 0;
+            return (ordered.get(ordered.size() - 1).event.elapsedNanos - ordered.get(0).event.elapsedNanos) / 1_000_000;
         }
     }
 

@@ -23,6 +23,10 @@ public final class Settings {
         preferences = this.context.getSharedPreferences("settings", Context.MODE_PRIVATE);
     }
     public String baseUrl() { return preferences.getString("nuc_url", ""); }
+    boolean applyToAllDuplicates() { return preferences.getBoolean("import_apply_to_all", false); }
+    void saveApplyToAllDuplicates(boolean checked) {
+        preferences.edit().putBoolean("import_apply_to_all", checked).apply();
+    }
     public File mapFile() { return new File(context.getFilesDir(), "switzerland.map"); }
     public String themeMode() {
         String mode = preferences.getString("theme_mode", "system");

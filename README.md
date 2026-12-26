@@ -28,8 +28,18 @@ L’application demande une position GPS et un relevé du réseau chaque seconde
 
 - Télécharge le fond suisse depuis **Réglages** pour afficher la carte hors ligne. Tu peux aussi importer un fichier Mapsforge `.map`.
 - Dans **Comparer**, superpose plusieurs trajets pour repérer les zones où les incidents se répètent. Les filtres permettent d’examiner un opérateur ou une technologie en particulier.
-- Dans **Trajets**, exporte les relevés d’un trajet depuis son écran de détail. Tu peux aussi supprimer un trajet terminé, en sélectionner plusieurs ou utiliser **Tout sélectionner**.
+- Ouvre un trajet en cours pour suivre sa position et les nouvelles mesures. La carte, les graphiques, les statistiques et les événements se mettent à jour ensemble. Déplacer la carte ou sélectionner une ancienne mesure suspend le suivi de la caméra. Le bouton de recentrage reprend le suivi. Un trajet arrêté s’ouvre sur son point de départ.
 - Dans **Réglages**, choisis le thème **Système**, **Clair** ou **Sombre**. Il s’applique aussi aux graphiques et à la carte.
+
+## Transférer des trajets
+
+Lance les imports entre deux enregistrements afin que l’écriture des données ne retarde pas les mesures. Un ZIP peut contenir jusqu’à 2 048 trajets, dans la limite de 256 Mio compressés et de 512 Mio décompressés, avec au maximum 256 Mio par CSV.
+
+Dans **Trajets**, choisis **Sélectionner des trajets**, coche les trajets souhaités ou utilise **Tout sélectionner**, puis **Exporter la sélection**. Un seul ZIP contient toute la sélection. Tu peux aussi exporter un trajet depuis sa fiche. Seuls les trajets terminés ou interrompus peuvent être exportés ou supprimés.
+
+**Importer des trajets** accepte un ou plusieurs ZIP de Network Mapper. Chaque dossier `session-<id>/` contient `metadata.json` (formatVersion 1, UUID, dates, statut et profil) et `observations.csv` (UTF-8, colonnes `id,utcMs,elapsedNanos,kind,json`). Les anciens ZIP sans UUID sont incompatibles. Les trajets présents sur le téléphone reçoivent automatiquement un UUID lors de la mise à jour. Les archives contiennent les positions et les mesures réseau.
+
+L’import compare les UUID, y compris entre archives. **Écraser** remplace la version retenue, **Ignorer** la conserve et **Garder les deux** attribue un nouvel UUID à la copie. **Appliquer pour tous** étend la réponse aux doublons restants. L’application mémorise la case et redemande l’action à chaque import. **Annuler** abandonne tout le lot avant la première écriture. Le bilan indique les trajets importés et les erreurs par fichier.
 
 ## Serveur de mesure
 

@@ -39,7 +39,6 @@ import androidx.appcompat.app.AppCompatActivity;
 import org.json.JSONObject;
 import org.mapsforge.map.android.graphics.AndroidGraphicFactory;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -47,15 +46,14 @@ import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
+import androidx.lifecycle.ViewModelProvider;
 import okhttp3.OkHttpClient;
 import okhttp3.Call;
 import okhttp3.Request;
@@ -66,7 +64,8 @@ public final class MainActivity extends AppCompatActivity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService tripWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService mapWorker = Executors.newSingleThreadExecutor();
-    private Future<?> tripTask;
+    private TripDetails tripDetails;
+    private boolean resumed;
     private long[] detailIds = new long[0];
     private String detailOperator;
     private String detailTechnology;
@@ -94,6 +93,12 @@ public final class MainActivity extends AppCompatActivity {
     private volatile boolean destroyed;
     private NucCheck verification;
     private long[] exportSessionIds = new long[0];
+    private TripImportModel imports;
+    private AlertDialog importDialog;
+    private final ActivityResultLauncher<String[]> importDocuments = registerForActivityResult(
+            new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
+                if (!uris.isEmpty()) imports.start(uris);
+            });
     private final ActivityResultLauncher<String[]> importMap = registerForActivityResult(
             new ActivityResultContracts.OpenDocument() {
                 @NonNull @Override public Intent createIntent(@NonNull Context context, @NonNull String[] input) {
@@ -172,6 +177,8 @@ public final class MainActivity extends AppCompatActivity {
         scroll.addView(body);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
+        imports = new ViewModelProvider(this).get(TripImportModel.class);
+        imports.state.observe(this, this::renderImport);
         int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
         WindowInsetsController controller = getWindow().getInsetsController();
         if (controller != null) controller.setSystemBarsAppearance(AppTheme.isDark(this) ? 0 : lightBars, lightBars);
@@ -194,11 +201,15 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (tripDetails != null) tripDetails.controller.resume();
         mapTransfer.listen(transferListener);
         handler.removeCallbacks(refresh);
         handler.post(refresh);
     }
     @Override protected void onPause() {
+        resumed = false;
+        if (tripDetails != null) tripDetails.controller.pause();
         mapTransfer.detach(transferListener);
         handler.removeCallbacks(refresh);
         super.onPause();
@@ -218,11 +229,13 @@ public final class MainActivity extends AppCompatActivity {
     }
     @Override protected void onDestroy() {
         destroyed = true;
+        if (tripDetails != null) tripDetails.controller.close();
+        if (importDialog != null) importDialog.dismiss();
         handler.removeCallbacksAndMessages(null);
         mapTransfer.detach(transferListener);
         cancelVerification();
         if (map != null) map.destroy();
-        tripWorker.shutdownNow();
+        tripWorker.shutdown();
         mapWorker.shutdown();
         io.shutdown();
         super.onDestroy();
@@ -230,9 +243,9 @@ public final class MainActivity extends AppCompatActivity {
 
     private void clear(String next) {
         pageGeneration.incrementAndGet();
-        if (tripTask != null) {
-            tripTask.cancel(true);
-            tripTask = null;
+        if (tripDetails != null) {
+            tripDetails.controller.close();
+            tripDetails = null;
         }
         selectedObservation = null;
         page = next;
@@ -412,10 +425,19 @@ public final class MainActivity extends AppCompatActivity {
             postUi(() -> {
                 if (generation != pageGeneration.get()) return;
                 Set<Long> eligible = new LinkedHashSet<>();
-                for (Store.Session session : sessions) if (!session.status.equals("active")) eligible.add(session.id);
+                for (Store.Session session : sessions) if (exportable(session)) eligible.add(session.id);
                 selectedHistoryIds.retainAll(eligible);
+                if (sessions.isEmpty()) historySelectionMode = false;
+                if (!historySelectionMode) button("Importer des trajets", () -> io.execute(() -> {
+                    boolean recording = store.activeSessionId() != 0;
+                    postUi(() -> {
+                        if (generation != pageGeneration.get()) return;
+                        if (recording) message("Enregistrement en cours",
+                                "Termine le trajet avant d’importer des archives pour éviter de retarder les mesures.");
+                        else importDocuments.launch(new String[]{"application/zip", "application/x-zip-compressed"});
+                    });
+                }));
                 if (sessions.isEmpty()) {
-                    historySelectionMode = false;
                     paragraph("Les sessions enregistrées apparaîtront ici.");
                 } else if (historySelectionMode) {
                     renderHistorySelection(sessions, eligible);
@@ -428,7 +450,7 @@ public final class MainActivity extends AppCompatActivity {
                         Button row = button(sessionLabel(session), () -> loadDetails(Collections.singletonList(session)));
                         row.setTag(session.id);
                         row.setOnLongClickListener(view -> {
-                            if (session.status.equals("active")) return false;
+                            if (!eligible.contains(session.id)) return false;
                             selectedHistoryIds.add(session.id);
                             historySelectionMode = true;
                             historyPage();
@@ -449,6 +471,8 @@ public final class MainActivity extends AppCompatActivity {
         body.addView(selectAll);
         TextView count = text("", 15);
         body.addView(count);
+        Button export = button("Exporter la sélection", () ->
+                chooseExport(selectedHistoryIds.stream().mapToLong(Long::longValue).toArray()));
         Button delete = button("Supprimer la sélection", () -> confirmDelete(new ArrayList<>(selectedHistoryIds)));
         button("Annuler la sélection", () -> {
             selectedHistoryIds.clear();
@@ -460,6 +484,7 @@ public final class MainActivity extends AppCompatActivity {
             int selectedCount = selectedHistoryIds.size();
             count.setText(getResources().getQuantityString(R.plurals.selected_trips, selectedCount, selectedCount));
             delete.setEnabled(!selectedHistoryIds.isEmpty());
+            export.setEnabled(!selectedHistoryIds.isEmpty());
             selectAll.setChecked(!eligible.isEmpty() && selectedHistoryIds.size() == eligible.size());
         };
         for (Store.Session session : sessions) {
@@ -513,11 +538,11 @@ public final class MainActivity extends AppCompatActivity {
                 }).show();
     }
     private String sessionLabel(Store.Session session) {
-        long duration = sessionDuration(session, Collections.emptyList());
+        long duration = sessionDuration(session, session.recordedDurationMs);
         return date.format(new Date(session.startedUtc)) + "\n" + (session.status.equals("active") ? "En cours" : session.status.equals("interrupted") ? "Interrompu" : "Terminé")
                 + (duration > 0 ? " · " + SessionAnalytics.duration(duration) : "");
     }
-    private static long sessionDuration(Store.Session session, List<Store.Event> events) {
+    private static long sessionDuration(Store.Session session, long recordedSpanMs) {
         try {
             JSONObject profile = new JSONObject(session.profile);
             long start = profile.optLong("startedElapsedNanos");
@@ -525,7 +550,7 @@ public final class MainActivity extends AppCompatActivity {
             if (start > 0 && end >= start) return (end - start) / 1000000;
             if (start > 0 && session.status.equals("active")) return Math.max(0, (android.os.SystemClock.elapsedRealtimeNanos() - start) / 1000000);
         } catch (org.json.JSONException ignored) { }
-        return events.isEmpty() ? session.recordedDurationMs : Math.max(0, (events.get(events.size() - 1).elapsedNanos - events.get(0).elapsedNanos) / 1000000);
+        return Math.max(session.recordedDurationMs, recordedSpanMs);
     }
     private void comparePicker() {
         clear("compare");
@@ -561,86 +586,213 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void showDetails(long[] ids, String operator, String technology) {
-        long tapped = android.os.SystemClock.elapsedRealtime();
         clear("details");
         detailIds = ids;
         detailOperator = operator;
         detailTechnology = technology;
-        long generation = pageGeneration.get();
         heading(ids.length == 1 ? "Détail du trajet" : ids.length + " trajets comparés");
-        LinearLayout actions = detailSection();
-        LinearLayout summaries = detailSection();
-        loading(summaries, "Calcul des statistiques du trajet…");
-        LinearLayout route = detailSection();
-        loading(route, "Préparation du tracé…");
-        LinearLayout fullReports = detailSection();
-        LinearLayout charts = detailSection();
-        loading(charts, "Préparation de la chronologie…");
-        LinearLayout events = detailSection();
-        afterDraw(generation, tapped, "shell", actions);
-        tripTask = tripWorker.submit(() -> {
+        tripDetails = new TripDetails(ids);
+        if (resumed) tripDetails.controller.resume();
+    }
+
+    private final class TripDetails {
+        final long[] ids;
+        final long generation = pageGeneration.get();
+        final long openedAt = android.os.SystemClock.elapsedRealtime();
+        final LinearLayout actions = detailSection();
+        final LinearLayout summaries = detailSection();
+        final LinearLayout route = detailSection();
+        final LinearLayout fullReports = detailSection();
+        final LinearLayout charts = detailSection();
+        final LinearLayout revisits = detailSection();
+        final LinearLayout events = detailSection();
+        final LiveTripController controller;
+        final List<TextView> statuses = new ArrayList<>();
+        final List<TextView> overviews = new ArrayList<>();
+        final List<LinearLayout> reports = new ArrayList<>();
+        final List<DetailEventList> eventLists = new ArrayList<>();
+        Spinner operatorPicker;
+        Spinner technologyPicker;
+        private int filterVersion;
+        private DetailSnapshot calculated; // Worker only.
+        private DetailSnapshot shown;
+
+        TripDetails(long[] ids) {
+            this.ids = ids;
+            loading(summaries, "Calcul des statistiques du trajet…");
+            loading(route, "Préparation du tracé…");
+            loading(charts, "Préparation de la chronologie…");
+            afterDraw(generation, openedAt, "shell", actions);
+            controller = new LiveTripController(store.tripInvalidationTracker(), handler, tripWorker, this::read, this::updateClock);
+        }
+
+        private Runnable read() {
+            int version = filterVersion;
+            String operator = detailOperator, technology = detailTechnology;
+            return () -> load(version, operator, technology);
+        }
+
+        private void load(int version, String operator, String technology) {
             try {
-                List<PendingTrip> pending = new ArrayList<>();
-                List<TripPresentation> prepared = new ArrayList<>();
-                for (long id : ids) {
-                    PendingTrip trip = new PendingTrip(id, operator, technology);
-                    pending.add(trip);
-                    tripTiming(tapped, "summary_ready");
-                    postUi(() -> {
-                        if (generation != pageGeneration.get()) return;
-                        if (summaries.getChildCount() == 1 && ids[0] == id) summaries.removeAllViews();
-                        if (ids.length > 1) summaries.addView(text(date.format(new Date(trip.session.startedUtc)), 16));
-                        summaries.addView(text(trip.summary.overview, 14));
-                        appendSummary(fullReports, trip.session, trip.summary);
-                        if (ids[0] == id) afterDraw(generation, tapped, "summary", summaries);
-                    });
-                    prepared.add(trip.prepare(operator, technology));
-                }
-                postUi(() -> {
-                    if (generation == pageGeneration.get()) detailActions(actions, ids, pending, operator, technology);
-                });
-                List<SessionAnalytics.SpatialCell> cells = TripPresentation.combineCells(prepared);
-                tripTiming(tapped, "presentation_ready");
-                postUi(() -> {
-                    if (generation != pageGeneration.get()) return;
-                    route.removeAllViews();
-                    map = new TripMapPanel(this, prepared, cells);
-                    route.addView(map);
-                    if (selectedObservation != null) map.select(selectedObservation);
-                    map.loadBackground(settings.mapFile(), mapWorker);
-                    afterDraw(generation, tapped, "route", route);
-                    charts.removeAllViews();
-                    for (int i = 0; i < prepared.size(); i++) {
-                        TripMapPanel.Timeline timeline = new TripMapPanel.Timeline(this, prepared.get(i).chart, this::selectEvent);
-                        if (prepared.size() > 1) charts.addView(text(date.format(new Date(pending.get(i).session.startedUtc)), 18));
-                        timelines.add(timeline);
-                        charts.addView(timeline, new LinearLayout.LayoutParams(-1, dp(420)));
-                        if (selectedObservation != null) timeline.selectEvent(selectedObservation);
-                    }
-                    charts.addView(text("Touche une mesure dans la chronologie pour retrouver sa position et sa durée sur la carte.", 14));
-                    afterDraw(generation, tapped, "timeline", charts);
-                    if (prepared.size() > 1) addRepeatedCells(charts, cells);
-                    appendEventRows(events, prepared, 0, 0, generation);
-                });
-                for (PendingTrip trip : pending) {
+                boolean filtersChanged = calculated == null || calculated.filterVersion != version;
+                boolean changed = filtersChanged;
+                List<PendingTrip> trips = new ArrayList<>(ids.length);
+                for (int i = 0; i < ids.length; i++) {
                     TripPresentation.checkCancelled();
-                    trip.save();
+                    PendingTrip previous = calculated == null ? null : calculated.trips.get(i);
+                    if (previous != null && previous.finished && !filtersChanged) {
+                        trips.add(previous);
+                        continue;
+                    }
+                    Store.TripHead head = store.tripHead(ids[i]);
+                    if (head.session == null) throw new IllegalStateException("Trajet supprimé");
+                    boolean unchanged = !filtersChanged && previous.revision == head.revision
+                            && previous.session.status.equals(head.session.status);
+                    trips.add(unchanged ? previous : new PendingTrip(head, previous, operator, technology));
+                    changed |= !unchanged;
                 }
+                if (changed) {
+                    if (calculated == null) tripTiming(openedAt, "presentation_ready");
+                    calculated = new DetailSnapshot(trips, version);
+                }
+                DetailSnapshot result = calculated;
+                postUi(() -> {
+                    if (resumed && tripDetails == this && filterVersion == result.filterVersion) render(result);
+                });
+                if (changed) for (PendingTrip trip : trips) trip.save();
             } catch (CancellationException ignored) {
                 // Navigation superseded this request.
             } catch (RuntimeException error) {
                 android.util.Log.e("TripDetail", "Lecture du trajet impossible", error);
                 postUi(() -> {
-                    if (generation != pageGeneration.get()) return;
+                    if (!resumed || tripDetails != this || shown != null || version != filterVersion) return;
                     summaries.removeAllViews();
                     loading(summaries, "Impossible de charger le trajet.");
-                    route.removeAllViews();
-                    fullReports.removeAllViews();
-                    charts.removeAllViews();
-                    actions.addView(createButton("Réessayer", () -> showDetails(ids, operator, technology)));
+                    actions.removeAllViews();
+                    actions.addView(createButton("Réessayer", () -> controller.request(true)));
                 });
             }
-        });
+        }
+
+        void applyFilters() {
+            String operator = detailChoice(operatorPicker), technology = detailChoice(technologyPicker);
+            if (Objects.equals(operator, detailOperator) && Objects.equals(technology, detailTechnology)) return;
+            detailOperator = operator;
+            detailTechnology = technology;
+            filterVersion++;
+            controller.request(true);
+        }
+
+        private void render(DetailSnapshot next) {
+            if (shown == next) return;
+            boolean first = shown == null;
+            boolean filtersChanged = first || shown.filterVersion != next.filterVersion;
+            if (first || shown.activeId != next.activeId || !shown.operators.equals(next.operators)
+                    || !shown.technologies.equals(next.technologies)) detailActions(this, next);
+            if (first) initializeViews(next);
+            else map.update(next.presentations, next.cells, next.activeId);
+            TripPresentation.Selection oldSelection = selectedObservation;
+            for (int i = 0; i < next.trips.size(); i++) {
+                PendingTrip trip = next.trips.get(i);
+                if (!first && trip == shown.trips.get(i)) continue;
+                TripPresentation presentation = trip.prepared;
+                setText(overviews.get(i), trip.summary.overview);
+                LinearLayout report = reports.get(i);
+                putReportText(report, 1, trip.summary.report);
+                for (int j = 0; j < trip.summary.groups.size(); j++) putReportText(report, j + 2, trip.summary.groups.get(j));
+                while (report.getChildCount() > trip.summary.groups.size() + 2) report.removeViewAt(report.getChildCount() - 1);
+                timelines.get(i).update(presentation.chart);
+                eventLists.get(i).update(presentation.eventRows);
+                selectedObservation = presentation.refreshSelection(selectedObservation);
+            }
+            if (selectedObservation != null && (filtersChanged || !selectedObservation.extended || oldSelection.start != selectedObservation.start
+                    || oldSelection.end != selectedObservation.end)) map.renderSelection(selectedObservation, false);
+            for (TripMapPanel.Timeline timeline : timelines) timeline.selectEvent(selectedObservation);
+            if (next.trips.size() > 1) {
+                revisits.removeAllViews();
+                addRepeatedCells(revisits, next.cells);
+            }
+            shown = next;
+            updateClock();
+            if (next.activeId == 0) controller.stopWatching();
+            else if (first) controller.request(true);
+        }
+
+        private void initializeViews(DetailSnapshot snapshot) {
+            actions.requestLayout();
+            summaries.removeAllViews();
+            route.removeAllViews();
+            charts.removeAllViews();
+            map = new TripMapPanel(MainActivity.this, snapshot.presentations, snapshot.cells, snapshot.activeId,
+                    MainActivity.this::clearDetailSelection);
+            route.addView(map);
+            map.loadBackground(settings.mapFile(), mapWorker);
+            for (PendingTrip trip : snapshot.trips) {
+                String started = date.format(new Date(trip.session.startedUtc));
+                if (ids.length > 1) summaries.addView(text(started, 16));
+                TextView status = text("", 14), overview = text("", 14);
+                statuses.add(status);
+                overviews.add(overview);
+                summaries.addView(status);
+                summaries.addView(overview);
+                LinearLayout report = verticalSection(fullReports);
+                reports.add(report);
+                report.addView(text(started, 18));
+                if (ids.length > 1) charts.addView(text(started, 18));
+                TripMapPanel.Timeline timeline = new TripMapPanel.Timeline(MainActivity.this, trip.prepared.chart, MainActivity.this::selectEvent);
+                timelines.add(timeline);
+                charts.addView(timeline, new LinearLayout.LayoutParams(-1, dp(420)));
+                eventLists.add(new DetailEventList(verticalSection(events), started, !trip.finished));
+            }
+            charts.addView(text("Touche une mesure dans la chronologie pour retrouver sa position et sa durée sur la carte.", 14));
+            afterDraw(generation, openedAt, "summary", summaries);
+            afterDraw(generation, openedAt, "route", route);
+            afterDraw(generation, openedAt, "timeline", charts);
+        }
+
+        private void updateClock() {
+            if (shown == null) return;
+            for (int i = 0; i < shown.trips.size(); i++) {
+                PendingTrip trip = shown.trips.get(i);
+                String status = trip.finished ? (trip.session.status.equals("interrupted") ? "Interrompu" : "Terminé") : "En cours";
+                long duration = trip.startedElapsedNanos <= 0 || trip.finished ? trip.duration
+                        : Math.max(trip.duration, (android.os.SystemClock.elapsedRealtimeNanos() - trip.startedElapsedNanos) / 1_000_000);
+                setText(statuses.get(i), status + " · " + SessionAnalytics.duration(duration)
+                        + " · " + trip.prepared.observationCount + " mesures");
+                if (trip.summary.unfiltered) {
+                    setText(overviews.get(i), trip.summary.overview(duration));
+                    putReportText(reports.get(i), 1, trip.summary.report(duration));
+                }
+            }
+        }
+    }
+
+    private final class DetailSnapshot {
+        final List<PendingTrip> trips;
+        final int filterVersion;
+        final List<TripPresentation> presentations = new ArrayList<>();
+        final Set<String> operators = new LinkedHashSet<>(), technologies = new LinkedHashSet<>();
+        final List<SessionAnalytics.SpatialCell> cells;
+        final long activeId;
+
+        DetailSnapshot(List<PendingTrip> trips, int filterVersion) {
+            this.trips = trips;
+            this.filterVersion = filterVersion;
+            long recording = 0;
+            for (PendingTrip trip : trips) {
+                presentations.add(trip.prepared);
+                operators.addAll(trip.summary.operators);
+                technologies.addAll(trip.summary.technologies);
+                if (!trip.finished) recording = trip.session.id;
+            }
+            activeId = recording;
+            cells = TripPresentation.combineCells(presentations);
+        }
+    }
+
+    private static final class TripHistory {
+        final SessionAnalytics.Input input = new SessionAnalytics.Input(Collections.emptyList());
+        long revision;
     }
 
     private final class PendingTrip {
@@ -649,68 +801,87 @@ public final class MainActivity extends AppCompatActivity {
         final boolean finished;
         final String key;
         final TripPresentation.Summary summary;
-        private SessionAnalytics.Input input;
-        private SessionAnalytics analytics;
-        private long duration;
-        private TripPresentation prepared;
-        private final boolean needsSave;
+        final long startedElapsedNanos, duration;
+        final TripPresentation prepared;
+        final TripHistory history;
+        private boolean needsSave;
 
-        PendingTrip(long id, String operator, String technology) {
-            TripPresentation.checkCancelled();
-            session = store.session(id);
-            if (session == null) throw new IllegalStateException("Trajet supprimé");
-            revision = store.tripRevision(id);
+        PendingTrip(Store.TripHead head, PendingTrip previous, String operator, String technology) {
+            session = Objects.requireNonNull(head.session);
+            revision = head.revision;
             finished = !session.status.equals("active");
             key = TripCache.key(session, revision, operator, technology);
-            prepared = store.tripCache.get(key, finished);
-            needsSave = prepared == null;
-            if (prepared != null) {
+            long start = 0;
+            try { start = new JSONObject(session.profile).optLong("startedElapsedNanos"); }
+            catch (org.json.JSONException ignored) { }
+            startedElapsedNanos = start;
+            TripPresentation cached = finished ? store.tripCache.get(key, true) : null;
+            if (cached != null) {
+                prepared = cached;
                 summary = prepared.summary;
+                duration = sessionDuration(session, prepared.recordedSpanMs);
+                history = null;
                 android.util.Log.d("TripDetail", "cache_hit");
                 return;
             }
-            long start = android.os.SystemClock.elapsedRealtime();
-            List<Store.Event> events = store.tripEvents(id, revision);
-            tripTiming(start, "read");
-            duration = sessionDuration(session, events);
-            input = new SessionAnalytics.Input(events);
-            analytics = new SessionAnalytics(input, duration, operator, technology);
-            summary = new TripPresentation.Summary(analytics, input.ordered, operator);
-        }
-
-        TripPresentation prepare(String operator, String technology) {
-            if (prepared == null) {
-                prepared = new TripPresentation(session.id, session.startedUtc, summary, input, analytics, duration, operator, technology);
-                input = null;
-                analytics = null;
+            TripHistory loaded = previous == null ? null : previous.history;
+            if (loaded == null || loaded.revision > revision) loaded = new TripHistory();
+            long readingAt = android.os.SystemClock.elapsedRealtime();
+            if (loaded.revision < revision) {
+                loaded.input.append(store.tripEventsAfter(session.id, loaded.revision, revision));
+                loaded.revision = revision;
             }
-            return prepared;
+            tripTiming(readingAt, "read");
+            history = finished ? null : loaded;
+            SessionAnalytics.Input input = loaded.input;
+            duration = sessionDuration(session, input.spanMs());
+            SessionAnalytics analytics = new SessionAnalytics(input, duration, operator, technology);
+            summary = new TripPresentation.Summary(analytics, input.ordered, operator);
+            prepared = new TripPresentation(session.id, session.startedUtc, summary, input, analytics, duration, operator, technology);
+            if (previous != null) prepared.reuseRoute(previous.prepared);
+            needsSave = finished;
         }
 
         void save() {
-            if (needsSave) store.tripCache.put(key, finished, prepared, () -> {
-                Store.Session current = store.session(session.id);
-                return current != null && current.status.equals(session.status) && store.tripRevision(session.id) == revision;
+            if (!needsSave) return;
+            TripPresentation.checkCancelled();
+            store.tripCache.put(key, true, prepared, () -> {
+                Store.TripHead current = store.tripHead(session.id);
+                return current.session != null && current.session.status.equals(session.status) && current.revision == revision;
             });
+            needsSave = false;
         }
     }
 
     private LinearLayout detailSection() {
+        return verticalSection(body);
+    }
+
+    private LinearLayout verticalSection(LinearLayout parent) {
         LinearLayout section = new LinearLayout(this);
         section.setOrientation(LinearLayout.VERTICAL);
-        body.addView(section, new LinearLayout.LayoutParams(-1, -2));
+        parent.addView(section, new LinearLayout.LayoutParams(-1, -2));
         return section;
     }
 
     private void loading(LinearLayout section, String label) { section.addView(text(label, 14)); }
 
-    private void appendSummary(LinearLayout section, Store.Session session, TripPresentation.Summary summary) {
-        section.addView(text(date.format(new Date(session.startedUtc)), 18));
-        section.addView(text(summary.report, 14));
-        for (String group : summary.groups) section.addView(text(group, 14));
+    private static void setText(TextView view, String value) {
+        if (!value.contentEquals(view.getText())) view.setText(value);
     }
 
-    private void detailActions(LinearLayout section, long[] ids, List<PendingTrip> trips, String operator, String technology) {
+    private void putReportText(LinearLayout section, int index, String value) {
+        if (section.getChildCount() == index) section.addView(text(value, 14));
+        else setText((TextView) section.getChildAt(index), value);
+    }
+
+    private void detailActions(TripDetails detail, DetailSnapshot snapshot) {
+        LinearLayout section = detail.actions;
+        long[] ids = detail.ids;
+        List<PendingTrip> trips = snapshot.trips;
+        String operator = detail.operatorPicker == null ? detailOperator : detailChoice(detail.operatorPicker);
+        String technology = detail.technologyPicker == null ? detailTechnology : detailChoice(detail.technologyPicker);
+        section.removeAllViews();
         if (ids.length == 1) {
             if (trips.get(0).finished) section.addView(createButton("Supprimer ce trajet", () -> confirmDelete(Collections.singletonList(ids[0]))));
             else loading(section, "Arrête le trajet en cours pour pouvoir le supprimer.");
@@ -718,22 +889,20 @@ public final class MainActivity extends AppCompatActivity {
         List<String> operators = new ArrayList<>(), technologies = new ArrayList<>();
         operators.add("Tous les opérateurs");
         technologies.add("Toutes les technologies");
-        Set<String> operatorNames = new LinkedHashSet<>(), technologyNames = new LinkedHashSet<>();
-        for (PendingTrip trip : trips) {
-            operatorNames.addAll(trip.summary.operators);
-            technologyNames.addAll(trip.summary.technologies);
+        operators.addAll(snapshot.operators);
+        technologies.addAll(snapshot.technologies);
+        if (operator != null && !operators.contains(operator)) operators.add(operator);
+        if (technology != null && !technologies.contains(technology)) technologies.add(technology);
+        detail.operatorPicker = detailFilter(section, operators, operator);
+        detail.technologyPicker = detailFilter(section, technologies, technology);
+        section.addView(createButton("Appliquer les filtres", detail::applyFilters));
+        if (trips.stream().allMatch(trip -> exportable(trip.session))) {
+            section.addView(createButton("Exporter au format ZIP", () -> chooseExport(ids)));
         }
-        operators.addAll(operatorNames);
-        technologies.addAll(technologyNames);
-        Spinner operatorPicker = detailFilter(section, operators, operator);
-        Spinner technologyPicker = detailFilter(section, technologies, technology);
-        section.addView(createButton("Appliquer les filtres", () -> showDetails(ids,
-                operatorPicker.getSelectedItemPosition() <= 0 ? null : (String) operatorPicker.getSelectedItem(),
-                technologyPicker.getSelectedItemPosition() <= 0 ? null : (String) technologyPicker.getSelectedItem())));
-        section.addView(createButton("Exporter les observations CSV et JSON", () -> {
-            exportSessionIds = ids.clone();
-            exportDocument.launch("network-mapper-" + ids[0] + ".zip");
-        }));
+    }
+
+    private static String detailChoice(Spinner picker) {
+        return picker.getSelectedItemPosition() <= 0 ? null : (String) picker.getSelectedItem();
     }
 
     private Spinner detailFilter(LinearLayout section, List<String> choices, String selected) {
@@ -757,18 +926,48 @@ public final class MainActivity extends AppCompatActivity {
         if (repeated == 0) loading(section, "Aucune maille commune avec une précision GPS annoncée de 50 m ou mieux.");
     }
 
-    private void appendEventRows(LinearLayout section, List<TripPresentation> trips, int index, int offset, long generation) {
-        if (destroyed || pageGeneration.get() != generation || index >= trips.size()) return;
-        TripPresentation trip = trips.get(index);
-        int end = Math.min(offset + 20, trip.eventRows.size());
-        if (offset == 0) section.addView(text("Événements · " + date.format(new Date(trip.sessionStartedUtc)), 18));
-        for (int i = offset; i < end; i++) {
-            TripPresentation.Selection item = trip.eventRows.get(i);
-            section.addView(createButton(date.format(new Date(item.utc)) + " · " + item.label, () -> selectEvent(item)));
+    private final class DetailEventList {
+        private static final int PAGE_SIZE = 20;
+        final LinearLayout section;
+        final boolean newestFirst;
+        final Button more;
+        private int visibleCount = PAGE_SIZE;
+        private List<TripPresentation.Selection> rows = Collections.emptyList();
+
+        DetailEventList(LinearLayout container, String started, boolean newestFirst) {
+            this.newestFirst = newestFirst;
+            container.addView(text("Événements · " + started, 18));
+            section = verticalSection(container);
+            more = createButton("Afficher plus d’événements", () -> {
+                visibleCount += PAGE_SIZE;
+                update(rows);
+            });
+            container.addView(more);
         }
-        boolean last = end == trip.eventRows.size();
-        if (last && trip.moreEvents) loading(section, "Les événements suivants restent disponibles dans l’export complet.");
-        section.postOnAnimation(() -> appendEventRows(section, trips, last ? index + 1 : index, last ? 0 : end, generation));
+
+        void update(List<TripPresentation.Selection> rows) {
+            this.rows = rows;
+            int count = Math.min(visibleCount, rows.size());
+            for (int i = 0; i < count; i++) {
+                TripPresentation.Selection item = rows.get(newestFirst ? rows.size() - 1 - i : i);
+                Button row;
+                if (i >= section.getChildCount()) {
+                    row = createButton("", () -> {});
+                    row.setOnClickListener(view -> selectEvent((TripPresentation.Selection) view.getTag()));
+                    section.addView(row);
+                } else row = (Button) section.getChildAt(i);
+                TripPresentation.Selection bound = (TripPresentation.Selection) row.getTag();
+                if (!item.sameEvent(bound)) setText(row, date.format(new Date(item.utc)) + " · " + item.label);
+                row.setTag(item);
+            }
+            if (section.getChildCount() > count) section.removeViews(count, section.getChildCount() - count);
+            more.setVisibility(count < rows.size() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void clearDetailSelection() {
+        selectedObservation = null;
+        for (TripMapPanel.Timeline timeline : timelines) timeline.selectEvent(null);
     }
 
     private void selectEvent(TripPresentation.Selection event) {
@@ -785,7 +984,7 @@ public final class MainActivity extends AppCompatActivity {
             catch (Exception error) { formatted = raw.json; }
             String content = formatted;
             postUi(() -> {
-                if (generation == pageGeneration.get() && selectedObservation == event) {
+                if (generation == pageGeneration.get() && event.sameEvent(selectedObservation)) {
                     message(date.format(new Date(event.utc)) + " · " + event.label, content);
                 }
             });
@@ -1010,6 +1209,14 @@ public final class MainActivity extends AppCompatActivity {
             mapProgress.setProgress(state.total > 0 ? (int) (state.bytes * 100 / state.total) : 0);
         }
     }
+    private static boolean exportable(Store.Session session) {
+        return SessionArchiveWriter.isExportable(session);
+    }
+    private void chooseExport(long[] ids) {
+        if (ids.length == 0) return;
+        exportSessionIds = ids.clone();
+        exportDocument.launch("network-mapper-" + (ids.length == 1 ? ids[0] : ids.length + "-trajets") + ".zip");
+    }
     private void exportTo(Uri uri) {
         long[] selectedIds = exportSessionIds.clone();
         io.execute(() -> {
@@ -1017,36 +1224,67 @@ public final class MainActivity extends AppCompatActivity {
                 List<Store.Session> sessions = new ArrayList<>();
                 for (long id : selectedIds) {
                     Store.Session session = store.session(id);
-                    if (session != null) sessions.add(session);
+                    if (!exportable(session)) throw new java.io.IOException("Trajet indisponible ou encore en cours.");
+                    sessions.add(session);
                 }
                 if (sessions.isEmpty()) throw new java.io.IOException("Les sessions à exporter ne sont plus disponibles.");
                 try (OutputStream target = getContentResolver().openOutputStream(uri)) {
                     if (target == null) throw new java.io.IOException("Le document de destination ne peut pas être ouvert.");
-                    writeSessionArchive(target, sessions, store::events);
+                    SessionArchiveWriter.write(target, sessions, store::exportEvents);
                 }
                 postUi(() -> message("Export terminé", sessions.size() + " session(s) exportée(s)."));
             } catch (Exception error) { error(error); }
         });
     }
-    static void writeSessionArchive(OutputStream target, List<Store.Session> sessions,
-                                    java.util.function.Function<Long, List<Store.Event>> observations) throws Exception {
-        try (ZipOutputStream zip = new ZipOutputStream(target)) {
-            for (Store.Session session : sessions) {
-                JSONObject metadata = new JSONObject();
-                metadata.put("id", session.id).put("startedUtcMs", session.startedUtc).put("endedUtcMs", session.endedUtc)
-                        .put("status", session.status).put("profile", new JSONObject(session.profile));
-                zip.putNextEntry(new ZipEntry("session-" + session.id + "/metadata.json"));
-                zip.write(metadata.toString(2).getBytes(StandardCharsets.UTF_8));
-                zip.closeEntry();
-                zip.putNextEntry(new ZipEntry("session-" + session.id + "/observations.csv"));
-                zip.write("id,utcMs,elapsedNanos,kind,json\n".getBytes(StandardCharsets.UTF_8));
-                for (Store.Event event : observations.apply(session.id)) {
-                    String row = event.id + "," + event.utc + "," + event.elapsedNanos + "," + csv(event.kind) + "," + csv(event.json) + "\n";
-                    zip.write(row.getBytes(StandardCharsets.UTF_8));
-                }
-                zip.closeEntry();
+    private void renderImport(TripImportModel.State state) {
+        if (importDialog != null) importDialog.dismiss();
+        if (state == null || destroyed || isFinishing()) return;
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(state.title);
+        if (state.report != null) {
+            if (page.equals("history")) historyPage();
+            dialog.setMessage(state.report).setPositiveButton("Fermer", (d, which) -> imports.state.setValue(null))
+                    .setOnCancelListener(ignored -> imports.state.setValue(null));
+        } else if (state.conflict != null) {
+            ImportCoordinator.Conflict conflict = state.conflict;
+            ScrollView container = new ScrollView(this);
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setPadding(dp(22), dp(10), dp(22), dp(12));
+            container.addView(content);
+            content.addView(text("Version retenue\n" + describeImport(conflict.current), 14));
+            content.addView(text("Version entrante\n" + describeImport(conflict.incoming), 14));
+            CheckBox all = new CheckBox(this);
+            all.setText(R.string.import_apply_all);
+            all.setTextColor(getColor(R.color.nm_text));
+            if (conflict.number < conflict.total) {
+                all.setChecked(settings.applyToAllDuplicates());
+                content.addView(all);
             }
+            addImportChoice(content, all, "Écraser", ImportCoordinator.Action.REPLACE);
+            addImportChoice(content, all, "Ignorer", ImportCoordinator.Action.SKIP);
+            addImportChoice(content, all, "Garder les deux", ImportCoordinator.Action.COPY);
+            addImportChoice(content, all, "Annuler", ImportCoordinator.Action.CANCEL);
+            dialog.setView(container).setOnCancelListener(ignored -> imports.choose(ImportCoordinator.Action.CANCEL, false));
+        } else {
+            dialog.setView(new ProgressBar(this)).setCancelable(false);
         }
+        importDialog = dialog.show();
+        importDialog.setCanceledOnTouchOutside(false);
     }
-    private static String csv(String value) { return "\"" + value.replace("\"", "\"\"") + "\""; }
+
+    private String describeImport(ImportCoordinator.Entry entry) {
+        Store.Session s = entry.session;
+        return entry.source + "\n" + date.format(new Date(s.startedUtc)) + " · "
+                + android.text.format.DateUtils.formatElapsedTime(Math.max(0, s.endedUtc - s.startedUtc) / 1000)
+                + " · " + entry.count + " mesures";
+    }
+
+    private void addImportChoice(LinearLayout content, CheckBox all, String label, ImportCoordinator.Action action) {
+        content.addView(createButton(label, () -> {
+            if (all.getParent() != null && action != ImportCoordinator.Action.CANCEL) {
+                settings.saveApplyToAllDuplicates(all.isChecked());
+            }
+            imports.choose(action, all.isChecked());
+        }));
+    }
 }
