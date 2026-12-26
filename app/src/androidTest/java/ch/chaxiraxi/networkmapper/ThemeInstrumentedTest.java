@@ -88,7 +88,19 @@ public class ThemeInstrumentedTest {
             main(() -> AppTheme.setMode(app, "light"));
             activity.set(InstrumentationRegistry.getInstrumentation().startActivitySync(new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
             await(() -> hasButton(activity.get(), "Démarrer l’enregistrement"));
-            click(activity.get(), "Démarrer l’enregistrement");
+            AtomicReference<Button> recordingButton = new AtomicReference<>();
+            main(() -> {
+                Activity current = activity.get();
+                View root = current.findViewById(android.R.id.content);
+                Button start = findButton(root, "Démarrer l’enregistrement");
+                recordingButton.set(start);
+                assertEquals(current.getColor(R.color.nm_primary), start.getBackgroundTintList().getDefaultColor());
+                assertNull(findButton(root, "Arrêter l’enregistrement"));
+                start.performClick();
+                Button stop = findButton(root, "Arrêter l’enregistrement");
+                assertSame(start, stop);
+                assertEquals(current.getColor(R.color.nm_recording_stop), stop.getBackgroundTintList().getDefaultColor());
+            });
             await(() -> RecordingService.currentSessionId > 0);
             long session = RecordingService.currentSessionId;
             fixture = session;
@@ -119,6 +131,13 @@ public class ThemeInstrumentedTest {
                 findButton(root, "Enregistrer").performClick();
             });
             await(() -> hasButton(activity.get(), "Arrêter l’enregistrement"));
+            main(() -> {
+                Activity current = activity.get();
+                View root = current.findViewById(android.R.id.content);
+                Button stop = findButton(root, "Arrêter l’enregistrement");
+                assertEquals(current.getColor(R.color.nm_recording_stop), stop.getBackgroundTintList().getDefaultColor());
+                assertTrue(ColorUtils.calculateContrast(stop.getCurrentTextColor(), current.getColor(R.color.nm_recording_stop)) >= 4.5);
+            });
             assertFalse(hasButton(activity.get(), "Appliquer les filtres"));
             click(activity.get(), "Trajets");
             await(() -> hasTrip(activity.get(), session));
@@ -138,8 +157,24 @@ public class ThemeInstrumentedTest {
             assertEquals(session, RecordingService.currentSessionId);
             click(activity.get(), "Enregistrer");
             await(() -> hasButton(activity.get(), "Arrêter l’enregistrement"));
-            click(activity.get(), "Arrêter l’enregistrement");
+            main(() -> {
+                Activity current = activity.get();
+                View root = current.findViewById(android.R.id.content);
+                Button stop = findButton(root, "Arrêter l’enregistrement");
+                assertEquals(current.getColor(R.color.nm_recording_stop), stop.getBackgroundTintList().getDefaultColor());
+                recordingButton.set(stop);
+                stop.performClick();
+            });
             await(() -> !RecordingService.isRunning());
+            await(() -> hasButton(activity.get(), "Démarrer l’enregistrement"));
+            main(() -> {
+                Activity current = activity.get();
+                View root = current.findViewById(android.R.id.content);
+                Button start = findButton(root, "Démarrer l’enregistrement");
+                assertSame(recordingButton.get(), start);
+                assertTrue(start.isEnabled());
+                assertEquals(current.getColor(R.color.nm_primary), start.getBackgroundTintList().getDefaultColor());
+            });
             assertEquals("completed", Store.get(app).session(session).status);
         } finally {
             if (RecordingService.isRunning()) {

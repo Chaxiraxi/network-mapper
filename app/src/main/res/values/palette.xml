@@ -4,6 +4,8 @@
     <color name="nm_text">#223A39</color>
     <color name="nm_primary">#0E695B</color>
     <color name="nm_on_primary">#FFFFFF</color>
+    <color name="nm_recording_stop">#F7D8D7</color>
+    <color name="nm_on_recording_stop">#70282B</color>
     <color name="nm_secondary_surface">#E5EEEA</color>
     <color name="nm_on_secondary">#19463E</color>
     <color name="nm_outline">#63716E</color>

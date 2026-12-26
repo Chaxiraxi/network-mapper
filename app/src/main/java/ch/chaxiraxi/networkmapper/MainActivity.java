@@ -76,6 +76,7 @@ public final class MainActivity extends AppCompatActivity {
     private Store store;
     private ch.chaxiraxi.networkmapper.Settings settings;
     private TextView live;
+    private Button recordingButton;
     private TextView cadenceDescription;
     private ScrollView scroll;
     private String page = "record";
@@ -249,6 +250,7 @@ public final class MainActivity extends AppCompatActivity {
         }
         selectedObservation = null;
         page = next;
+        recordingButton = null;
         if (map != null) { map.destroy(); map = null; }
         body.removeAllViews();
         timelines.clear();
@@ -317,11 +319,7 @@ public final class MainActivity extends AppCompatActivity {
         live.setPadding(dp(14), dp(14), dp(14), dp(14));
         live.setBackgroundColor(getColor(R.color.nm_surface));
         body.addView(live);
-        button("Démarrer l’enregistrement", this::requestRecording);
-        button("Arrêter l’enregistrement", () -> {
-            startService(new Intent(this, RecordingService.class).setAction(RecordingService.ACTION_STOP));
-            handler.postDelayed(this::refreshLive, 700);
-        });
+        recordingButton = button(getString(R.string.recording_start), () -> toggleRecording(false));
         PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
         if (!power.isIgnoringBatteryOptimizations(getPackageName())) {
             paragraph("Pour la mesure écran verrouillé, autorise l’activité en arrière-plan dans les réglages de batterie du téléphone.");
@@ -333,6 +331,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void refreshLive() {
         if (destroyed || io.isShutdown()) return;
+        refreshRecordingButton();
         io.execute(() -> {
             long active = store.activeSessionId();
             List<Store.Event> events = active == 0 ? Collections.emptyList() : store.recentEvents(active, 500);
@@ -388,6 +387,36 @@ public final class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void refreshRecordingButton() {
+        if (recordingButton == null) return;
+        boolean running = RecordingService.isRunning();
+        String label = getString(running ? R.string.recording_stop : R.string.recording_start);
+        if (label.contentEquals(recordingButton.getText())) return;
+
+        recordingButton.setText(label);
+        recordingButton.setBackgroundTintList(ColorStateList.valueOf(
+                getColor(running ? R.color.nm_recording_stop : R.color.nm_primary)));
+        recordingButton.setTextColor(getColor(running ? R.color.nm_on_recording_stop : R.color.nm_on_primary));
+        recordingButton.setOnClickListener(view -> toggleRecording(running));
+        recordingButton.setEnabled(true);
+    }
+
+    private void toggleRecording(boolean running) {
+        if (running != RecordingService.isRunning()) {
+            refreshLive();
+            return;
+        }
+        if (!running) {
+            requestRecording();
+            return;
+        }
+        try {
+            startService(new Intent(this, RecordingService.class).setAction(RecordingService.ACTION_STOP));
+            recordingButton.setEnabled(false);
+            handler.postDelayed(this::refreshLive, 700);
+        } catch (RuntimeException error) { error(error); }
+    }
+
     private void requestRecording() {
         if (!ready) { message("Préparation en cours", "L’historique est en cours de récupération."); return; }
         if (mapTransfer.isBusy()) { message("Carte en cours de préparation", "Suspends le transfert de carte ou attends sa fin avant de lancer une session."); return; }
@@ -412,6 +441,7 @@ public final class MainActivity extends AppCompatActivity {
         try {
             RecordingService.starting = true;
             startForegroundService(new Intent(this, RecordingService.class).setAction(RecordingService.ACTION_START));
+            refreshRecordingButton();
             handler.postDelayed(this::refreshLive, 700);
         } catch (Exception error) { RecordingService.starting = false; error(error); }
     }
