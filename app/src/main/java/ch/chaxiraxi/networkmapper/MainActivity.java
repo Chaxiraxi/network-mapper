@@ -155,8 +155,8 @@ public final class MainActivity extends AppCompatActivity {
         root.addView(title);
         LinearLayout navigation = new LinearLayout(this);
         navigation.setPadding(dp(6), 0, dp(6), 0);
-        String[] labels = {"Enregistrer", "Trajets", "Comparer", "Réglages"};
-        Runnable[] actions = {this::recordPage, this::historyPage, this::comparePicker, this::settingsPage};
+        String[] labels = {"Enregistrer", "Trajets", "Réglages"};
+        Runnable[] actions = {this::recordPage, this::historyPage, this::settingsPage};
         for (int i = 0; i < labels.length; i++) {
             Button button = new Button(this);
             button.setText(labels[i]);
@@ -191,9 +191,9 @@ public final class MainActivity extends AppCompatActivity {
                 if (restoredPage.equals("map-download")) mapTransferPage();
                 else if (restoredPage.equals("settings")) settingsPage();
                 else if (restoredPage.equals("history")) historyPage();
-                else if (restoredPage.equals("compare")) comparePicker();
-                else if (restoredPage.equals("details") && detailIds.length > 0) {
-                    showDetails(detailIds, detailOperator, detailTechnology);
+                else if (restoredPage.equals("details")) {
+                    if (detailIds.length == 1) showDetails(detailIds[0], detailOperator, detailTechnology);
+                    else historyPage();
                 }
                 else recordPage();
             });
@@ -285,7 +285,7 @@ public final class MainActivity extends AppCompatActivity {
         Button button = new Button(this);
         button.setText(label);
         button.setAllCaps(false);
-        boolean primary = label.startsWith("Démarrer") || label.startsWith("Enregistrer les") || label.startsWith("Afficher la") || label.startsWith("Télécharger");
+        boolean primary = label.startsWith("Démarrer") || label.startsWith("Enregistrer les") || label.startsWith("Télécharger");
         button.setBackgroundTintList(ColorStateList.valueOf(getColor(primary ? R.color.nm_primary : R.color.nm_secondary_surface)));
         button.setTextColor(getColor(primary ? R.color.nm_on_primary : R.color.nm_on_secondary));
         button.setOnClickListener(v -> action.run());
@@ -477,7 +477,7 @@ public final class MainActivity extends AppCompatActivity {
                         historyPage();
                     }).setEnabled(!eligible.isEmpty());
                     for (Store.Session session : sessions) {
-                        Button row = button(sessionLabel(session), () -> loadDetails(Collections.singletonList(session)));
+                        Button row = button(sessionLabel(session), () -> showDetails(session.id, null, null));
                         row.setTag(session.id);
                         row.setOnLongClickListener(view -> {
                             if (!eligible.contains(session.id)) return false;
@@ -582,46 +582,13 @@ public final class MainActivity extends AppCompatActivity {
         } catch (org.json.JSONException ignored) { }
         return Math.max(session.recordedDurationMs, recordedSpanMs);
     }
-    private void comparePicker() {
-        clear("compare");
-        heading("Comparer les trajets");
-        paragraph("Choisis les passages à superposer. Les temps et débits restent attribués à l’opérateur utilisé pendant chaque mesure.");
-        io.execute(() -> {
-            List<Store.Session> sessions = store.sessions();
-            postUi(() -> {
-                if (!page.equals("compare")) return;
-                List<CheckBox> choices = new ArrayList<>();
-                for (Store.Session session : sessions) {
-                    CheckBox choice = new CheckBox(this);
-                    choice.setText(sessionLabel(session));
-                    choice.setTextColor(getColor(R.color.nm_text));
-                    body.addView(choice);
-                    choices.add(choice);
-                }
-                button("Afficher la comparaison", () -> {
-                    List<Store.Session> selected = new ArrayList<>();
-                    for (int i = 0; i < choices.size(); i++) if (choices.get(i).isChecked()) selected.add(sessions.get(i));
-                    if (selected.isEmpty()) message("Sélection des trajets", "Choisis au moins un trajet.");
-                    else loadDetails(selected);
-                });
-                resetScroll();
-            });
-        });
-    }
-
-    private void loadDetails(List<Store.Session> sessions) {
-        long[] ids = new long[sessions.size()];
-        for (int i = 0; i < ids.length; i++) ids[i] = sessions.get(i).id;
-        showDetails(ids, null, null);
-    }
-
-    private void showDetails(long[] ids, String operator, String technology) {
+    private void showDetails(long id, String operator, String technology) {
         clear("details");
-        detailIds = ids;
+        detailIds = new long[]{id};
         detailOperator = operator;
         detailTechnology = technology;
-        heading(ids.length == 1 ? "Détail du trajet" : ids.length + " trajets comparés");
-        tripDetails = new TripDetails(ids);
+        heading("Détail du trajet");
+        tripDetails = new TripDetails(detailIds);
         if (resumed) tripDetails.controller.resume();
     }
 
@@ -634,7 +601,6 @@ public final class MainActivity extends AppCompatActivity {
         final LinearLayout route = detailSection();
         final LinearLayout fullReports = detailSection();
         final LinearLayout charts = detailSection();
-        final LinearLayout revisits = detailSection();
         final LinearLayout events = detailSection();
         final LiveTripController controller;
         final List<TextView> statuses = new ArrayList<>();
@@ -738,10 +704,6 @@ public final class MainActivity extends AppCompatActivity {
             if (selectedObservation != null && (filtersChanged || !selectedObservation.extended || oldSelection.start != selectedObservation.start
                     || oldSelection.end != selectedObservation.end)) map.renderSelection(selectedObservation, false);
             for (TripMapPanel.Timeline timeline : timelines) timeline.selectEvent(selectedObservation);
-            if (next.trips.size() > 1) {
-                revisits.removeAllViews();
-                addRepeatedCells(revisits, next.cells);
-            }
             shown = next;
             updateClock();
             if (next.activeId == 0) controller.stopWatching();
@@ -759,7 +721,6 @@ public final class MainActivity extends AppCompatActivity {
             map.loadBackground(settings.mapFile(), mapWorker);
             for (PendingTrip trip : snapshot.trips) {
                 String started = date.format(new Date(trip.session.startedUtc));
-                if (ids.length > 1) summaries.addView(text(started, 16));
                 TextView status = text("", 14), overview = text("", 14);
                 statuses.add(status);
                 overviews.add(overview);
@@ -768,7 +729,6 @@ public final class MainActivity extends AppCompatActivity {
                 LinearLayout report = verticalSection(fullReports);
                 reports.add(report);
                 report.addView(text(started, 18));
-                if (ids.length > 1) charts.addView(text(started, 18));
                 TripMapPanel.Timeline timeline = new TripMapPanel.Timeline(MainActivity.this, trip.prepared.chart, MainActivity.this::selectEvent);
                 timelines.add(timeline);
                 charts.addView(timeline, new LinearLayout.LayoutParams(-1, dp(420)));
@@ -912,10 +872,8 @@ public final class MainActivity extends AppCompatActivity {
         String operator = detail.operatorPicker == null ? detailOperator : detailChoice(detail.operatorPicker);
         String technology = detail.technologyPicker == null ? detailTechnology : detailChoice(detail.technologyPicker);
         section.removeAllViews();
-        if (ids.length == 1) {
-            if (trips.get(0).finished) section.addView(createButton("Supprimer ce trajet", () -> confirmDelete(Collections.singletonList(ids[0]))));
-            else loading(section, "Arrête le trajet en cours pour pouvoir le supprimer.");
-        }
+        if (trips.get(0).finished) section.addView(createButton("Supprimer ce trajet", () -> confirmDelete(Collections.singletonList(ids[0]))));
+        else loading(section, "Arrête le trajet en cours pour pouvoir le supprimer.");
         List<String> operators = new ArrayList<>(), technologies = new ArrayList<>();
         operators.add("Tous les opérateurs");
         technologies.add("Toutes les technologies");
@@ -941,19 +899,6 @@ public final class MainActivity extends AppCompatActivity {
         picker.setSelection(Math.max(0, choices.indexOf(selected)));
         section.addView(picker);
         return picker;
-    }
-
-    private void addRepeatedCells(LinearLayout section, List<SessionAnalytics.SpatialCell> cells) {
-        section.addView(text("Zones revisitées · mailles de 250 m", 18));
-        int repeated = 0;
-        for (SessionAnalytics.SpatialCell cell : cells) {
-            if (cell.visits < 2) continue;
-            section.addView(text(String.format(Locale.FRANCE, "%.4f, %.4f · %d passages · %d avec incident\n%s observé · %s en coupure",
-                    cell.latitude, cell.longitude, cell.visits, cell.incidentVisits,
-                    SessionAnalytics.duration(cell.observedMs), SessionAnalytics.duration(cell.outageMs)), 14));
-            if (++repeated >= 60) break;
-        }
-        if (repeated == 0) loading(section, "Aucune maille commune avec une précision GPS annoncée de 50 m ou mieux.");
     }
 
     private final class DetailEventList {

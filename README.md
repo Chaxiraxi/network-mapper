@@ -2,7 +2,7 @@
 
 # Network Mapper
 
-Network Mapper est une application Android qui enregistre la qualité de ta connexion mobile le long d’un trajet. Retrouve sur la carte les endroits où la connexion répond, ralentit ou se coupe, puis compare plusieurs passages au même endroit.
+Network Mapper est une application Android qui enregistre la qualité de ta connexion mobile le long d’un trajet. Retrouve sur la carte les endroits où la connexion répond, ralentit ou se coupe.
 
 ## Installer l’application
 
@@ -27,7 +27,7 @@ L’application demande une position GPS et un relevé du réseau chaque seconde
 ## Carte et trajets
 
 - Télécharge le fond suisse depuis **Réglages** pour afficher la carte hors ligne. Tu peux aussi importer un fichier Mapsforge `.map`.
-- Dans **Comparer**, superpose plusieurs trajets pour repérer les zones où les incidents se répètent. Les filtres permettent d’examiner un opérateur ou une technologie en particulier.
+- Dans la fiche d’un trajet, utilise les filtres pour examiner un opérateur ou une technologie en particulier.
 - Ouvre un trajet en cours pour suivre sa position et les nouvelles mesures. La carte, les graphiques, les statistiques et les événements se mettent à jour ensemble. Déplacer la carte ou sélectionner une ancienne mesure suspend le suivi de la caméra. Le bouton de recentrage reprend le suivi. Un trajet arrêté s’ouvre sur son point de départ.
 - Dans **Réglages**, choisis le thème **Système**, **Clair** ou **Sombre**. Il s’applique aussi aux graphiques et à la carte.
 

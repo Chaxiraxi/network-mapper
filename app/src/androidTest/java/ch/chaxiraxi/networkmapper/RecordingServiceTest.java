@@ -30,8 +30,7 @@ public class RecordingServiceTest {
         grant(context, Manifest.permission.POST_NOTIFICATIONS);
         assertEquals("A user recording must be stopped before this test", 0, RecordingService.currentSessionId);
         Activity activity = InstrumentationRegistry.getInstrumentation().startActivitySync(
-                new Intent().setClassName(context.getPackageName(), context.getPackageName() + ".MainActivity")
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         try {
             SystemClock.sleep(500);
             Intent start = new Intent(context, RecordingService.class).setAction(RecordingService.ACTION_START);

@@ -92,6 +92,7 @@ public class ThemeInstrumentedTest {
             main(() -> {
                 Activity current = activity.get();
                 View root = current.findViewById(android.R.id.content);
+                assertNull(findButton(root, "Comparer"));
                 Button start = findButton(root, "Démarrer l’enregistrement");
                 recordingButton.set(start);
                 assertEquals(current.getColor(R.color.nm_primary), start.getBackgroundTintList().getDefaultColor());
