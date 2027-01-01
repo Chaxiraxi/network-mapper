@@ -1,37 +1,37 @@
 # Network Mapper · serveur
 
-L’instance de test réunit la connexion Android, les tests de débit NUC, l’envoi manuel d’un trajet clôturé et l’espace personnel Web. L’administrateur crée les comptes en ligne de commande. Depuis le Web, chaque membre peut aussi créer et révoquer ses jetons personnels.
+Le serveur réunit le protocole de débit du NUC, la synchronisation et la restauration des trajets Android et les cartes Web privées. La participation communautaire est facultative et se règle par compte. Sur une installation vierge les inscriptions Web sont fermées et le premier compte se crée en ligne de commande. Depuis le Web, chaque membre peut créer et révoquer ses jetons personnels.
 
 ## Lancer une instance d’essai distincte
 
-Prérequis sous Windows : Go 1.27 et PowerShell 7. Utiliser un dossier de données privé, accessible au seul compte qui lance le serveur. Garder distincts les données, le nom d’instance, les comptes et le certificat de chaque environnement.
+Prérequis sous Windows : la version de Go indiquée dans [go.mod](app/go.mod), PowerShell 7 et un port de boucle locale disponible. Utiliser un dossier de données privé, accessible au seul compte qui lance le serveur. Garder distincts les données, le nom d’instance, les comptes et le certificat de chaque environnement.
 
 Depuis la racine du dépôt, compiler le binaire local.
 
 ```powershell
 Push-Location server/app
-go build -o "$env:TEMP/network-mapper-v01.exe" .
+go build -o "$env:TEMP/network-mapper-local.exe" .
 Pop-Location
 ```
 
 Pour configurer HTTPS, fournir à un nouveau serveur un certificat et une clé privée au format PEM. Le certificat de test doit couvrir le nom d’hôte ou l’adresse de boucle locale choisis. Réserver un certificat autosigné aux essais. Pour Android, faire approuver la CA de test uniquement par le client d’instrumentation ou la copie de débogage isolée, comme décrit dans le [guide Android](../docs/android-v01.md).
 
 ```powershell
-$env:NM_DATA_DIR = Join-Path $env:TEMP 'network-mapper-v01-data'
-$env:SERVER_ID = 'network-mapper-v01-test'
+$env:NM_DATA_DIR = Join-Path $env:TEMP "network-mapper-empty-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $env:NM_DATA_DIR | Out-Null
+$env:SERVER_ID = 'network-mapper-local-test'
 $env:NM_LISTEN = '127.0.0.1:18443'
 $env:NM_TLS_CERT = 'C:/chemin-local/localhost.pem'
 $env:NM_TLS_KEY = 'C:/chemin-local/localhost-key.pem'
-Read-Host 'Mot de passe de test Alice' -MaskInput | & "$env:TEMP/network-mapper-v01.exe" create-user alice
-Read-Host 'Mot de passe de test Bob' -MaskInput | & "$env:TEMP/network-mapper-v01.exe" create-user bob
-& "$env:TEMP/network-mapper-v01.exe"
+Read-Host 'Mot de passe de test Alice' -MaskInput | & "$env:TEMP/network-mapper-local.exe" create-user alice
+& "$env:TEMP/network-mapper-local.exe"
 ```
 
 Ou ouvrir l’[instance locale](https://127.0.0.1:18443/) lorsqu’elle est déjà lancée. Vérifier avec `curl.exe --cacert "$env:NM_TLS_CERT" https://127.0.0.1:18443/`. Pour essayer depuis un téléphone physique connecté, utiliser `adb reverse tcp:18443 tcp:18443` et configurer `https://127.0.0.1:18443` dans la copie Android isolée.
 
-Le mode `NM_TLS_PROXY=1` délègue TLS à un proxy HTTPS. Dans ce mode, réserver le port HTTP d’origine à la boucle locale ou au réseau privé du proxy. Le mode `NM_INSECURE_LOOPBACK=1` sert aux essais HTTP et exige une adresse IP de boucle locale. `BASE_PATH` peut contenir un préfixe commun aux routes Web, REST et débit. `PORT` définit le port par défaut lorsque `NM_LISTEN` est absent. `SERVER_ID` est un identifiant stable et obligatoire au démarrage du service.
+Le mode `NM_TLS_PROXY=1` délègue TLS à un proxy HTTPS. Dans ce mode, réserver le port HTTP d’origine à la boucle locale ou au réseau privé du proxy. Le mode `NM_INSECURE_LOOPBACK=1` sert aux essais HTTP et exige une adresse IP de boucle locale. `NM_TLS_CERT` et `NM_TLS_KEY` doivent être renseignées ensemble en TLS direct. `BASE_PATH` peut contenir un préfixe commun aux routes Web, REST et débit. `PORT` fixe le port lorsque `NM_LISTEN` est absent. `SERVER_ID` reste obligatoire et stable à travers les mises à niveau. `NM_DATA_DIR` désigne les données, `SQLITE_TMPDIR` un espace SQLite inscriptible, et `NM_COMMUNITY_ADMIN_ACCOUNT_ID` désigne le UUID confirmé d’un compte administrateur si ce rôle est souhaité. `BEARER_TOKEN` est facultatif et réservé à l’ancien protocole de débit. Garder les clés, jetons et paramètres d’exploitation hors Git.
 
-## Contrat REST V0.1
+## Contrats REST
 
 Les API Android utilisent `Authorization: Bearer <jeton>`. Les jetons de connexion expirent au bout de 30 jours. Les jetons personnels restent valables jusqu’à révocation. Le Web utilise un cookie HttpOnly, SameSite=Strict et Secure en HTTPS. Les mutations Web par cookie exigent l’en-tête `X-Network-Mapper-Web: 1`.
 
@@ -59,13 +59,41 @@ Depuis `server/app`, exécuter `go test -count=1 -v ./...` et `go vet ./...`. La
 
 Pour vérifier la carte, ouvrir un trajet comportant des positions et une coupure, puis sélectionner la coupure et comparer ses durées à Android. Ouvrir ensuite un compte distinct pour vérifier que son historique et le cadrage de la carte sont indépendants. Le tracé utilise WebGL avec repli sur Canvas. La carte affiche OpenStreetMap par défaut. Le navigateur demande les tuiles de la zone affichée, avec le cache standard et une référence limitée à la seule origine du site. Les points GPS et les mesures restent dans Network Mapper.
 
-Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les agrégats communautaires, les restitutions de trajets et la synchronisation automatique relèvent des versions suivantes. Les calculs de durée de cette version sont préparés par le serveur pendant la validation du trajet. Le navigateur charge un détail par trajet et ne fait aucune requête de données pendant le déplacement sur la carte.
+Le manifeste de synchronisation et les ZIP Android conservent la version de format 1. Le binaire annonce sa version dans `GET /v1/capabilities` et conserve `apiVersion: 1`. Pour une réinstallation, conserver le dossier de données et `SERVER_ID`. Reprendre l’installation Android connue ou rattacher explicitement une nouvelle installation au téléphone historique avant de restaurer ses trajets.
+
+Le lot serveur V0.12.1 ne requiert pas de mise à niveau de l’APK. Le prochain APK V1.0.0 est prévu avec le `versionCode` 14 après la version Android V0.11.3 de code 13.
 
 ## Production
 
-La V0.12.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.12.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+[netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/) est servi derrière Caddy. La version en service est annoncée par les capacités de débit et vérifiée par le contrôle d’exploitation ci-dessous. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées sur une installation neuve, puis leurs modalités se règlent depuis un compte administrateur. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
+### Contrôler, revenir et reprendre
+
+Depuis `~/Stack/network-mapper-dev`, avec Bash, Docker Compose, Python 3, Git, `flock` et les outils Linux de contrôle d’intégrité :
+
+```sh
+bash nuc-release.sh check 0.12.1
+# Si un retour applicatif est décidé :
+bash nuc-release.sh rollback
+bash nuc-release.sh check 0.12.0
+# Pour reprendre la version qui était active avant ce retour :
+bash nuc-release.sh resume 0.12.1
+bash nuc-release.sh check 0.12.1
+```
+
+Adapter les versions aux deux images réellement concernées. Le retour et la reprise utilisent le même verrou exclusif que le déploiement. Le contrôle lit le tag Docker et l’ID de l’image en service puis vérifie la version annoncée, le HTML et les routes protégées. Les images récentes portent le SHA-256 HTML exact dans un label. Pour les anciennes images, le contrôle lit le HTML du tag Git correspondant et normalise les fins de ligne LF/CRLF.
+
+La sauvegarde privée `~/Stack/network-mapper/.ops/rollback/` contient la copie SQLite cohérente, le Compose précédent et les identifiants d’image. Le déploiement la remplace atomiquement après calcul des empreintes et contrôle du Compose. La rotation conserve les deux images nécessaires au service et au retour. Aucun nettoyage global d’images ou de volumes n’est requis.
+
+Le retour applicatif garde le dépôt sur le commit livré et le volume SQLite vivant. Les trajets ajoutés, suppressions, réglages, comptes et consentements enregistrés après la bascule restent présents. L’état privé `.ops/forward/` conserve seulement le Compose et l’identité de l’image récente, liés à la sauvegarde de départ. Après un retour confirmé, `resume` contrôle cette identité, rétablit la version récente et consomme cet état. Une rotation ultérieure empêche une reprise obsolète.
+
+En cas d’interruption, vérifier l’image du conteneur, le Compose actif et le résultat de `check VERSION` avant de relancer une opération. Si le fichier Compose a été remplacé mais que son conteneur n’a pas démarré, valider `docker compose -f ~/Stack/docker-compose.network-mapper.yml config -q`, puis réappliquer uniquement le service Network Mapper depuis le même projet Compose. Si la vérification du retour échoue, la commande tente de rétablir le Compose vivant d’origine. Préserver la base et les deux états de retour pour le diagnostic avant toute autre bascule.
+
+### Restaurer une sauvegarde SQLite
+
+Réserver la copie de base au sinistre ou à une incompatibilité confirmée. Le retour applicatif habituel ne la recharge jamais. Valider d’abord `sha256sum -c backup.sha256` dans la sauvegarde et vérifier l’ID de l’image indiquée. Refaire la restauration dans un volume Docker distinct, avec réseau coupé et aucun port exposé. Le banc [nuc-release-smoke.sh](tests/nuc-release-smoke.sh) fournit un exemple exécutable sur deux volumes purement synthétiques. Lors d’un sinistre, isoler la sauvegarde réelle dans son propre volume hors réseau, vérifier `PRAGMA integrity_check`, `PRAGMA foreign_key_check` et les compteurs attendus avec l’image et la configuration associées. Arrêter les écritures et sauvegarder le volume récent séparément avant toute décision de mise en service. Le volume plus récent peut contenir des écritures absentes de la sauvegarde.
+
+Déclencher l’alerte si la version servie, l’image ou le HTML divergent, si une route privée répond sans authentification, si les vérifications SQLite échouent, si les compteurs reculent après le redémarrage, ou si l’indexation reste en échec. Garder les journaux et empreintes utiles et relever uniquement les compteurs. Éviter de publier les variables réelles, mots de passe, jetons, identifiants et positions.
 
 ## Essai de développement sur le NUC
 

@@ -1,43 +1,83 @@
-# Parcours Android V0.1
+# Configurer le compte et envoyer un trajet sur Android
 
-Dans **Réglages → Compte et serveur de mesure**, saisis l’adresse HTTPS de l’instance de test. Connecte-toi avec ton identifiant et ton mot de passe ou avec un jeton personnel créé dans l’espace Web. Le compte connecté apparaît dans les réglages. **Vérifier le NUC sur données mobiles** contrôle la disponibilité du service de mesure. Les paramètres NUC d’une session sont lus au démarrage du trajet. Clôture le trajet en cours avant de te déconnecter.
+Dans **Réglages → Compte et serveur de mesure**, saisis l’adresse HTTPS de ton instance. Connecte-toi avec ton identifiant et ton mot de passe ou avec un jeton personnel créé sur le Web. Le jeton est facultatif si tu disposes d’un autre mode d’authentification accepté. Un NUC protégé exige une authentification valide, même sans synchronisation.
 
-Consulte les détails d’un trajet terminé ou interrompu et choisis **Envoyer ce trajet**. Confirme l’envoi du tracé et des mesures vers ton compte privé. Retrouve le trajet dans l’historique Web du même compte. En cas de transfert non confirmé, recommence depuis les détails du trajet. Si le serveur a déjà reçu le même UUID et les mêmes mesures, il confirme la réception. Si les mesures diffèrent, Android signale la divergence et la copie serveur reste la référence. Les envois se déclenchent uniquement à la demande. L’enregistrement, les sondes Internet et l’historique local restent accessibles sans compte.
+**Vérifier le NUC sur données mobiles** contrôle la disponibilité du serveur de mesure. La configuration est lue au début du trajet. Clôture le trajet en cours avant de modifier le compte ou de te déconnecter.
+
+Dans le détail d’un trajet terminé ou interrompu, choisis **Envoyer ce trajet** et confirme. Tu le retrouveras dans l’historique Web du même compte. Si ta participation communautaire est active, les mesures envoyées alimentent aussi les statistiques selon les seuils applicables. Si tu n’as pas reçu d’accusé, relance l’envoi. Le serveur reconnaît le même UUID et le même contenu. En cas de divergence, la copie serveur reste la référence. L’enregistrement, les sondes Internet et l’historique local sont disponibles sans compte. La [synchronisation automatique](android-v02.md) est facultative et désactivée par défaut.
 
 ## Vérification ADB sur un téléphone
 
-Le test instrumenté est ignoré sans l’argument `interopEnabled=true`. Il valide le code réseau Android, le format ZIP et le serveur Go avec deux comptes synthétiques. Il crée des trajets terminés et interrompus avec une coupure connue, contrôle les mesures renvoyées, répète l’envoi, vérifie une divergence et confirme l’isolation des comptes. Il vérifie aussi que l’identifiant de session Android est accepté par l’API de mesure de débit et rejeté après déconnexion. Le serveur de développement doit avoir sa propre base. Les trajets synthétiques y restent après le test.
+La recette nécessite un téléphone autorisé, les APK de test isolés, une instance de développement HTTPS à base distincte et des comptes fictifs. Vérifie qu’aucun trajet n’est en cours. Pour les essais d’interface, l’écran doit être déjà disponible. Ne change pas la veille ou le verrouillage pour lancer un test.
 
-Démarre le serveur Go local sur `127.0.0.1:18443` avec `NM_LISTEN`, un répertoire de données de test `NM_DATA_DIR` et un certificat de développement `NM_TLS_CERT` dont le SAN couvre `127.0.0.1`, avec sa clé `NM_TLS_KEY`. Depuis `server/app`, le sous-programme `go run . create-user alice` crée le compte en lisant le mot de passe depuis stdin. Crée de même `bob`, puis lance `go run .`. Utilise des mots de passe synthétiques d’au moins douze lettres et chiffres pour les passer directement comme arguments de l’instrumentation.
+### Compiler et contrôler les APK isolés
 
-Depuis la racine du dépôt, compile avec le script d’initialisation réservé au test. Il ajoute le suffixe `.v01test` au paquet debug. Les deux APK prennent les noms habituels dans `app/build/outputs/apk`. Vérifie que le premier APK contient bien le paquet suffixé avant de l’installer. Le test vérifie lui-même le paquet cible avant tout appel réseau. Remplace `adb` par le chemin vers `platform-tools/adb.exe` s’il est absent du PATH.
+Depuis la racine du dépôt, charge les fonctions de vérification PowerShell, puis lance la compilation. [Fonctions de vérification des APK](android-inventory.md#fonctions-powershell-de-vérification-des-apk)
 
 ```powershell
 .\gradlew.bat -I gradle/adb-interop.init.gradle :app:assembleDebug :app:assembleDebugAndroidTest
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb reverse tcp:18443 tcp:18443
+if ($LASTEXITCODE -ne 0) { throw 'Compilation de la variante isolée en échec.' }
+```
 
-$certificatePem = Read-Host 'Chemin du certificat public PEM de l’instance de test'
+Les builds partagent les chemins de sortie. Exécute **en entier** ce bloc après le dernier build ou après tout overlay. Les deux APK sont contrôlés avant toute installation. Le premier doit être `.v01test`, le second `.v01test.test`. Le manifeste du second doit désigner `.v01test` comme cible d’AndroidJUnitRunner et les certificats doivent correspondre.
+
+```powershell
+$DeviceSerial = Read-Host 'Numéro ADB du téléphone autorisé'
+if ($DeviceSerial -notmatch '^[A-Za-z0-9._:\[\]-]+$') { throw 'Téléphone ADB requis.' }
+$NmAdb = Join-Path $NmSdk 'platform-tools\adb.exe'
+$appApk = 'app/build/outputs/apk/debug/app-debug.apk'
+$testApk = 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk'
+$isolated = Assert-NmIsolatedApks $appApk $testApk
+
+& $NmAdb -s $DeviceSerial install -r --user 0 $isolated.App.Path
+if ($LASTEXITCODE -ne 0) { throw 'Installation de la variante isolée refusée.' }
+& $NmAdb -s $DeviceSerial install -r --user 0 $isolated.Test.Path
+if ($LASTEXITCODE -ne 0) { throw 'Installation de son instrumentation refusée.' }
+```
+
+Le paquet principal et ses données restent hors de cette procédure. Seul [l’inventaire en lecture seule](android-inventory.md) cible le paquet principal. En cas de conflit de signature, arrête la procédure et utilise une paire correctement signée. Garde les installations et leurs données en place.
+
+### Vérifier le protocole Android ↔ serveur
+
+Pour une instance Go locale, utilise un port dédié, par exemple `127.0.0.1:18443`. Renseigne `NM_LISTEN`, `NM_DATA_DIR`, `NM_TLS_CERT` et `NM_TLS_KEY` avec les valeurs de développement. Le certificat doit avoir le SAN IP `127.0.0.1`. Crée les comptes fictifs `alice` et `bob` avec le sous-programme `create-user` depuis `server/app`, puis démarre l’instance. Utilise ici des mots de passe fictifs d’au moins douze caractères ASCII alphanumériques pour leur passage à ADB. Garde les secrets, la clé privée et la base jetable hors du dépôt.
+
+Le bloc réserve le reverse de test sans remplacer un reverse existant, puis le retire à la fin. Fournis le **certificat public PEM**, jamais sa clé privée. Le client instrumenté vérifie la chaîne et le nom d’hôte sur cette connexion.
+
+```powershell
+$certificatePem = Read-Host "Chemin du certificat public PEM de l’instance de test"
 $certificate = (Get-Content -Raw -LiteralPath $certificatePem) -replace '-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|\s', ''
-$alicePassword = Read-Host 'Mot de passe synthétique Alice' -MaskInput
-$bobPassword = Read-Host 'Mot de passe synthétique Bob' -MaskInput
+if ($certificate -cnotmatch '^[A-Za-z0-9+/]+={0,2}$') { throw 'Certificat PEM invalide.' }
+$alicePassword = Read-Host 'Mot de passe fictif alice' -MaskInput
+$bobPassword = Read-Host 'Mot de passe fictif bob' -MaskInput
 
 try {
-    adb shell am instrument -w -r `
-        -e class ch.chaxiraxi.networkmapper.LocalServerInteropTest `
-        -e interopEnabled true -e interopBaseUrl https://127.0.0.1:18443 `
-        -e tlsCertificate $certificate `
-        -e alicePassword $alicePassword -e bobPassword $bobPassword `
-        ch.chaxiraxi.networkmapper.v01test.test/androidx.test.runner.AndroidJUnitRunner
+    if ($alicePassword -cnotmatch '^[A-Za-z0-9]{12,}$' -or $bobPassword -cnotmatch '^[A-Za-z0-9]{12,}$') {
+        throw 'Utilise uniquement des mots de passe fictifs alphanumériques de douze caractères ou plus.'
+    }
+    $reverse = & $NmAdb -s $DeviceSerial reverse --list
+    if ($LASTEXITCODE -ne 0 -or ($reverse -match '(?:^|\s)tcp:18443(?:\s|$)')) {
+        throw 'Impossible de réserver le port ADB 18443. Choisis un autre port de test.'
+    }
+    & $NmAdb -s $DeviceSerial reverse --no-rebind tcp:18443 tcp:18443
+    if ($LASTEXITCODE -ne 0) { throw 'Reverse ADB de test refusé.' }
+    try {
+        $instrument = @(
+            'shell', 'am', 'instrument', '--user', '0', '-w', '-r',
+            '-e', 'class', 'ch.chaxiraxi.networkmapper.LocalServerInteropTest',
+            '-e', 'interopEnabled', 'true', '-e', 'interopBaseUrl', 'https://127.0.0.1:18443',
+            '-e', 'tlsCertificate', $certificate,
+            '-e', 'alicePassword', $alicePassword, '-e', 'bobPassword', $bobPassword,
+            'ch.chaxiraxi.networkmapper.v01test.test/androidx.test.runner.AndroidJUnitRunner'
+        )
+        & $NmAdb -s $DeviceSerial @instrument
+    } finally {
+        & $NmAdb -s $DeviceSerial reverse --remove tcp:18443
+    }
 } finally {
-    adb reverse --remove tcp:18443
-    Remove-Variable alicePassword, bobPassword
+    Remove-Variable alicePassword, bobPassword, instrument -ErrorAction SilentlyContinue
 }
 ```
 
-Le PEM contient le certificat serveur autosigné ou le certificat d’autorité de test. Android contrôle la chaîne et le nom d’hôte avec cette ancre publique, limitée au client instrumenté. La configuration réseau de l’application et du téléphone reste inchangée. Pour exercer aussi la connexion par jeton personnel, ajoute `-e alicePersonalToken $alicePersonalToken` à la commande avec un jeton synthétique créé dans l’espace Web d’Alice.
+`LocalServerInteropTest` couvre l’archive ZIP, l’envoi répété, la divergence, les coupures et la séparation de deux comptes. Il vérifie aussi l’acceptation du jeton de session par le serveur de débit puis son refus après déconnexion. Il est ignoré sans `interopEnabled=true`. Lis le bilan d’AndroidJUnitRunner et distingue les cas réussis, ignorés ou interrompus. Pour couvrir aussi l’authentification par jeton personnel, crée un jeton fictif d’Alice, fournis-le en argument `alicePersonalToken` sans le consigner et révoque-le ensuite. Sans cet argument, seul le parcours identifiant et mot de passe est couvert. Les archives synthétiques peuvent rester sur le serveur jetable.
 
-L’API est accessible par ADB pour cette vérification. La mesure réelle du débit ouvre des connexions dédiées au réseau cellulaire et requiert une instance de test HTTPS joignable depuis ces données mobiles.
-
-Pour vérifier les transferts de bout en bout sans enregistrer de position, utilise le paquet isolé avec l’autorité de test déclarée dans le manifeste debug d’une copie jetable. Connecte un compte synthétique. Dans une instrumentation dédiée, crée une session synthétique avec `Store.startSession()`, lance `NetworkMeasurementEngine` sans démarrer `RecordingService` et injecte un réseau cellulaire Android obtenu via `ConnectivityManager`, avec un contexte vide. Avec une cadence de débit de 3 s et aucune sonde périodique pendant la fenêtre de test, attends un événement `throughput` complet pour chacune des directions, avec quatre flux complets et des octets mesurés. Ferme le moteur et supprime cette session synthétique. Si la socket liée au réseau cellulaire n’atteint pas l’instance locale via ADB, relève l’état NUC et la cause consignée dans `speed_skipped`. Un transfert via ADB contrôle le protocole de mesure et l’authentification, tandis qu’un serveur de test accessible depuis le réseau mobile permet de mesurer le chemin cellulaire de bout en bout.
+Un transfert via loopback et ADB vérifie le protocole de mesure et l’authentification. La [recette Android isolée](android-restore-interop.md) indique les tests sans collecte de position ni charge de débit sur un réseau réel.

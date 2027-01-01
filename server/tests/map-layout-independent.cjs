@@ -16,6 +16,7 @@ const cellId = '9/267/180';
 const held = [];
 let slowStarted = 0, compareRequests = 0, communityEnabled = true, lastMode = '';
 let versionCalls = 0, revision = 1, personalRequests = 0, currentUser = 'demo', holdVersion = false, releaseVersion, scopeLetter = 'A', indexFailures = 0, versionError = false;
+let releaseInitialAuth, initialAuthHeld = false;
 const personalQueries = [];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label, timeout = 12000) {
@@ -41,7 +42,12 @@ const server = http.createServer(async (req,res) => {
   const u = new URL(req.url,'http://fixture');
   const send = value => { if (!res.destroyed) { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify(value)); } };
   switch (u.pathname) {
-    case '/api/v1/auth/me': return send({accountId:'fictional-'+currentUser,username:currentUser,mapPreferences:{indicator:'cumulative',missingStyle:'gray'}});
+    case '/api/v1/auth/me':
+      if (process.env.NM_LAYOUT_AUTH_DELAY === '1' && !initialAuthHeld) {
+        initialAuthHeld=true;
+        await new Promise(resolve=>{ releaseInitialAuth=resolve; });
+      }
+      return send({accountId:'fictional-'+currentUser,username:currentUser,mapPreferences:{indicator:'cumulative',missingStyle:'gray'}});
     case '/api/v1/auth/logout': currentUser=''; return send({});
     case '/api/v1/auth/login': {
       let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{currentUser=JSON.parse(body).username;send({accountId:'fictional-'+currentUser,username:currentUser,mapPreferences:{indicator:'cumulative',missingStyle:'gray'}});});return;
@@ -125,7 +131,14 @@ const server = http.createServer(async (req,res) => {
     await cdp('Network.setBlockedURLs',{urls:['https://tile.openstreetmap.org/*']});
     await cdp('Emulation.setDeviceMetricsOverride',{width:1920,height:1000,deviceScaleFactor:1,mobile:false});
     await cdp('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
-    await check("document.querySelector('#map-mode-compare') && !document.querySelector('#map-mode-compare').hidden",'comparison available');
+    if (process.env.NM_LAYOUT_AUTH_DELAY === '1') {
+      await until(()=>typeof releaseInitialAuth==='function','initial authentication request held');
+      assert.equal(await ev("document.querySelector('#workspace').hidden"),true,'workspace remains hidden until authentication');
+      releaseInitialAuth();
+    }
+    await check(`(()=>{const w=document.querySelector('#workspace'),b=document.querySelector('#map-mode-compare'),f=document.querySelector('#map-filters');
+      return w && !w.hidden && b && !b.hidden && b.getClientRects().length>0 && f && f.getBoundingClientRect().width>0;})()`,
+      'comparison and map filters visibly laid out');
     if (process.env.NM_LAYOUT_GRAPH === '1') {
       await check("!document.querySelector('#zone-select').disabled && document.querySelector('#zone-select').options.length>1",'personal map');
       await set('#zone-select',cellId);

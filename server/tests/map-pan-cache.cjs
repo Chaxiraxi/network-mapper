@@ -24,6 +24,7 @@ async function until(predicate, label) {
 }
 
 let revision = 1;
+const cacheScope = 'fixture';
 let sources = [];
 const queries = [], images = [];
 const diagonal = process.env.NM_PATHBOX_ROUNDING === '1'
@@ -32,7 +33,7 @@ const diagonal = process.env.NM_PATHBOX_ROUNDING === '1'
 function payload(params) {
   if (diagonal) {
     const answer = diagonal.response(params);
-    if (answer) return answer;
+    if (answer) return {...answer, revision, cacheScope};
   }
   const grid = params.get('grid');
   const resolution = Number(params.get('resolution'));
@@ -52,7 +53,7 @@ function payload(params) {
   const paths = params.has('paths') ? [{uuid:'trip', segments:[{state:'observed',
     coordinates:[[46.8,west],[46.8,east]]}]}] : [];
   queries.push({grid, resolution, hits:tiles.filter(t => !t.cells).length, sent:tiles.filter(t => t.cells).length});
-  return {version:1, revision, indexing:false, grid, resolution, compute:'client', inputVersion:1,
+  return {version:1, revision, cacheScope, indexing:false, grid, resolution, compute:'client', inputVersion:1,
     transportVersion:1, extent:null, tiles, paths, pathsTruncated:false};
 }
 
@@ -66,7 +67,7 @@ const server = http.createServer(async (req,res) => {
     case '/api/v1/community/settings':
       return send({enabled:false,access:false,thresholds:{operator:1,operatorPeriod:1,unfiltered:1,period:1}});
     case '/api/v1/map/filters': return send({devices:[],operators:[],indexing:false});
-    case '/api/v1/map/version': return send({revision,indexing:false});
+    case '/api/v1/map/version': return send({revision,cacheScope,indexing:false});
     case '/api/v1/map': {
       const answer=payload(url.searchParams);
       if (diagonal) await diagonal.allowReply();
@@ -135,11 +136,19 @@ const server = http.createServer(async (req,res) => {
       'Worker.prototype.postMessage=function(m,...rest){' +
       ' if(m.kind==="zone") batches.push(m.value.map(c=>c.id)); return originalSend.call(this,m,...rest); };'});
     await cdp('Page.navigate',{url:'http://127.0.0.1:' + server.address().port});
-    const settle = async () => {
-      await pause(300);
-      await until(() => ev("(()=>{const s=document.querySelector('#map-status')?.textContent;" +
-        "return s && !/chargement|actualisation|aperçu|préparation/i.test(s) && !tiles.isLoading()})()"),'map');
-    };
+    const settle = () => until(() => ev(`(() => {
+      const workspace = document.querySelector('#workspace');
+      if (!workspace || workspace.hidden || typeof map === 'undefined' || !map
+          || typeof tiles === 'undefined' || !tiles) return false;
+      const status = document.querySelector('#map-status');
+      if (!status || status.dataset.preview === 'true' || tiles.isLoading()) return false;
+      const text = status.textContent;
+      if (/^Aucune (zone mesurée|mesure géolocalisée) /.test(text)) return true;
+      if (document.querySelector('#map-representation').value === 'traces') {
+        return text.startsWith('Tracés personnels') || text === 'Aucun tracé dans cette vue.';
+      }
+      return / zone[s]? visible[s]? · Maille/.test(text) && !document.querySelector('#zone-select').disabled;
+    })()`), 'map rendered');
     await until(() => queries.length,'first viewport');
     await settle();
     if (diagonal) return await diagonal.run({cdp,ev,pause,until,settle,images,errors});

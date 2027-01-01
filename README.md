@@ -6,7 +6,9 @@ Network Mapper enregistre la qualité de ta connexion mobile le long d’un traj
 
 ## Installer l’application
 
-[Télécharger l’APK depuis la dernière version GitHub](https://github.com/Chaxiraxi/network-mapper/releases/latest) sur un téléphone sous Android 16 ou ultérieur. Ouvre le fichier APK pour installer l’application ou mettre à jour une installation existante.
+L’application demande **Android 16 ou une version ultérieure**. Utilise l’APK signé de la refonte fourni par le responsable de ton instance. Sur le téléphone, ouvre le fichier et choisis la mise à jour de l’application existante. Si Android signale une signature incompatible, garde ton installation et demande un APK signé avec la même clé. Une désinstallation supprimerait les trajets locaux.
+
+Les [publications GitHub](https://github.com/Chaxiraxi/network-mapper/releases) peuvent aussi proposer les anciennes versions autonomes 1.1.0 et 1.2.0. La numérotation de la refonte a repris à 0.1.0. Le code de version Android, lui, continue d’augmenter. Pour trouver les fonctions de la refonte, vérifie la présence de **Compte et serveur de mesure** dans les réglages.
 
 ## Aperçu de l’application
 
@@ -33,7 +35,7 @@ Dans **Réglages → Immobilité GPS**, choisis tes options puis touche **Enregi
 - **Arrêt automatique** — après 30 minutes supplémentaires sans réponse, le téléphone termine le trajet si des positions fiables confirment toujours l’immobilité. Tu peux activer cet arrêt seul. Dans ce cas, le premier délai s’écoule silencieusement.
 - **Suppression du second délai** — si le téléphone arrête le trajet automatiquement, il retire les mesures de la période de réponse et fixe l’heure de fin au début de cette période. Un arrêt manuel ou une interruption conserve toutes les mesures.
 
-Les deux délais sont réglables en minutes. Par exemple, si tu arrives à 14 h et que tu restes sur place, les délais proposés donnent un rappel vers 14 h 15 et un arrêt automatique vers 14 h 45. Si tu actives aussi la suppression, le trajet conservé se termine vers 14 h 15. Avec le rappel seul, l’enregistrement continue jusqu’à ton intervention.
+Les deux délais sont réglables en minutes. Par exemple, si tu arrives à 14 h et que tu restes sur place, les délais proposés donnent un rappel vers 14 h 15 et un arrêt automatique vers 14 h 45. Si tu actives aussi la suppression, le trajet conservé se termine vers 14 h 15. Avec le rappel seul, l’enregistrement continue jusqu’à ton intervention. Si la coupe est activée, la fiche indique **Arrêté après immobilité · délai d’attente retiré**. Le tracé et les statistiques s’arrêtent à l’heure conservée.
 
 Le téléphone utilise les positions déjà recueillies pendant le trajet. Repartir annule le compte à rebours. Un GPS imprécis ou interrompu peut retarder le rappel ou empêcher l’arrêt. La localisation précise est nécessaire. Si tu as demandé un rappel et qu’Android bloque ses notifications, le trajet continue pour éviter une suppression inattendue. Utilise **Continuer** pour refuser l’arrêt, car balayer la notification laisse le décompte actif.
 
@@ -64,6 +66,8 @@ Dans **Réglages → Compte et serveur de mesure**, connecte-toi par identifiant
 
 Le Web regroupe tous tes appareils. Dans **Itinéraires**, les noms des localités sont calculés sur le serveur. Tu peux renommer un itinéraire et retrouver le nom automatique en vidant ce champ.
 
+Le [guide de la carte et des comparaisons](docs/guide-web.md) explique les couleurs, les deux moyennes, les scores et les limites d’un diagnostic. Il précise aussi les effets d’une suppression locale ou sur le serveur.
+
 La participation communautaire est facultative. Elle couvre tes mesures admissibles sur le serveur, passées et futures. Les seuils peuvent changer et descendre jusqu’à un seul compte. Consulte-les dans **Paramètres → Personnel → Participation communautaire**. La [politique de confidentialité](https://netmap.chaxiraxi.ch/confidentialite) décrit les données traitées, les services contactés et les effets d’une suspension ou d’un retrait.
 
 ## Serveur de mesure
@@ -74,6 +78,8 @@ Consulte le [contrat de mesure HTTPS](docs/nuc-api.md), le [guide du serveur](se
 
 ## Développement et vérification
 
-Le projet est écrit en Java et se compile avec le SDK Android 37. Depuis PowerShell, lance `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`, puis installe l’APK avec `adb install -r app/build/outputs/apk/debug/app-debug.apk`. L’installation par-dessus une version existante nécessite une signature compatible.
+L’application est écrite en Java et se compile avec le SDK Android 37. Depuis PowerShell, lance `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`. Réserve l’APK de débogage courant aux téléphones de développement. Sur un appareil qui contient des trajets à conserver, installe la variante isolée pour les essais. Avant une mise à jour du paquet principal, contrôle son [inventaire](docs/android-inventory.md), le certificat de signature, le code de version et l’absence d’enregistrement en cours. Applique une mise à jour signée compatible avec `adb install -r`. Ne désinstalle jamais le paquet principal pendant ces essais.
 
-Pour les tests instrumentés sur un téléphone contenant des trajets personnels, suis le [guide ADB de la variante de test isolée](docs/android-v01.md#vérification-adb-sur-un-téléphone). Les scénarios de synchronisation utilisent des comptes de test sur un serveur de développement. Le Wi-Fi peut rester actif pour ADB pendant que les mesures empruntent la connexion mobile.
+Pour les essais sur le téléphone, suis le [guide ADB de la variante isolée](docs/android-v01.md#vérification-adb-sur-un-téléphone) et le [test de restauration](docs/android-restore-interop.md). Utilise des comptes fictifs sur un serveur de développement. Le Wi-Fi peut rester actif pour ADB pendant que les mesures empruntent la connexion mobile.
+
+La [recette de la refonte](docs/recette-v1.md) relie les fonctions et les scénarios de test. Les [mesures de navigation](docs/performances-cartes.md) détaillent les résultats obtenus avec 120 000 intervalles synthétiques.

@@ -82,10 +82,12 @@ async function until(fn,label,timeout=30000) {
     };
     const settled=async()=>{
       await check(`(() => {
-        const text=document.querySelector('#map-status')?.textContent || '';
+        const status=document.querySelector('#map-status');
+        if (!status || status.dataset.preview === 'true') return false;
+        const text=status.textContent;
         const traces=document.querySelector('#map-representation')?.value==='traces';
-        return Boolean(text) && !/chargement|actualisation|aperçu|préparation/i.test(text)
-          && (traces || !document.querySelector('#zone-select').disabled);
+        return traces ? (text.startsWith('Tracés personnels') || text === 'Aucun tracé dans cette vue.')
+          : / zone[s]? visible[s]? · Maille/.test(text) && !document.querySelector('#zone-select').disabled;
       })()`,'map settled');
       await until(()=>requests.size===0 && Date.now()-networkChanged>=350,'network quiet');
     };

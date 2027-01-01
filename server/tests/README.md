@@ -1,5 +1,33 @@
 # Tests des cartes et des itinéraires
 
+## Installation et retour d'image isolés
+
+Sur le NUC de développement, depuis la racine du dépôt serveur et après avoir préparé
+les deux images locales ainsi que `python:3.14-alpine` :
+
+```sh
+python3 tests/nuc-ops-independent.py \
+  --old-image network-mapper:v0.12.0 --old-version 0.12.0 \
+  --new-image network-mapper-dev:local --new-version 0.12.1
+```
+
+L'oracle crée deux volumes et des conteneurs aux noms aléatoires, sans réseau ni port
+publié. Un sidecar partage uniquement le réseau fermé du serveur. Il crée ses comptes
+et trajets fictifs, vérifie les configurations invalides, l'ancien protocole et une
+sauvegarde SQLite relue et contrôlée. Il démarre la copie restaurée, applique ensuite
+de nouvelles écritures à l'instance active et vérifie leur conservation après retour à
+l'image précédente puis reprise de la nouvelle image, y compris la suspension de partage.
+Les seuls volumes et conteneurs créés par le test sont supprimés en fin de passage.
+Ce contrôle métier indépendant ne lance pas le script de déploiement de production.
+
+Le test du script d’exploitation exerce ses fonctions de contrôle et de reprise sur un second bac synthétique :
+
+```sh
+bash tests/nuc-release-smoke.sh 0.12.0 network-mapper:v0.12.0 0.12.1 network-mapper-dev:local
+```
+
+Il lit les deux images locales et crée ses propres tags, volumes et configuration temporaires. Aucun port n’est publié. Il vérifie le démarrage à blanc, la restauration de la sauvegarde dans un second volume, le retour et la reprise sur le volume vivant. Il contrôle la configuration, le verrou, la rotation atomique, le refus d’un mauvais tag ou d’un état de reprise obsolète et la préservation des écritures après changement d’image.
+
 ## Diagnostic personnel
 
 Sur le NUC, depuis la racine du dépôt serveur, utiliser une copie SQLite cohérente et isolée avec un seul téléphone identifié. La commande lit uniquement cette copie. Elle affiche des totaux sans positions ni identifiants.

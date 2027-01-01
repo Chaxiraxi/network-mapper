@@ -83,7 +83,7 @@ function fixture() {
     const emptyCoverage=proofs && params.get('emptyProof')==='1' ? emptyBands(bounds,hex) : undefined;
     series.push({partial,proofs:emptyCoverage?.length||0,full:full ? full[1]-full[0] : 0,
       sent:cut.reduce((sum,[a,b])=>sum+b-a,0),cells:tiles.reduce((sum,t)=>sum+(t.cells?.length||0),0)});
-    return {version:1,revision:7,cacheScope:'fixture',indexing:false,grid,resolution:zoom+3,
+    return {version:1,indexing:false,grid,resolution:zoom+3,
       transportVersion:1,compute:'client',inputVersion:1,tiles,extent:null,pathVersion,emptyCoverage,
       pathCoverage:partial?regions:undefined,pathsTruncated:false,paths:segments.length?[{uuid:'trip',segments}]:[]};
   }
@@ -142,16 +142,14 @@ function fixture() {
     active=true;
     await cdp('Emulation.setDeviceMetricsOverride',{width:1920,height:1220,deviceScaleFactor:1,mobile:false});
     const webgl=process.env.NM_PAN_WEBGL==='1';
-    if (webgl) {
-      // Native zoom buttons and the tooltip intentionally obscure some
-      // reference points. Keep all points and hide only those overlays.
-      await ev(`(()=>{
-        const style=document.createElement('style');
-        style.textContent='#map .leaflet-control-zoom,#map .leaflet-tooltip{visibility:hidden}';
-        document.head.append(style);
-        document.getElementById('theme-dark').click();
-      })()`);
-    }
+    // Native zoom buttons and the tooltip intentionally obscure some
+    // reference points. Keep all points and hide only those overlays.
+    const prepareWebGL = () => ev(`(()=>{
+      const style=document.createElement('style');
+      style.textContent='#map .leaflet-control-zoom,#map .leaflet-tooltip{visibility:hidden}';
+      document.head.append(style);
+      document.getElementById('theme-dark').click();
+    })()`);
     const sample=async commit=>{
       let data='';
       if(webgl) {
@@ -174,6 +172,7 @@ function fixture() {
         failures.push({label,...row});
     };
     for (const mode of ['hex','square','heat']){
+      if (webgl) await prepareWebGL();
       series.length=0;
       await ev(`(()=>{
         map.options.inertia=false;
@@ -244,9 +243,18 @@ function fixture() {
       } else {
         assert.ok(steps.slice(-2).every(s=>s.api===1),mode+' missing coverage must be requested');
       }
-      // Change zoom before changing grids so the first view of the next pass is not a cache hit.
+      // Each representation starts with a fresh client. Square and heat share the same grid cache.
       if(mode!=='heat'){
-        await ev('map.setZoom(14,{animate:false});true');
+        await ev('window.fixturePassEnded=true;true');
+        await cdp('Page.reload',{ignoreCache:true});
+        await until(async () => {
+          try {
+            return await ev("!window.fixturePassEnded && document.readyState==='complete'");
+          } catch (error) {
+            if (!/context.*(?:destroyed|not found)|cannot find context|target navigated/i.test(error.message)) throw error;
+            return false;
+          }
+        }, 'new document after '+mode);
         await settle();
       }
     }
