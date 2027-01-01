@@ -23,39 +23,10 @@ const itineraryViews = (() => {
   const count = (value, singular, plural = singular + 's') => value + ' ' + (value === 1 ? singular : plural);
   const counts = group => [count(group.trips, 'passage'), count(group.forwardTrips, 'aller'), count(group.reverseTrips, 'retour')].join(' · ');
 
-  function draw(canvas, paths) {
-    const tracks = (paths || []).filter(path => path.coordinates?.length > 1);
-    const context = canvas.getContext('2d');
-    if (!context) return false;
-    canvas.width = 640;
-    canvas.height = 220;
-    if (!tracks.length) return false;
-    const [latitude, longitude] = tracks[0].coordinates[0];
-    const cos = Math.cos(latitude * Math.PI / 180);
-    const shapes = tracks.map(track => ({direction: track.direction, points: track.coordinates.map(([lat, lon]) =>
-      [((lon - longitude + 540) % 360 - 180) * cos, latitude - lat])}));
-    const all = shapes.flatMap(shape => shape.points);
-    const xs = all.map(point => point[0]), ys = all.map(point => point[1]);
-    const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
-    const scale = Math.min(590 / (right - left || .00001), 174 / (bottom - top || .00001));
-    const palette = getComputedStyle(canvas);
-    for (const shape of shapes) {
-      context.strokeStyle = palette.getPropertyValue(shape.direction === 'reverse' ? '--itinerary-return' : '--accent').trim();
-      context.lineWidth = 6;
-      context.lineCap = 'round';
-      context.lineJoin = 'round';
-      context.setLineDash(shape.direction === 'reverse' ? [13, 10] : []);
-      context.beginPath();
-      for (const [i, [x, y]] of shape.points.entries()) {
-        context[i ? 'lineTo' : 'moveTo'](320 + (x - (left + right) / 2) * scale, 110 + (y - (top + bottom) / 2) * scale);
-      }
-      context.stroke();
-    }
-    return true;
-  }
-
   function create({api, onError, openTrip}) {
     const element = id => document.getElementById(id);
+    const tiles = itineraryTiles.create();
+    const draw = tiles.draw;
     const list = element('itinerary-list');
     const detail = element('itinerary-detail');
     const history = element('itinerary-trips');
@@ -99,6 +70,12 @@ const itineraryViews = (() => {
       list.append(item);
       canvas.hidden = !draw(canvas, group.paths);
       previews.set(canvas, group.paths);
+      if (!canvas.hidden) {
+        const credit = text('a', '© OpenStreetMap contributors');
+        credit.className = 'itinerary-osm-credit';
+        credit.href = 'https://www.openstreetmap.org/copyright';
+        item.append(credit);
+      }
       button.addEventListener('click', () => {
         focusGroup = group.id;
         groupId = group.id;
@@ -145,6 +122,7 @@ const itineraryViews = (() => {
       const params = new URLSearchParams({offset: append ? next : 0, limit: 12});
       if (groupId && direction.value) params.set('direction', direction.value);
       const showingDetail = Boolean(groupId || unassigned);
+      if (!append) tiles.clear();
       if (!groupId) compare.show(null);
       else if (!append) compare.pause();
       list.hidden = showingDetail;
@@ -162,6 +140,7 @@ const itineraryViews = (() => {
         element('itinerary-map').hidden = true;
         element('itinerary-no-map').hidden = true;
         preview = null;
+        element('itinerary-osm-credit').hidden = true;
       }
       more.hidden = true;
       status.textContent = showingDetail ? 'Chargement des trajets…' : 'Chargement des itinéraires…';
@@ -191,6 +170,7 @@ const itineraryViews = (() => {
           const canvas = element('itinerary-map');
           canvas.hidden = !draw(canvas, preview);
           element('itinerary-no-map').hidden = !canvas.hidden;
+          element('itinerary-osm-credit').hidden = canvas.hidden;
           for (const trip of data.trips) renderTrip(trip);
           renderSelection();
           status.textContent = history.children.length ? '' : 'Aucun passage pour ce sens.';
@@ -333,7 +313,7 @@ const itineraryViews = (() => {
         if (active === nextVisible) return;
         active = nextVisible;
         if (active) load(false);
-        else { cancel(); closeManagement(); compare.pause(); }
+        else { tiles.clear(); cancel(); closeManagement(); compare.pause(); }
       },
       refresh() { if (active) load(false); },
       dispose() {
@@ -343,6 +323,7 @@ const itineraryViews = (() => {
         compare.show(null);
         selected.clear();
         events.abort();
+        tiles.dispose();
         previews.clear();
         list.replaceChildren();
         history.replaceChildren();

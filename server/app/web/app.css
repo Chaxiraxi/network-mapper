@@ -439,6 +439,11 @@ dialog label { margin: 10px 0 5px; }
 .itinerary-card:hover { border-color: var(--accent); }
 .itinerary-card span { color: var(--muted); font-size: .85rem; }
 .itinerary-card canvas, #itinerary-map { display: block; width: 100%; height: auto; background: var(--subsurface); border-radius: .5rem; }
+.itinerary-preview-frame { position: relative; overflow: hidden; border-radius: .5rem; background: var(--subsurface); }
+.itinerary-preview-frame > canvas:not(.itinerary-tile-bg), .itinerary-preview-frame > #itinerary-map { position: relative; background: transparent; }
+.itinerary-preview-frame > .itinerary-tile-bg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
+:root[data-theme='dark'] .itinerary-tile-bg { filter: invert(94%) hue-rotate(180deg) saturate(65%) brightness(88%); }
+.itinerary-osm-credit { display: inline-block; font-size: .75rem; color: var(--accent); margin: .25rem .1rem; }
 .itinerary-detail { padding: clamp(.75rem, 2vw, 1.2rem); display: grid; gap: .65rem; }
 .itinerary-detail > button { justify-self: start; }
 .itinerary-detail select { display: block; margin-top: .25rem; min-height: 42px; }

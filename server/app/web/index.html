@@ -8,10 +8,11 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.11.1">
+  <link rel="stylesheet" href="./assets/app.css?v=0.11.2">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
-  <script defer src="./assets/itineraries.js?v=0.10.2"></script>
+  <script defer src="./assets/itinerary-tiles.js?v=0.11.2"></script>
+  <script defer src="./assets/itineraries.js?v=0.11.2"></script>
   <script defer src="./assets/map.js?v=0.11.1"></script>
   <script defer src="./assets/personal-map.js?v=0.11.1"></script>
   <script defer src="./assets/compare-map.js?v=0.11.1"></script>
@@ -299,6 +300,7 @@
         <h2 id="itinerary-detail-title" tabindex="-1"></h2>
         <p id="itinerary-counts" class="muted"></p>
         <canvas id="itinerary-map" aria-label="Aperçu des tracés enregistrés"></canvas>
+        <a id="itinerary-osm-credit" class="itinerary-osm-credit" href="https://www.openstreetmap.org/copyright" hidden>© OpenStreetMap contributors</a>
         <p id="itinerary-no-map" class="muted" hidden>Aucun tracé représentatif disponible.</p>
         <p class="muted">Aller en trait continu, retour en pointillé. Le premier parcours du groupe détermine les sens.</p>
         <div id="itinerary-management" class="itinerary-actions">

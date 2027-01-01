@@ -23,6 +23,15 @@ node server/tests/itineraries-smoke.cjs
 
 Sous Windows, Brave installé dans le profil local est choisi par défaut si `BROWSER_PATH` est absent. Le test démarre un serveur local et un profil navigateur temporaire avec des trajets fictifs ; il ne lit aucun compte ni secret et bloque les tuiles OpenStreetMap. Il vérifie l’onglet, les tracés, les sens, le retour depuis un trajet, le thème sombre, le mobile et l’état vide.
 
+Les deux contrôles complémentaires s’exécutent depuis la même racine :
+
+```powershell
+node server/tests/itinerary-projection.cjs
+node server/tests/itinerary-tiles.cjs
+```
+
+Le premier vérifie hors réseau 1 000 scénarios de projection Web Mercator, soit 71 492 points dans les deux formats. Le second intercepte toutes les requêtes de tuiles et répond avec une image fictive : il vérifie notamment la temporisation de visibilité, la limite de deux requêtes simultanées, le cache HTTP, la transparence du tracé, l’attribution et les réponses tardives après déconnexion. Il ne contacte pas OpenStreetMap. Pour conserver une capture synthétique, définir `NM_CAPTURE_DIR` vers un dossier existant hors du dépôt.
+
 ## Préférences et largeur des filtres
 
 Dans les mêmes conditions, lancer

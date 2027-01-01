@@ -29,7 +29,9 @@ Ces données peuvent révéler vos habitudes, vos horaires et les lieux que vous
 
 **Un test de débit seul ne transmet pas votre position GPS.** Le téléphone échange avec le serveur de mesure des données de test, les paramètres du test et les éléments nécessaires à l’authentification. Ces échanges peuvent consommer beaucoup de données mobiles. Le téléphone peut associer les résultats aux positions localement. Le serveur reçoit cette association si vous lui envoyez le trajet.
 
-Sur le Web, la carte charge automatiquement le fond [OpenStreetMap](https://osmfoundation.org/wiki/Privacy_Policy). Les serveurs de tuiles peuvent connaître votre adresse IP, le site d’origine et les portions de carte demandées. Ils peuvent donc déduire la zone consultée et le niveau de zoom. Network Mapper ne joint pas le tracé ni les mesures à ces requêtes. Le serveur détermine localement les noms de villes des itinéraires, sans transmettre les points de départ et d’arrivée à un service de géocodage.
+Sur le Web, votre navigateur demande automatiquement à [OpenStreetMap](https://osmfoundation.org/wiki/Privacy_Policy) les portions de carte nécessaires à la carte principale et aux aperçus visibles dans **Itinéraires**. Ouvrir cette liste peut donc révéler plusieurs zones en une seule consultation. Les serveurs de cartes peuvent connaître votre adresse IP, le site d’origine, les zones demandées et le niveau de zoom.
+
+Le navigateur peut conserver ces fonds de carte dans son [cache HTTP](https://operations.osmfoundation.org/policies/tiles/) et les réutiliser, même après déconnexion. Il dessine votre parcours par-dessus, sans inclure le tracé ni vos mesures dans les images mises en cache ou les demandes à OpenStreetMap. Le serveur détermine localement les noms de villes, sans envoyer les points de départ et d’arrivée à un service de géocodage.
 
 Sur Android, vous pouvez installer votre propre carte ou télécharger la carte de Suisse depuis un serveur de la [Hochschule Esslingen](https://www.hs-esslingen.de/datenschutz/) en Allemagne. Ce serveur reçoit les informations de connexion lors du téléchargement. La carte installée se consulte hors ligne.
 

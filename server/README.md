@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.11.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.11.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.11.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.11.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -684,3 +684,10 @@ Sur les cartes personnelle et communautaire ainsi qu’en comparaison, le param�
 À la résolution z, la largeur Mercator d’un hexagone est 1/2^z. Les rangées sont espacées de √3/2 fois cette largeur, et les rangées impaires sont décalées d’une demi-largeur. Chaque portion GPS est scindée aux arêtes avant accumulation. Les cellules ont la forme `h/z/colonne/rangée`, avec colonne modulo 2^z. `geometry` contient un ou deux anneaux non refermés de sommets [longitude, latitude], découpés aux limites du monde. `bounds` est l’enveloppe de ces anneaux. Le détail `/map/cell` utilise la cellule entière identifiée, y compris lorsqu’elle traverse l’antiméridien. Les durées se conservent à périmètre égal avant arrondi. Deux emprises visuellement identiques peuvent couvrir des cellules entières différentes selon la forme ou la résolution.
 
 Note qualité, durées de coupure, signaux géolocalisés, retours confirmés et comparaison sont rattachés à cette même géométrie. Une fenêtre de mesure à cheval sur plusieurs hexagones est écartée à cette résolution. Les estimations utilisent les voisins de la maille choisie. La communauté applique ses seuils et ses périodes de repli à chaque cellule, indépendamment de la représentation. Aucun changement aux archives ou aux index SQLite n’est nécessaire.
+
+
+## Fonds des aperçus d’itinéraires V0.11.2
+
+Le navigateur affiche un fond raster OpenStreetMap fixe derrière les aperçus visibles de la liste et dans le détail d’itinéraire. Les tuiles restent séparées du dessin local du tracé. Le navigateur demande uniquement les tuiles utiles à l’affichage, respecte leur cache HTTP et affiche l’attribution. Le serveur Network Mapper ne relaie pas et ne stocke pas ces tuiles. Les réponses contenant l’itinéraire privé gardent `no-store`.
+
+La politique CSP permet uniquement `https://tile.openstreetmap.org` comme origine externe d’images. Pour ces requêtes, `strict-origin-when-cross-origin` permet au navigateur d’envoyer l’origine du site, sans le chemin de la page, ses paramètres ou un identifiant de trajet. Les coordonnées de tuiles indiquent la zone de carte affichée. Les tests navigateur interceptent toutes les requêtes de tuiles et utilisent des images fictives. [Politique d’utilisation des tuiles OSM](https://operations.osmfoundation.org/policies/tiles/).
