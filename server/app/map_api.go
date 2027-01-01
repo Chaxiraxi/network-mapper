@@ -16,7 +16,7 @@ import (
 
 const (
 	maxMapZoom         = 22
-	maxVisibleMapCells = 1024
+	maxVisibleMapCells = 1536
 	maxMapPaths        = 48
 	maxMapPathPoints   = 8000
 	maxMapTime         = 253402300799999

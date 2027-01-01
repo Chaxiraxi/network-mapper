@@ -108,3 +108,22 @@ func TestMapRetainsMissingOperatorOnlyDuringSameSubscriptionOutage(t *testing.T)
 		t.Fatalf("lost outage attribution or guessed across SIM switch: %v %v", result, err)
 	}
 }
+
+func TestMapFullDesktopKeepsFineResolution(t *testing.T) {
+	const z = 18
+	const n = float64(1 << z)
+	// The layout caps the map's outer dimensions at 1536×670 CSS pixels.
+	// Include four more cells per axis for padding and outward rounding.
+	box := mercatorBox{
+		minX: 0.4, minY: 0.4,
+		maxX: 0.4 + (1536.0/32+4)/n,
+		maxY: 0.4 + (670.0/32+4)/n,
+	}
+	if result := adaptiveResolution(z, []mercatorBox{box}); result != z {
+		t.Fatalf("fine desktop grid coarsened to %d", result)
+	}
+	box.maxX, box.maxY = 0.4+100/n, 0.4+100/n
+	if result := adaptiveResolution(z, []mercatorBox{box}); result >= z {
+		t.Fatalf("large request bypassed the cell budget at %d", result)
+	}
+}

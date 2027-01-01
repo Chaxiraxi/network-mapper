@@ -63,9 +63,9 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.3.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.3.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.3.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.3.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v031/`. Le script `rollback-production` rétablit l’image V0.3.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v032/`. Le script `rollback-production` rétablit l’image V0.3.1 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
 
 ## Essai de développement sur le NUC
 
@@ -145,7 +145,7 @@ La carte ouvre l’historique du compte et permet de filtrer par appareil, par o
 | `GET /api/v1/map` | Accepte `bbox=ouest,sud,est,nord`, `resolution` entre 0 et 22, `deviceId`, `operator`, `fromMs`, `toMs`, `paths=1`. Le temps est en millisecondes Unix, avec début inclus et fin exclue. Avec des filtres omis, tous les trajets du compte sont inclus. |
 | `GET /api/v1/map/cell?cell=z/x/y` | Retourne la cellule et les mesures par appareil. Accepte les mêmes filtres appareil, opérateur et temps. |
 
-Le résultat de la carte comprend la version 1 du format, une révision par compte, la résolution effective, l’étendue filtrée, les cellules et les tracés demandés. Les cellules sont des carrés Web Mercator identifiés par `z/x/y`. Le serveur réduit la résolution si plus de 1 024 positions pourraient être visibles. Lorsque l’emprise sélectionne un carré, les mesures portent sur le carré entier. L’API de détail affiche donc les mêmes valeurs que la carte, même près du bord de l’écran. Si une trace franchit l’antiméridien, ses portions sont séparées pour conserver le trajet court.
+Le résultat de la carte comprend la version 1 du format, une révision par compte, la résolution effective, l’étendue filtrée, les cellules et les tracés demandés. Les cellules sont des carrés Web Mercator identifiés par `z/x/y`. Le serveur réduit la résolution si plus de 1 536 positions pourraient être visibles. Lorsque l’emprise sélectionne un carré, les mesures portent sur le carré entier. L’API de détail affiche donc les mêmes valeurs que la carte, même près du bord de l’écran. Si une trace franchit l’antiméridien, ses portions sont séparées pour conserver le trajet court.
 
 Les durées se calculent sur les portions observées dont la position peut être interpolée entre deux fix GPS espacés de cinq secondes au plus. Un intervalle inconnu n’entre pas dans le dénominateur. Le taux d’une cellule est la moyenne des taux calculés séparément pour chaque appareil identifiable. Les durées brutes et les trajets restent comptés pour les anciennes archives dépourvues d’identifiant d’appareil. Le taux d’une cellule couverte uniquement par ces archives est indisponible. Les parcours multiples d’un même trajet dans un carré ne comptent qu’une fois, de même pour les trajets affectés par une coupure.
 
@@ -154,3 +154,7 @@ Le filtre opérateur utilise le code réseau lorsqu’il est connu, avec repli s
 Les résultats provisoires sont signalés par `indexing` et `pendingTrips`. Ils ne doivent pas être conservés dans le cache du navigateur. L’index spatial privé est dérivé des ZIP d’origine en arrière-plan, sur demande du compte, puis réutilisé lors des déplacements sur la carte. `indexFailures` signale les archives qui n’ont pas pu être indexées. Le ZIP, le digest de synchronisation et les mesures déjà stockées restent inchangés. Les tracés facultatifs sont filtrés sur la vue et plafonnés à 48 trajets et 8 000 points par réponse. Le champ `pathsTruncated` indique si cette limite a été atteinte. Les représentations communautaires, le diagnostic et les comparaisons restent hors périmètre de cette version.
 
 Dans le conteneur en lecture seule, SQLite peut écrire ses fichiers temporaires dans le volume privé de données. `SQLITE_TMPDIR` permet de choisir explicitement ce dossier. Sans valeur fournie, Network Mapper utilise `NM_DATA_DIR`.
+
+## Présentation des zones V0.3.2
+
+La carte demande une résolution trois niveaux au-dessus du zoom courant, ce qui donne des mailles de 32 pixels CSS lorsque le serveur peut conserver cette résolution. Le thème sombre renforce le remplissage et la bordure des zones. La sélection garde sa bordure distincte.

@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	serverVersion = "0.3.1"
+	serverVersion = "0.3.2"
 	maxStreams    = 4
 	maxDuration   = 10 * time.Second
 	transferLimit = 20 * time.Second

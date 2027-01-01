@@ -237,7 +237,7 @@ const personalMaps = (() => {
       if (!params) return;
       const key = params.toString();
       const view = viewport(map);
-      const resolution = Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 2));
+      const resolution = Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 3));
       const hit = cached(view, resolution, key);
       if (hit) {
         paint(hit);
@@ -358,8 +358,11 @@ const personalMaps = (() => {
 
     function zoneStyle(cell, focused = false, theme = getComputedStyle(map.getContainer())) {
       const fill = theme.getPropertyValue(paletteNames[category(cell.rate)]).trim();
-      return {color: focused ? theme.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill,
-        weight: focused ? 3 : 1, opacity: focused ? 1 : .8, fillOpacity: focused ? .65 : .41};
+      const dark = document.documentElement.dataset.theme === 'dark';
+      const style = focused
+        ? {weight: dark ? 3.2 : 3, opacity: 1, fillOpacity: dark ? .74 : .65}
+        : {weight: dark ? 1.25 : 1, opacity: dark ? .9 : .8, fillOpacity: dark ? .58 : .41};
+      return {...style, color: focused ? theme.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill};
     }
 
     function recolor() {
