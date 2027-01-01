@@ -8,14 +8,14 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.9.0">
+  <link rel="stylesheet" href="./assets/app.css?v=0.9.1">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
   <script defer src="./assets/itineraries.js?v=0.8.2"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
   <script defer src="./assets/personal-map.js?v=0.6.0"></script>
   <script defer src="./assets/compare-map.js?v=0.7.2"></script>
-  <script defer src="./assets/community.js?v=0.9.0"></script>
+  <script defer src="./assets/community.js?v=0.9.1"></script>
   <script defer src="./assets/portability.js?v=0.8.3"></script>
   <script defer src="./assets/registration.js?v=0.9.0"></script>
   <script defer src="./assets/app.js?v=0.9.0"></script>
@@ -334,12 +334,14 @@
             <button id="community-membership" class="secondary" type="button" hidden></button>
           </div>
           <p id="community-participation" class="muted" role="status">Chargement des paramètres…</p>
+          <button id="community-withdraw-suspended" class="secondary" type="button" hidden>Retirer les mesures conservées</button>
           <p id="community-settings-message" class="form-message" role="status" hidden></p>
           <button id="community-settings-retry" class="secondary" type="button" hidden>Actualiser la participation</button>
           <section id="community-thresholds-panel" class="community-thresholds" aria-labelledby="community-thresholds-title" hidden>
             <h3 id="community-thresholds-title">Seuils de confidentialité</h3>
             <p class="muted">Nombre minimal de comptes distincts pour publier un agrégat.</p>
             <p class="muted">Avec un opérateur et une période, le seuil appliqué est le plus élevé des trois seuils concernés.</p>
+            <p class="muted">Comparer plusieurs agrégats sur des périodes ou opérateurs rares peut aider à déduire une contribution, même si les seuils sont respectés.</p>
             <dl id="community-thresholds" class="community-threshold-list"></dl>
           </section>
         </section>
@@ -472,6 +474,7 @@
     <h2 id="community-consent-title">Participer à la communauté ?</h2>
     <p>Toutes les mesures présentes et futures de votre compte sur le serveur contribueront aux statistiques communautaires, y compris vos trajets, modèles d’appareil et opérateurs.</p>
     <p>Un agrégat peut refléter les mesures d’une seule personne et révéler ses habitudes. Les seuils peuvent être modifiés jusqu’à un compte, sans notification.</p>
+    <p>Comparer des résultats obtenus avec des filtres rares peut aussi révéler indirectement une contribution.</p>
     <p>Ce choix ne déclenche aucun envoi depuis votre téléphone et ne modifie pas la synchronisation Android. Vous pouvez vous retirer à tout moment et garder votre historique privé.</p>
     <label class="consent-check"><input id="community-consent-ack" type="checkbox"> Je comprends et j’accepte cette utilisation de mes mesures.</label>
     <p id="community-consent-message" class="form-message" role="status" hidden></p>
@@ -479,6 +482,23 @@
       <form method="dialog"><button class="secondary" type="submit" autofocus>Annuler</button></form>
       <button id="community-consent-confirm" class="primary" type="button" disabled>Activer ma participation</button>
     </div>
+  </dialog>
+
+  <dialog id="community-stop" aria-labelledby="community-stop-title">
+    <h2 id="community-stop-title">Arrêter de participer</h2>
+    <p>L’accès à la carte et aux comparaisons communautaires prend fin dans les deux cas. Votre historique et la synchronisation Android restent disponibles.</p>
+    <section id="community-suspend-option" aria-labelledby="community-suspend-title">
+      <h3 id="community-suspend-title">Suspendre et conserver les mesures déjà admissibles</h3>
+      <p>Seules les mesures déjà admissibles lorsque vous confirmez restent dans les agrégats. Aucun nouveau trajet ni import ultérieur n’y est ajouté, même si le trajet est ancien.</p>
+      <button id="community-confirm-suspend" class="secondary" type="button">Suspendre en conservant ces mesures</button>
+    </section>
+    <section aria-labelledby="community-withdraw-title">
+      <h3 id="community-withdraw-title">Retirer toutes les mesures</h3>
+      <p>Toutes vos mesures sont retirées des agrégats communautaires. Vous gardez vos trajets dans votre espace privé.</p>
+      <button id="community-confirm-withdraw" class="secondary danger" type="button">Confirmer le retrait intégral</button>
+    </section>
+    <p id="community-stop-status" class="form-message" role="status" hidden></p>
+    <div class="dialog-foot"><form method="dialog"><button id="community-stop-cancel" class="secondary" type="submit" autofocus>Annuler</button></form></div>
   </dialog>
 
   <dialog id="delete-dialog" aria-labelledby="delete-title">

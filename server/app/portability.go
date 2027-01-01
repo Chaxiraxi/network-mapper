@@ -431,7 +431,11 @@ func (s *service) portabilityAttach(w http.ResponseWriter, r *http.Request, auth
 	}
 	current, err := findSync(ctx, tx, auth.ID, id)
 	if err == nil {
-		err = tx.Commit()
+		if record.DeviceID == device {
+			err = tx.Commit()
+		} else {
+			err = s.commitCommunityChange(tx)
+		}
 	}
 	if err != nil {
 		s.storageError(w, err)

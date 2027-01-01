@@ -286,7 +286,7 @@ func (s *service) deleteTrip(w http.ResponseWriter, r *http.Request, auth creden
 		s.storageError(w, err)
 		return
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitCommunityChange(tx); err != nil {
 		s.storageError(w, err)
 		return
 	}

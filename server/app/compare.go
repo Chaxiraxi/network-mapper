@@ -315,7 +315,7 @@ func readComparisonObservations(ctx context.Context, tx *sql.Tx, q comparisonQue
 	condition := "m.account_id=? AND m.device_id=?"
 	args := []any{accountID, q.device}
 	if reference && q.community {
-		condition = "m.account_id<>? AND m.device_id<>'' AND EXISTS(SELECT 1 FROM community_consent c WHERE c.account_id=m.account_id)"
+		condition = "m.account_id<>? AND m.device_id<>'' AND " + publicCommunitySegment
 		args = []any{accountID}
 	} else if reference {
 		args[1] = q.reference
@@ -595,7 +595,7 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 		s.storageError(w, err)
 		return
 	}
-	writeJSON(w, 200, result)
+	s.publishCommunity(w, r, result)
 }
 
 func (s *service) compareFilters(w http.ResponseWriter, r *http.Request, auth credential) {
@@ -632,7 +632,7 @@ func (s *service) compareFilters(w http.ResponseWriter, r *http.Request, auth cr
 	for i := range operators {
 		operators[i].Label = communityOperatorLabel(operators[i].ID)
 	}
-	writeJSON(w, 200, struct {
+	s.publishCommunity(w, r, struct {
 		Devices         []mapFacet `json:"devices"`
 		Operators       []mapFacet `json:"operators"`
 		CommunityAccess bool       `json:"communityAccess"`

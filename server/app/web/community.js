@@ -9,9 +9,16 @@ const communitySettings = (() => {
   function create({api, onSettings, onInvalidate, onUnauthorized, onTabChange}) {
     const element = id => document.getElementById(id);
     const button = element('community-membership');
+    const withdrawSuspended = element('community-withdraw-suspended');
     const dialog = element('community-consent');
     const confirmation = element('community-consent-confirm');
     const acknowledgement = element('community-consent-ack');
+    const stopDialog = element('community-stop');
+    const stopStatus = element('community-stop-status');
+    const stopCancel = element('community-stop-cancel');
+    const suspend = element('community-confirm-suspend');
+    const withdraw = element('community-confirm-withdraw');
+    const consentTitle = element('community-consent-title');
     const form = element('community-threshold-form');
     const list = element('community-thresholds');
     const participation = element('community-participation');
@@ -26,7 +33,8 @@ const communitySettings = (() => {
     const listener = {signal: events.signal};
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('networkmapper-community-settings') : null;
     const storageKey = 'networkmapper-community-settings-event';
-    let data, request, write, disposed = false;
+    const formatDate = new Intl.DateTimeFormat('fr-CH', {dateStyle:'medium', timeStyle:'short'});
+    let data, request, write, disposed = false, refreshAfterWrite = false;
 
     function feedback(target, message = '') {
       target.textContent = message;
@@ -56,17 +64,23 @@ const communitySettings = (() => {
     }
 
     function render(updateThresholds = true) {
+      const suspended = data?.participation === 'suspended';
       button.hidden = !data;
       button.disabled = Boolean(write);
+      withdrawSuspended.hidden = !suspended;
+      withdrawSuspended.disabled = Boolean(write);
+      suspend.disabled = withdraw.disabled = stopCancel.disabled = Boolean(write);
       retry.hidden = Boolean(data) || Boolean(request || write);
       confirmation.disabled = !acknowledgement.checked || Boolean(write);
       acknowledgement.disabled = Boolean(write);
       form.querySelector('button').disabled = Boolean(write);
       participation.textContent = !data ? 'Chargement des paramètres…'
+        : suspended ? 'Participation suspendue depuis le ' + formatDate.format(data.suspendedAtMs) +
+          '. Seules les mesures déjà admissibles à cette date restent dans les agrégats. Aucun trajet nouveau ou importé depuis cette date n’est ajouté. Vous n’avez plus accès aux vues communautaires.'
         : !data.enabled ? 'Participation désactivée. Vos mesures restent privées.'
         : data.access ? 'Participation active. La carte Communauté inclut vos contributions.'
         : 'Participation activée. La carte Communauté sera disponible dès votre premier trajet admissible.';
-      if (data) button.textContent = data.enabled ? 'Se retirer de la communauté' : 'Participer';
+      if (data) button.textContent = data.enabled ? 'Arrêter de participer' : suspended ? 'Reprendre ma participation' : 'Participer';
       element('community-thresholds-panel').hidden = !data;
       const admin = data?.admin === true;
       if (!admin) {
@@ -97,7 +111,13 @@ const communitySettings = (() => {
             Number.isSafeInteger(next.thresholds?.[key]) && next.thresholds[key] >= 1)) {
         throw new Error('Les paramètres communautaires sont indisponibles.');
       }
-      data = {...next, access: next.enabled && next.eligible && next.access};
+      const participation = next.participation ?? (next.enabled ? 'active' : 'off');
+      if (!['active','off','suspended'].includes(participation) ||
+          (participation === 'suspended' && !Number.isSafeInteger(next.suspendedAtMs))) {
+        throw new Error('L’état de participation est indisponible.');
+      }
+      data = {...next, participation, enabled: participation === 'active' && next.enabled,
+        access: participation === 'active' && next.enabled && next.eligible && next.access};
       render();
       onSettings(data);
       return data;
@@ -135,10 +155,11 @@ const communitySettings = (() => {
       return controller.promise;
     }
 
-    function broadcast() {
-      if (channel) channel.postMessage('changed');
+    function broadcast(revoked) {
+      const type = revoked ? 'revoked' : 'changed';
+      if (channel) channel.postMessage(type);
       else {
-        try { localStorage.setItem(storageKey, crypto.randomUUID()); } catch { /* Storage can be unavailable. */ }
+        try { localStorage.setItem(storageKey, type + ':' + crypto.randomUUID()); } catch { /* Storage can be unavailable. */ }
       }
     }
 
@@ -147,6 +168,8 @@ const communitySettings = (() => {
       request?.abort();
       request = null;
       onInvalidate();
+      const revoking = payload.action === 'suspend' || payload.action === 'withdraw';
+      if (revoking) onSettings({...data, access:false});
       const controller = new AbortController();
       write = controller;
       feedback(target);
@@ -154,13 +177,14 @@ const communitySettings = (() => {
       controller.promise = api(path, {method: 'PUT', signal: controller.signal, body: JSON.stringify(payload)})
         .then(next => {
           if (disposed || write !== controller) return null;
-          accept(next);
+          accept(refreshAfterWrite ? {...next, access:false} : next);
           if (dialog.open) dialog.close();
+          if (stopDialog.open) stopDialog.close();
           if (target === thresholdStatus) {
             thresholdStatus.classList.add('threshold-success');
             feedback(target, 'Seuils enregistrés.');
           }
-          broadcast();
+          broadcast(revoking);
           return data;
         }).catch(error => {
           if (disposed || write !== controller || error.name === 'AbortError') return null;
@@ -170,46 +194,70 @@ const communitySettings = (() => {
             feedback(status, 'Les droits d’administration ne sont plus disponibles.');
             return null;
           }
-          if (payload.enabled === false) onSettings(null);
           fail(error, target);
           return null;
         }).finally(() => {
           if (write === controller) {
             write = null;
             render(false);
+            if (refreshAfterWrite) {
+              refreshAfterWrite = false;
+              refresh();
+            }
           }
         });
       return controller.promise;
     }
 
-    function changed() {
+    function changed(revoked) {
       onInvalidate();
+      if (revoked && data) onSettings({...data, access:false});
+      if (write) {
+        refreshAfterWrite = true;
+        return;
+      }
       request?.abort();
       request = null;
       refresh();
     }
 
-    if (channel) channel.addEventListener('message', changed, listener);
+    if (channel) channel.addEventListener('message', event => changed(event.data === 'revoked'), listener);
     else window.addEventListener('storage', event => {
-      if (event.key === storageKey) changed();
+      if (event.key === storageKey) changed(event.newValue?.startsWith('revoked:'));
     }, listener);
     retry.addEventListener('click', refresh, listener);
     button.addEventListener('click', () => {
       if (!data || write) return;
-      if (data.enabled) {
-        onSettings({...data, access: false});
-        update('community/settings', {enabled: false}, status);
-      } else {
+      if (data.enabled) openStop(false);
+      else {
+        const resumed = data.participation === 'suspended';
+        consentTitle.textContent = resumed ? 'Reprendre la participation sur toutes vos mesures ?' : 'Participer à la communauté ?';
+        confirmation.textContent = resumed ? 'Reprendre ma participation' : 'Activer ma participation';
         acknowledgement.checked = false;
         feedback(consentStatus);
         render(false);
         dialog.showModal();
       }
     }, listener);
+    function openStop(suspended) {
+      if (!data || write) return;
+      element('community-suspend-option').hidden = suspended;
+      element('community-stop-title').textContent = suspended ? 'Retirer les mesures conservées ?' : 'Arrêter de participer';
+      feedback(stopStatus);
+      stopDialog.showModal();
+    }
+    withdrawSuspended.addEventListener('click', () => openStop(true), listener);
+    suspend.addEventListener('click', () => {
+      if (stopDialog.open && data?.enabled) update('community/settings', {action:'suspend'}, stopStatus);
+    }, listener);
+    withdraw.addEventListener('click', () => {
+      if (stopDialog.open && data && data.participation !== 'off') update('community/settings', {action:'withdraw'}, stopStatus);
+    }, listener);
+    stopDialog.addEventListener('cancel', event => { if (write) event.preventDefault(); }, listener);
     acknowledgement.addEventListener('change', () => render(false), listener);
     confirmation.addEventListener('click', () => {
       if (!dialog.open || !acknowledgement.checked || write) return;
-      update('community/settings', {enabled: true}, consentStatus);
+      update('community/settings', {action:'enable'}, consentStatus);
     }, listener);
     form.addEventListener('submit', event => {
       event.preventDefault();
@@ -232,6 +280,7 @@ const communitySettings = (() => {
         events.abort();
         channel?.close();
         if (dialog.open) dialog.close();
+        if (stopDialog.open) stopDialog.close();
         acknowledgement.checked = false;
         data = null;
         render();

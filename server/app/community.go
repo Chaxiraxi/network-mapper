@@ -12,6 +12,43 @@ import (
 
 const communityDayMs = int64(24 * time.Hour / time.Millisecond)
 
+type communityGenerationKey struct{}
+
+// A read captures the publication generation before opening its database snapshot.
+func (s *service) communityRead(next func(http.ResponseWriter, *http.Request, credential)) func(http.ResponseWriter, *http.Request, credential) {
+	return func(w http.ResponseWriter, r *http.Request, auth credential) {
+		s.communityPublication.RLock()
+		generation := s.communityGeneration
+		s.communityPublication.RUnlock()
+		next(w, r.WithContext(context.WithValue(r.Context(), communityGenerationKey{}, generation)), auth)
+	}
+}
+
+func (s *service) commitCommunityChange(tx *sql.Tx) error {
+	s.communityPublication.Lock()
+	defer s.communityPublication.Unlock()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.communityGeneration++
+	return nil
+}
+
+func (s *service) publishCommunity(w http.ResponseWriter, r *http.Request, result any) {
+	s.communityPublication.RLock()
+	defer s.communityPublication.RUnlock()
+	generation, ok := r.Context().Value(communityGenerationKey{}).(uint64)
+	if ok && generation != s.communityGeneration {
+		reject(w, r, 409, "la participation ou les données ont changé")
+		return
+	}
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(time.Now().Add(8 * time.Second)); err == nil {
+		defer controller.SetWriteDeadline(time.Time{})
+	}
+	writeJSON(w, 200, result)
+}
+
 type communityThresholds struct {
 	Unfiltered     int `json:"unfiltered"`
 	Operator       int `json:"operator"`
@@ -42,11 +79,13 @@ func (t communityThresholds) selected(operator, period bool) int {
 }
 
 type communityStatus struct {
-	Enabled    bool                `json:"enabled"`
-	Eligible   bool                `json:"eligible"`
-	Access     bool                `json:"access"`
-	Admin      bool                `json:"admin"`
-	Thresholds communityThresholds `json:"thresholds"`
+	Participation string              `json:"participation"`
+	SuspendedAtMs *int64              `json:"suspendedAtMs"`
+	Enabled       bool                `json:"enabled"`
+	Eligible      bool                `json:"eligible"`
+	Access        bool                `json:"access"`
+	Admin         bool                `json:"admin"`
+	Thresholds    communityThresholds `json:"thresholds"`
 }
 
 func initializeCommunity(db *sql.DB) error {
@@ -62,6 +101,22 @@ func initializeCommunity(db *sql.DB) error {
 			operator_period INTEGER NOT NULL CHECK (operator_period BETWEEN 1 AND 1000)
 		);
 		INSERT OR IGNORE INTO community_thresholds VALUES (1,1,1,1,1);
+		CREATE TABLE IF NOT EXISTS community_suspensions (
+			account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+			cutoff_ms INTEGER NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS community_frozen_trips (
+			account_id TEXT NOT NULL REFERENCES community_suspensions(account_id) ON DELETE CASCADE,
+			uuid TEXT NOT NULL,
+			device_id TEXT NOT NULL,
+			revision INTEGER NOT NULL,
+			PRIMARY KEY(account_id,uuid),
+			FOREIGN KEY(account_id,uuid) REFERENCES trips(account_id,uuid) ON DELETE CASCADE
+		);
+		CREATE TRIGGER IF NOT EXISTS community_new_consent_resets_suspension
+			AFTER INSERT ON community_consent BEGIN
+				DELETE FROM community_suspensions WHERE account_id=NEW.account_id;
+			END;
 	`)
 	return err
 }
@@ -92,10 +147,17 @@ func (s *service) communityState(ctx context.Context, tx *sql.Tx, auth credentia
 	err := tx.QueryRowContext(ctx, `
 		SELECT EXISTS(SELECT 1 FROM community_consent WHERE account_id=?),
 			EXISTS(SELECT 1 FROM map_segments WHERE account_id=? AND device_id<>''),
+			(SELECT cutoff_ms FROM community_suspensions WHERE account_id=?),
 			unfiltered,operator,period,operator_period
-		FROM community_thresholds WHERE id=1`, auth.ID, auth.ID).
-		Scan(&state.Enabled, &state.Eligible, &state.Thresholds.Unfiltered, &state.Thresholds.Operator,
+		FROM community_thresholds WHERE id=1`, auth.ID, auth.ID, auth.ID).
+		Scan(&state.Enabled, &state.Eligible, &state.SuspendedAtMs, &state.Thresholds.Unfiltered, &state.Thresholds.Operator,
 			&state.Thresholds.Period, &state.Thresholds.OperatorPeriod)
+	state.Participation = "off"
+	if state.Enabled {
+		state.Participation = "active"
+	} else if state.SuspendedAtMs != nil {
+		state.Participation = "suspended"
+	}
 	state.Access = state.Enabled && state.Eligible
 	return state, err
 }
@@ -125,13 +187,21 @@ func (s *service) writeCommunitySettings(w http.ResponseWriter, r *http.Request,
 	}
 	state, err := s.communityState(ctx, tx, auth)
 	if err == nil {
-		err = tx.Commit()
+		if change == nil {
+			err = tx.Commit()
+		} else {
+			err = s.commitCommunityChange(tx)
+		}
 	}
 	if err != nil {
 		s.storageError(w, err)
 		return
 	}
-	writeJSON(w, 200, state)
+	if change == nil {
+		s.publishCommunity(w, r, state)
+	} else {
+		writeJSON(w, 200, state)
+	}
 }
 
 func (s *service) setCommunityConsent(w http.ResponseWriter, r *http.Request, auth credential) {
@@ -140,24 +210,70 @@ func (s *service) setCommunityConsent(w http.ResponseWriter, r *http.Request, au
 		return
 	}
 	var input struct {
-		Enabled *bool `json:"enabled"`
+		Enabled *bool  `json:"enabled"`
+		Action  string `json:"action"`
 	}
-	if decodeJSON(w, r, &input) != nil || input.Enabled == nil {
+	if decodeJSON(w, r, &input) != nil || (input.Enabled == nil) == (input.Action == "") {
 		reject(w, r, 400, "choix de participation requis")
 		return
 	}
-	if *input.Enabled {
+	action := input.Action
+	if input.Enabled != nil {
+		action = "withdraw"
+		if *input.Enabled {
+			action = "enable"
+		}
+	}
+	switch action {
+	case "enable":
 		s.requestMapIndex(auth.ID)
+	case "suspend", "withdraw":
+	default:
+		reject(w, r, 400, "choix de participation inconnu")
+		return
 	}
 	s.writeCommunitySettings(w, r, auth, func(ctx context.Context, tx *sql.Tx) error {
+		if action == "suspend" {
+			result, err := tx.ExecContext(ctx, `INSERT INTO community_suspensions(account_id,cutoff_ms)
+				SELECT account_id,? FROM community_consent WHERE account_id=?
+				ON CONFLICT(account_id) DO NOTHING`, time.Now().UnixMilli(), auth.ID)
+			if err != nil {
+				return err
+			}
+			inserted, err := result.RowsAffected()
+			if err != nil || inserted == 0 {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO community_frozen_trips(account_id,uuid,device_id,revision)
+				SELECT t.account_id,t.uuid,t.device_id,t.revision FROM trip_sync t
+				JOIN community_suspensions s ON s.account_id=t.account_id
+				WHERE t.account_id=? AND t.deleted=0 AND t.device_id<>'' AND EXISTS(
+					SELECT 1 FROM map_segments m WHERE m.account_id=t.account_id AND m.uuid=t.uuid
+					AND m.device_id=t.device_id AND m.end_ms<=s.cutoff_ms)`, auth.ID); err != nil {
+				return err
+			}
+		} else if _, err := tx.ExecContext(ctx, "DELETE FROM community_suspensions WHERE account_id=?", auth.ID); err != nil {
+			return err
+		}
 		statement := "DELETE FROM community_consent WHERE account_id=?"
-		if *input.Enabled {
+		if action == "enable" {
 			statement = "INSERT OR IGNORE INTO community_consent(account_id) VALUES (?)"
 		}
 		_, err := tx.ExecContext(ctx, statement, auth.ID)
 		return err
 	})
 }
+
+// Match live contributions or a previously published trip with its original association.
+// A conservative cutoff excludes any segment not wholly observed before suspension.
+const publicCommunitySegment = `(
+	EXISTS(SELECT 1 FROM community_consent c WHERE c.account_id=m.account_id)
+	OR EXISTS(SELECT 1 FROM community_frozen_trips f
+		JOIN community_suspensions s ON s.account_id=f.account_id
+		JOIN trip_sync t ON t.account_id=f.account_id AND t.uuid=f.uuid
+		WHERE f.account_id=m.account_id AND f.uuid=m.uuid AND f.device_id=m.device_id
+		AND t.device_id=f.device_id AND t.revision=f.revision AND t.deleted=0 AND m.end_ms<=s.cutoff_ms)
+)`
 
 func (s *service) setCommunityThresholds(w http.ResponseWriter, r *http.Request, auth credential) {
 	if !communityWebSession(r, auth) || auth.ID != s.communityAdminAccountID {
@@ -296,9 +412,9 @@ func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box 
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT m.account_id,m.uuid,m.device_id,m.start_ms,m.end_ms,
 		m.x0,m.y0,m.x1,m.y1,m.outage
-		FROM map_segments m JOIN community_consent c ON c.account_id=m.account_id
+		FROM map_segments m
 		JOIN map_segment_boxes b ON b.id=m.id
-		WHERE m.device_id<>'' AND m.start_ms < ? AND m.end_ms > ?
+		WHERE m.device_id<>'' AND `+publicCommunitySegment+` AND m.start_ms < ? AND m.end_ms > ?
 		AND b.min_x<=? AND b.max_x>=? AND b.min_y<=? AND b.max_y>=?`+condition, args...)
 	if err != nil {
 		return err
@@ -368,7 +484,7 @@ func (s *service) withCommunityMap(w http.ResponseWriter, r *http.Request, auth 
 		s.storageError(w, err)
 		return
 	}
-	writeJSON(w, 200, response)
+	s.publishCommunity(w, r, response)
 }
 
 func (s *service) communityMap(w http.ResponseWriter, r *http.Request, auth credential) {
@@ -418,8 +534,8 @@ func (s *service) communityMapFilters(w http.ResponseWriter, r *http.Request, au
 		// These are globally publishable, whole-history operator categories.
 		// Individual zones still have to meet their own threshold after all filters.
 		rows, err := tx.QueryContext(ctx, `SELECT CASE WHEN `+knownCommunityOperator+` THEN m.operator_id ELSE 'unknown' END code
-			FROM map_segments m JOIN community_consent c ON c.account_id=m.account_id
-			WHERE m.device_id<>''
+			FROM map_segments m
+			WHERE m.device_id<>'' AND `+publicCommunitySegment+`
 			GROUP BY code HAVING count(DISTINCT m.account_id)>=? ORDER BY code`, thresholds.Operator)
 		if err != nil {
 			return nil, err

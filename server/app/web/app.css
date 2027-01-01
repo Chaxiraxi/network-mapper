@@ -495,3 +495,8 @@ dialog label { margin: 10px 0 5px; }
 .registration-invitation-list li span { font-size: .9rem; color: var(--muted); }
 #registration-code { width: 100%; }
 #registration-code-dialog .dialog-foot, #registration-revoke-dialog .dialog-foot { gap: .5rem; flex-wrap: wrap; }
+
+#community-stop { max-height: calc(100dvh - 1.5rem); overflow: auto; }
+#community-stop section { margin: .75rem 0; padding: .7rem; border: 1px solid var(--line); border-radius: .5rem; }
+#community-stop section h3 { margin: 0 0 .3rem; }
+#community-stop button { min-height: 42px; }

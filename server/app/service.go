@@ -50,6 +50,8 @@ type service struct {
 	registrationLimits      signupLimits
 	communityAdminAccountID string
 	communitySlots          chan struct{}
+	communityPublication    sync.RWMutex
+	communityGeneration     uint64
 }
 
 func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *service {
@@ -94,13 +96,13 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map", s.authorized(s.personalMap))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/filters", s.authorized(s.personalMapFilters))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/cell", s.authorized(s.personalMapCell))
-	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/settings", s.authorized(s.communitySettings))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/settings", s.authorized(s.communityRead(s.communitySettings)))
 	s.mux.HandleFunc("PUT "+cfg.basePath+"/api/v1/community/settings", s.authorized(s.setCommunityConsent))
 	s.mux.HandleFunc("PUT "+cfg.basePath+"/api/v1/community/thresholds", s.authorized(s.setCommunityThresholds))
-	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/map", s.authorized(s.communityMap))
-	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/map/filters", s.authorized(s.communityMapFilters))
-	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/compare/map", s.authorized(s.compareMap))
-	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/compare/filters", s.authorized(s.compareFilters))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/map", s.authorized(s.communityRead(s.communityMap)))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/map/filters", s.authorized(s.communityRead(s.communityMapFilters)))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/compare/map", s.authorized(s.communityRead(s.compareMap)))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/compare/filters", s.authorized(s.communityRead(s.compareFilters)))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/itineraries", s.authorized(s.itineraries))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/itineraries/unassigned", s.authorized(s.unassignedItineraryTrips))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/itineraries/{id}", s.authorized(s.itineraryDetail))

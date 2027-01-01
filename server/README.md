@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.9.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.9.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.9.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.9.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -250,3 +250,34 @@ L’inscription est fermée par défaut sur une nouvelle base et après migratio
 - `POST /api/v1/admin/invitations` reçoit `expiresInHours` entre 1 et 720 et renvoie le code une seule fois. `GET /api/v1/admin/invitations` liste les dates de création, expiration, utilisation et révocation, avec pagination. `DELETE /api/v1/admin/invitations/{id}` révoque un code inutilisé. L’empreinte seule est enregistrée. Les codes ne sont consommés qu’en mode sur invitation.
 
 La politique de nom et de mot de passe est celle de la CLI existante. Le nom comporte de 3 à 48 caractères ASCII parmi lettres, chiffres, points, tirets et soulignés. Le mot de passe comporte de 12 à 1 024 octets. La création du compte et la consommation du code partagent une transaction. Un nom indisponible, un échec d’inscription ou un code expiré ne consomment rien. L’inscription dispose d’un quota séparé de la connexion et partage le plafond de calcul des mots de passe. La commande administrative `create-user` et les comptes existants restent disponibles.
+
+## Suspension de la participation V0.9.1
+
+Le retrait complet enlève toutes les mesures du partage. La suspension retire
+immédiatement l’accès aux agrégats communautaires, y compris via les jetons,
+et laisse uniquement les mesures déjà admissibles au moment de la décision.
+La base privée, les jetons et la synchronisation restent utilisables. Reprendre
+la participation rend à nouveau admissibles toutes les mesures répondant aux
+critères habituels.
+
+`PUT /api/v1/community/settings` accepte `{"action":"suspend"}`,
+`{"action":"withdraw"}` ou `{"action":"enable"}`. Le formulaire historique
+`{"enabled":true|false}` reste accepté seul et correspond à activer ou retirer
+entièrement. Le réglage exige toujours une session Web. La réponse contient
+`participation`, valant `active`, `suspended` ou `off`, et
+`suspendedAtMs`, un instant UTC en millisecondes ou `null`.
+
+Le gel enregistre une fois l’instant serveur et les trajets déjà projetés avec
+leur révision de rattachement. Un segment qui se termine après cet instant est
+écarté intégralement. Un import ultérieur, même antidaté, ou un changement de
+rattachement ne rejoint pas ce gel. La suppression retire le trajet du gel. Les
+règles de publication et les seuils restent appliqués à chaque filtre ou
+sous-groupe. Un résultat calculé pendant une modification du partage est
+invalidé si la modification a déjà pris effet à la publication. Le retour à
+V0.9.0 ignore le gel et garde l’accès du compte fermé. Toute nouvelle
+activation, y compris via V0.9.0, efface le gel.
+
+Une zone rare ou des filtres très précis peuvent isoler un petit nombre de
+contributions. Croiser plusieurs résultats, ou les comparer avant et après le
+retrait d’une contribution, peut aider à déduire certaines mesures. Ce risque
+subsiste malgré l’agrégation et les seuils configurés.
