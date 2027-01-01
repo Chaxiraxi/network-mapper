@@ -23,6 +23,11 @@ type connectivityState struct {
 type tripAnalytics struct {
 	first, last, lastSample                                   int64
 	sampleState                                               string
+	sampleOperator                                            operatorIdentity
+	sampleOperatorFallback                                    operatorIdentity
+	lastOperator                                              operatorIdentity
+	operatorSubscription                                      int64
+	operatorWindows                                           []operatorWindow
 	sampleOnline                                              []int64
 	collection, sampleKnown, sampleDown, gaps, collectionGaps []interval
 	states                                                    []connectivityState
@@ -35,7 +40,7 @@ type gpsFix struct {
 }
 
 func newTripAnalytics() *tripAnalytics {
-	return &tripAnalytics{first: -1, lastSample: -1}
+	return &tripAnalytics{first: -1, lastSample: -1, operatorSubscription: -1}
 }
 
 func number(values map[string]any, key string, fallback int64) int64 {
@@ -79,6 +84,7 @@ func (a *tripAnalytics) add(nanos int64, kind string, values map[string]any) {
 		if a.lastSample >= 0 && ms > a.lastSample && ms-a.lastSample <= freshness {
 			frame := interval{a.lastSample, ms}
 			a.collection = append(a.collection, frame)
+			a.addOperatorWindow(frame, a.sampleOperator, a.sampleOperatorFallback)
 			if a.sampleState == "online" {
 				a.sampleOnline = append(a.sampleOnline, frame[0])
 			}
@@ -89,6 +95,7 @@ func (a *tripAnalytics) add(nanos int64, kind string, values map[string]any) {
 				a.sampleDown = append(a.sampleDown, frame)
 			}
 		}
+		a.trackOperator(ms, values)
 		a.lastSample = ms
 		a.sampleState, _ = values["status"].(string)
 	case "connectivity":
@@ -224,7 +231,7 @@ func (a *tripAnalytics) detail(summary tripSummary) tripDetail {
 			spans[i][1] -= origin
 		}
 	}
-	return tripDetail{tripSummary: summary, TimeOriginMs: origin, Observed: observed, Outages: outages, Points: points, Recoveries: recoveries}
+	return tripDetail{tripSummary: summary, TimeOriginMs: origin, Observed: observed, Outages: outages, Points: points, Recoveries: recoveries, operatorWindows: a.operatorWindows}
 }
 
 func findRecoveries(observed, outages []interval, online []int64, origin int64) []tripRecovery {

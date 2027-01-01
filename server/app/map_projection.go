@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log"
+	"os"
+	"time"
+)
+
+func initializeMap(db *sql.DB) error {
+	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS map_projections (
+			account_id TEXT NOT NULL, uuid TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY(account_id,uuid),
+			FOREIGN KEY(account_id,uuid) REFERENCES trips(account_id,uuid) ON DELETE CASCADE
+		);
+		CREATE TABLE IF NOT EXISTS map_segments (
+			id INTEGER PRIMARY KEY,
+			account_id TEXT NOT NULL, uuid TEXT NOT NULL, device_id TEXT NOT NULL, device_label TEXT NOT NULL,
+			operator_id TEXT NOT NULL, operator_label TEXT NOT NULL,
+			start_ms REAL NOT NULL, end_ms REAL NOT NULL,
+			x0 REAL NOT NULL, y0 REAL NOT NULL, x1 REAL NOT NULL, y1 REAL NOT NULL,
+			outage INTEGER NOT NULL CHECK (outage IN (0,1)),
+			FOREIGN KEY(account_id,uuid) REFERENCES map_projections(account_id,uuid) ON DELETE CASCADE
+		);
+		CREATE INDEX IF NOT EXISTS map_segments_trip ON map_segments(account_id,uuid);
+		CREATE INDEX IF NOT EXISTS map_segments_device ON map_segments(account_id,device_id,start_ms);
+		CREATE VIRTUAL TABLE IF NOT EXISTS map_segment_boxes USING rtree(id,min_x,max_x,min_y,max_y);
+		CREATE TRIGGER IF NOT EXISTS map_segment_index_insert AFTER INSERT ON map_segments
+			BEGIN
+				INSERT INTO map_segment_boxes VALUES(
+					new.id,min(new.x0,new.x1),max(new.x0,new.x1),min(new.y0,new.y1),max(new.y0,new.y1));
+			END;
+		CREATE TRIGGER IF NOT EXISTS map_segment_index_delete AFTER DELETE ON map_segments
+			BEGIN DELETE FROM map_segment_boxes WHERE id=old.id; END;
+	`)
+	return err
+}
+
+func (s *service) requestMapIndex(accountID string) {
+	select {
+	case s.mapIndex <- struct{}{}:
+	default:
+		return
+	}
+	go func() {
+		defer func() { <-s.mapIndex }()
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		for ctx.Err() == nil {
+			var uuid, deviceID string
+			err := s.db.QueryRowContext(ctx, `SELECT t.uuid,coalesce(json_extract(t.summary,'$.deviceId'),'')
+				FROM trips t LEFT JOIN map_projections p ON p.account_id=t.account_id AND p.uuid=t.uuid
+				WHERE t.account_id=? AND p.uuid IS NULL ORDER BY t.started_ms DESC LIMIT 1`, accountID).Scan(&uuid, &deviceID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return
+			}
+			if err == nil {
+				err = s.indexMapTrip(ctx, accountID, uuid, deviceID)
+			}
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Printf("map projection: %T", err)
+				}
+				return
+			}
+		}
+	}()
+}
+
+func (s *service) indexMapTrip(ctx context.Context, accountID, uuid, deviceID string) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists int
+	err = tx.QueryRowContext(ctx, "SELECT 1 FROM trips WHERE account_id=? AND uuid=?", accountID, uuid).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	archive, err := os.CreateTemp(s.directory, "projection-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { archive.Close(); _ = os.Remove(archive.Name()) }()
+	size, err := copyArchive(ctx, tx, accountID, uuid, archive)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	detail, _, err := parseArchive(ctx, archive, size, deviceID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// A historically invalid archive cannot provide spatial observations.
+		_, err = s.db.ExecContext(ctx, `INSERT INTO map_projections(account_id,uuid,failed)
+			SELECT account_id,uuid,1 FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, uuid)
+		return err
+	}
+	return s.storeMapProjection(ctx, accountID, detail)
+}
+
+func (s *service) storeMapProjection(ctx context.Context, accountID string, detail tripDetail) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	claim, err := tx.ExecContext(ctx, `INSERT INTO map_projections(account_id,uuid)
+		SELECT account_id,uuid FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, detail.UUID)
+	if err != nil {
+		return err
+	}
+	count, err := claim.RowsAffected()
+	if err != nil || count == 0 {
+		return err
+	}
+	statement, err := tx.PrepareContext(ctx, `INSERT INTO map_segments(account_id,uuid,device_id,device_label,operator_id,operator_label,
+		start_ms,end_ms,x0,y0,x1,y1,outage) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer statement.Close()
+	err = overlapObserved(detail, func(fragment mapFragment) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := statement.ExecContext(ctx, accountID, detail.UUID, detail.DeviceID, detail.Device, fragment.operator.ID, fragment.operator.Label,
+			fragment.start, fragment.end, fragment.a.x, fragment.a.y, fragment.b.x, fragment.b.y, fragment.outage)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

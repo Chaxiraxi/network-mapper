@@ -12,7 +12,7 @@ const dates = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium', timeStyle: 
 const apiRoot = './api/v1/';
 const outagePercent = new Intl.NumberFormat('fr-FR', {style: 'percent', maximumFractionDigits: 1});
 const defaultCenter = [46.8, 8.2];
-let map, tiles, detachRoute, locationMarkers, highlight;
+let map, tiles, detachRoute, locationMarkers, highlight, personalMap;
 let currentAccount, currentTrip, nextOffset, detailRequest;
 let historyRequest = 0;
 let savedMapView;
@@ -117,6 +117,7 @@ function selectWorkspaceTab(tab, focus = false) {
       map.setView(view.center, view.zoom, {animate: false, reset: true});
     }
   }
+  personalMap?.setVisible(showingTrips);
   if (focus) tab.focus();
 }
 
@@ -139,6 +140,8 @@ for (const [index, tab] of workspaceTabs.entries()) {
 function showLogin(message = '') {
   currentAccount = null;
   historyRequest++;
+  personalMap?.dispose();
+  personalMap = null;
   clearTrip();
   tiles?.remove();
   tiles = null;
@@ -169,6 +172,10 @@ function showAccount(account) {
   initMap();
   map.setView(defaultCenter, 7, {animate: false});
   showTiles();
+  personalMap?.dispose();
+  personalMap = personalMaps.create({map, api, onError: showError, formatDuration: duration});
+  personalMap.setVisible(true);
+  showOverview();
   loadHistory(false);
 }
 
@@ -202,7 +209,6 @@ async function loadHistory(append) {
     nextOffset = page.nextOffset;
     element('more-trips').hidden = nextOffset === null;
     historyStatus.textContent = historyList.children.length ? '' : 'Envoyez un trajet clôturé depuis Android pour le consulter ici.';
-    if (!currentTrip && !append && page.trips.length) loadTrip(page.trips[0].uuid);
   } catch (error) {
     if (request === historyRequest) showError(error, historyStatus);
   } finally {
@@ -210,9 +216,39 @@ async function loadHistory(append) {
   }
 }
 
+function showOverview(focus = false) {
+  clearTrip();
+  for (const button of historyList.querySelectorAll('[aria-current]')) button.removeAttribute('aria-current');
+  const title = element('map-title');
+  title.textContent = 'Carte personnelle';
+  element('trip-caption').textContent = 'Tous vos trajets';
+  element('map').setAttribute('aria-label', 'Carte personnelle interactive');
+  element('map-filters').hidden = false;
+  element('zone-legend').hidden = false;
+  element('trip-legend').hidden = true;
+  element('back-to-map').hidden = true;
+  personalMap?.leaveDetail();
+  if (focus) {
+    title.tabIndex = -1;
+    title.focus({preventScroll: true});
+  }
+}
+
 async function loadTrip(id) {
+  personalMap?.enterDetail();
   clearTrip();
   currentTrip = id;
+  element('map-title').textContent = 'Détail du trajet';
+  element('trip-caption').textContent = '';
+  element('map').setAttribute('aria-label', 'Carte interactive du trajet');
+  element('map-filters').hidden = true;
+  element('zone-legend').hidden = true;
+  element('trip-legend').hidden = false;
+  element('back-to-map').hidden = false;
+  const title = element('map-title');
+  title.tabIndex = -1;
+  title.focus({preventScroll: true});
+  title.scrollIntoView({block: 'nearest'});
   for (const button of historyList.querySelectorAll('button')) {
     if (button.dataset.trip === id) button.setAttribute('aria-current', 'true');
     else button.removeAttribute('aria-current');
@@ -228,6 +264,8 @@ async function loadTrip(id) {
     if (detailRequest === request && error.name !== 'AbortError') showError(error, mapStatus);
   }
 }
+
+element('back-to-map').addEventListener('click', () => showOverview(true));
 
 function showTrip(trip) {
   const geometry = routeLayers.routeGeometry(trip);
@@ -355,7 +393,8 @@ element('confirm-delete-trip').addEventListener('click', async event => {
   try {
     await api('trips/' + encodeURIComponent(trip), {method: 'DELETE', body: JSON.stringify({confirm: true})});
     if (currentAccount !== owner) return;
-    if (currentTrip === trip) clearTrip();
+    personalMap?.invalidate();
+    if (currentTrip === trip) showOverview();
     await loadHistory(false);
   } catch (error) {
     if (currentAccount === owner && currentTrip === trip && deleteDialog.open) {
@@ -366,7 +405,10 @@ element('confirm-delete-trip').addEventListener('click', async event => {
   }
 });
 
-element('refresh-history').addEventListener('click', () => loadHistory(false));
+element('refresh-history').addEventListener('click', () => {
+  personalMap?.invalidate();
+  loadHistory(false);
+});
 element('more-trips').addEventListener('click', () => loadHistory(true));
 
 const tokenStatus = element('token-status');

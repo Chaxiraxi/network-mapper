@@ -40,11 +40,13 @@ type tripSummary struct {
 
 type tripDetail struct {
 	tripSummary
-	TimeOriginMs int64          `json:"timeOriginMs"`
-	Points       [][3]float64   `json:"points"`
-	Observed     []interval     `json:"observed"`
-	Outages      []interval     `json:"outages"`
-	Recoveries   []tripRecovery `json:"recoveries"`
+	TimeOriginMs    int64          `json:"timeOriginMs"`
+	Points          [][3]float64   `json:"points"`
+	Observed        []interval     `json:"observed"`
+	Outages         []interval     `json:"outages"`
+	Recoveries      []tripRecovery `json:"recoveries"`
+	operatorWindows []operatorWindow
+	mapTimeOrigin   int64
 }
 
 type tripMetadata struct {
@@ -127,6 +129,7 @@ func parseArchive(ctx context.Context, source io.ReaderAt, size int64, deviceID 
 	}
 	analytics := newTripAnalytics()
 	var latestNanos int64 = -1
+	var firstWall int64
 	var latestID int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -153,6 +156,9 @@ func parseArchive(ctx context.Context, source io.ReaderAt, size int64, deviceID 
 		if err != nil {
 			return invalid("données d’observation invalides")
 		}
+		if latestNanos < 0 {
+			firstWall = wall
+		}
 		latestNanos, latestID = nanos, id
 		_ = json.NewEncoder(digest).Encode([]any{wall, nanos, kind, values})
 		analytics.add(nanos, kind, values)
@@ -163,6 +169,13 @@ func parseArchive(ctx context.Context, source io.ReaderAt, size int64, deviceID 
 	}
 	detail := analytics.detail(tripSummary{UUID: payload.UUID, Status: payload.Status,
 		DeviceID: deviceID, Device: device, StartedMs: payload.StartedMs, EndedMs: payload.EndedMs})
+	detail.mapTimeOrigin = firstWall
+	if started := number(profile, "startedElapsedNanos", -1); started >= 0 && started/1e6 <= detail.TimeOriginMs {
+		offset := detail.TimeOriginMs - started/1e6
+		if offset <= payload.EndedMs-payload.StartedMs {
+			detail.mapTimeOrigin = payload.StartedMs + offset
+		}
+	}
 	return detail, digest.Sum(nil), nil
 }
 

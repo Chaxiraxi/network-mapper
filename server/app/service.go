@@ -37,6 +37,7 @@ type service struct {
 	uploadSlots     chan struct{}
 	archiveSlots    chan struct{}
 	projectionSlots chan struct{}
+	mapIndex        chan struct{}
 	loginSlots      chan struct{}
 	loginMu         sync.Mutex
 	loginAttempts   map[string]uint
@@ -46,7 +47,7 @@ type service struct {
 func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *service {
 	s := &service{
 		db: db, mux: http.NewServeMux(), directory: directory, basePath: cfg.basePath,
-		secureCookies: secureCookies, uploadSlots: make(chan struct{}, 1), archiveSlots: make(chan struct{}, 2), projectionSlots: make(chan struct{}, 1), loginSlots: make(chan struct{}, 2),
+		secureCookies: secureCookies, uploadSlots: make(chan struct{}, 1), archiveSlots: make(chan struct{}, 2), projectionSlots: make(chan struct{}, 1), mapIndex: make(chan struct{}, 1), loginSlots: make(chan struct{}, 2),
 		loginAttempts: make(map[string]uint),
 	}
 	speed := newAPI(cfg)
@@ -72,6 +73,9 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/trips", s.authorized(s.history))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/trips/{uuid}", s.authorized(s.tripDetail))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/sync", s.authorized(s.syncManifest))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map", s.authorized(s.personalMap))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/filters", s.authorized(s.personalMapFilters))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/cell", s.authorized(s.personalMapCell))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/trips/{uuid}/archive", s.authorized(s.downloadTrip))
 	s.mux.HandleFunc("DELETE "+cfg.basePath+"/api/v1/trips/{uuid}", s.authorized(s.deleteTrip))
 	static, err := fs.Sub(webFiles, "web")

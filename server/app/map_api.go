@@ -1,0 +1,683 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+const (
+	maxMapZoom         = 22
+	maxVisibleMapCells = 1024
+	maxMapPaths        = 48
+	maxMapPathPoints   = 8000
+	maxMapTime         = 253402300799999
+)
+
+type mapBox struct{ west, south, east, north float64 }
+type mercatorBox struct{ minX, minY, maxX, maxY float64 }
+type mapQuery struct {
+	resolution       int
+	bbox             *mapBox
+	device, operator string
+	from, to         int64
+	paths            bool
+}
+
+func parseMapQuery(q url.Values) (mapQuery, error) {
+	query := mapQuery{resolution: 8, to: maxMapTime, device: q.Get("deviceId"), operator: q.Get("operator")}
+	if query.device != "" && query.device != "unknown" && !validUUID(query.device) {
+		return query, errors.New("appareil invalide")
+	}
+	if len(query.operator) > 120 {
+		return query, errors.New("opérateur invalide")
+	}
+	query.device = strings.ToLower(query.device)
+	var err error
+	if value := q.Get("resolution"); value != "" {
+		query.resolution, err = strconv.Atoi(value)
+		if err != nil || query.resolution < 0 || query.resolution > maxMapZoom {
+			return query, errors.New("résolution invalide")
+		}
+	}
+	for name, target := range map[string]*int64{"fromMs": &query.from, "toMs": &query.to} {
+		if value := q.Get(name); value != "" {
+			*target, err = strconv.ParseInt(value, 10, 64)
+			if err != nil || *target < 0 || *target > maxMapTime {
+				return query, errors.New("période invalide")
+			}
+		}
+	}
+	if query.from >= query.to {
+		return query, errors.New("période invalide")
+	}
+	if value := q.Get("bbox"); value != "" {
+		parts := strings.Split(value, ",")
+		if len(parts) != 4 {
+			return query, errors.New("emprise invalide")
+		}
+		box := [4]float64{}
+		for i, part := range parts {
+			box[i], err = strconv.ParseFloat(part, 64)
+			if err != nil || math.IsNaN(box[i]) || math.IsInf(box[i], 0) {
+				return query, errors.New("emprise invalide")
+			}
+		}
+		if box[1] < -90 || box[3] > 90 || box[1] >= box[3] || math.Abs(box[0]) > 1800 || math.Abs(box[2]) > 1800 || box[0] == box[2] || (box[0] > box[2] && (box[0] < 0 || box[2] > 0)) {
+			return query, errors.New("emprise invalide")
+		}
+		query.bbox = &mapBox{box[0], box[1], box[2], box[3]}
+	}
+	switch q.Get("paths") {
+	case "", "0":
+	case "1":
+		query.paths = true
+	default:
+		return query, errors.New("tracés invalides")
+	}
+	return query, nil
+}
+
+func (box mapBox) project() []mercatorBox {
+	top, bottom := mercator(box.north, 0).y, mercator(box.south, 0).y
+	width := box.east - box.west
+	if math.Abs(width) >= 360 {
+		return []mercatorBox{{0, top, 1, bottom}}
+	}
+	if width < 0 {
+		width += 360
+	}
+	start := mercator(0, box.west).x
+	start -= math.Floor(start)
+	end := start + width/360
+	if end <= 1 {
+		return []mercatorBox{{start, top, end, bottom}}
+	}
+	return []mercatorBox{{start, top, 1, bottom}, {0, top, end - 1, bottom}}
+}
+
+func (query mapQuery) conditions(accountID string) (string, []any) {
+	condition := "m.account_id=? AND m.start_ms < ? AND m.end_ms > ?"
+	args := []any{accountID, query.to, query.from}
+	if query.device != "" {
+		device := query.device
+		if device == "unknown" {
+			device = ""
+		}
+		condition += " AND m.device_id=?"
+		args = append(args, device)
+	}
+	if query.operator != "" {
+		condition += " AND m.operator_id=?"
+		args = append(args, query.operator)
+	}
+	return condition, args
+}
+
+type mapCellID struct{ z, x, y int }
+
+func (cell mapCellID) String() string { return fmt.Sprintf("%d/%d/%d", cell.z, cell.x, cell.y) }
+func (cell mapCellID) box() mercatorBox {
+	n := math.Exp2(float64(cell.z))
+	return mercatorBox{float64(cell.x) / n, float64(cell.y) / n, float64(cell.x+1) / n, float64(cell.y+1) / n}
+}
+func (cell mapCellID) bounds() [4]float64 {
+	b := cell.box()
+	nw, se := geographic(mapPoint{b.minX, b.minY}), geographic(mapPoint{b.maxX, b.maxY})
+	return [4]float64{nw[1], se[0], se[1], nw[0]}
+}
+func parseCellID(value string) (mapCellID, error) {
+	parts := strings.Split(value, "/")
+	if len(parts) != 3 {
+		return mapCellID{}, errors.New("zone invalide")
+	}
+	var fields [3]int
+	for i, part := range parts {
+		v, err := strconv.Atoi(part)
+		if err != nil || v < 0 {
+			return mapCellID{}, errors.New("zone invalide")
+		}
+		fields[i] = v
+	}
+	z, x, y := fields[0], fields[1], fields[2]
+	if z > maxMapZoom || x >= 1<<z || y >= 1<<z {
+		return mapCellID{}, errors.New("zone invalide")
+	}
+	return mapCellID{z, x, y}, nil
+}
+func adaptiveResolution(requested int, boxes []mercatorBox) int {
+	for z := requested; z > 0; z-- {
+		n := math.Exp2(float64(z))
+		count := 0.0
+		for _, b := range boxes {
+			count += (math.Floor(b.maxX*n) - math.Floor(b.minX*n) + 1) * (math.Floor(b.maxY*n) - math.Floor(b.minY*n) + 1)
+		}
+		if count <= maxVisibleMapCells {
+			return z
+		}
+	}
+	return 0
+}
+
+func coveringCells(boxes []mercatorBox, resolution int) []mercatorBox {
+	n := math.Exp2(float64(resolution))
+	coverage := make([]mercatorBox, 0, len(boxes))
+	for _, b := range boxes {
+		coverage = append(coverage, mercatorBox{
+			math.Floor(b.minX*n) / n, math.Floor(b.minY*n) / n,
+			math.Ceil(b.maxX*n) / n, math.Ceil(b.maxY*n) / n,
+		})
+	}
+	if len(coverage) == 2 && coverage[1].maxX >= coverage[0].minX {
+		return []mercatorBox{{0, coverage[0].minY, 1, coverage[0].maxY}}
+	}
+	return coverage
+}
+
+type mapTotals struct {
+	observed, outage float64
+	trips            map[string]bool
+}
+
+func (t *mapTotals) add(uuid string, duration float64, outage bool) {
+	t.observed += duration
+	if outage {
+		t.outage += duration
+	}
+	if t.trips == nil {
+		t.trips = make(map[string]bool)
+	}
+	t.trips[uuid] = t.trips[uuid] || outage
+}
+func (t mapTotals) affected() int {
+	count := 0
+	for _, affected := range t.trips {
+		if affected {
+			count++
+		}
+	}
+	return count
+}
+func (t mapTotals) rate() *float64 {
+	if t.observed <= 0 {
+		return nil
+	}
+	rate := min(1, t.outage/t.observed)
+	return &rate
+}
+func (t mapTotals) rounded() (int64, int64) {
+	return int64(math.Round(t.observed)), int64(math.Round(t.outage))
+}
+
+type mapDeviceSummary struct {
+	ID            string   `json:"id"`
+	Label         string   `json:"label"`
+	ObservedMs    int64    `json:"observedMs"`
+	OutageMs      int64    `json:"outageMs"`
+	Trips         int      `json:"trips"`
+	AffectedTrips int      `json:"affectedTrips"`
+	Rate          *float64 `json:"rate"`
+}
+
+type mapCellSummary struct {
+	ID            string     `json:"id"`
+	Bounds        [4]float64 `json:"bounds"`
+	ObservedMs    int64      `json:"observedMs"`
+	OutageMs      int64      `json:"outageMs"`
+	Trips         int        `json:"trips"`
+	AffectedTrips int        `json:"affectedTrips"`
+	Devices       int        `json:"devices"`
+	Rate          *float64   `json:"rate"`
+}
+type mapDeviceTotals struct {
+	label string
+	mapTotals
+}
+type mapCellTotals struct {
+	mapTotals
+	devices map[string]*mapDeviceTotals
+}
+
+func (cell *mapCellTotals) addPiece(piece mapTripFragment, duration float64) {
+	cell.add(piece.uuid, duration, piece.outage)
+	device, exists := cell.devices[piece.deviceID]
+	if !exists {
+		device = &mapDeviceTotals{label: piece.deviceLabel}
+		cell.devices[piece.deviceID] = device
+	}
+	device.add(piece.uuid, duration, piece.outage)
+}
+func deviceLabel(id, name string) string {
+	if id == "" {
+		return "Appareil inconnu"
+	}
+	if name != "" {
+		return name
+	}
+	return "Appareil " + id[:min(8, len(id))]
+}
+func (cell *mapCellTotals) summarize(id mapCellID) (mapCellSummary, []mapDeviceSummary) {
+	observed, outage := cell.rounded()
+	result := mapCellSummary{ID: id.String(), Bounds: id.bounds(), ObservedMs: observed, OutageMs: outage,
+		Trips: len(cell.trips), AffectedTrips: cell.affected()}
+	devices := make([]mapDeviceSummary, 0, len(cell.devices))
+	sum := 0.0
+	for deviceID, device := range cell.devices {
+		observed, outage := device.rounded()
+		rate := device.rate()
+		id := deviceID
+		if id == "" {
+			id = "unknown"
+			rate = nil
+		} else if rate != nil {
+			result.Devices++
+			sum += *rate
+		}
+		devices = append(devices, mapDeviceSummary{id, deviceLabel(deviceID, device.label), observed, outage, len(device.trips), device.affected(), rate})
+	}
+	if result.Devices > 0 {
+		rate := sum / float64(result.Devices)
+		result.Rate = &rate
+	}
+	sort.Slice(devices, func(i, j int) bool { return devices[i].ID < devices[j].ID })
+	return result, devices
+}
+
+type mapTripFragment struct {
+	mapFragment
+	uuid, deviceID, deviceLabel string
+}
+
+func (f mapFragment) clip(box mercatorBox, from, to float64) (mapFragment, bool) {
+	duration := f.end - f.start
+	if duration <= 0 {
+		return f, false
+	}
+	start, end := max(0, (from-f.start)/duration), min(1, (to-f.start)/duration)
+	for _, axis := range [][4]float64{{f.a.x, f.b.x, box.minX, box.maxX}, {f.a.y, f.b.y, box.minY, box.maxY}} {
+		delta := axis[1] - axis[0]
+		if delta == 0 {
+			if axis[0] < axis[2] || axis[0] > axis[3] {
+				return f, false
+			}
+			continue
+		}
+		lo, hi := (axis[2]-axis[0])/delta, (axis[3]-axis[0])/delta
+		start = max(start, min(lo, hi))
+		end = min(end, max(lo, hi))
+	}
+	if end <= start {
+		return f, false
+	}
+	return sliceFragment(f, start, end), true
+}
+
+func (f mapFragment) splitCells(z int, visit func(mapCellID, float64)) {
+	subdivisions := 1 << z
+	n := float64(subdivisions)
+	cuts := []float64{0, 1}
+	for _, axis := range [][2]float64{{f.a.x, f.b.x}, {f.a.y, f.b.y}} {
+		a, b := axis[0]*n, axis[1]*n
+		if a == b {
+			continue
+		}
+		for edge := math.Floor(min(a, b)) + 1; edge < max(a, b); edge++ {
+			cuts = append(cuts, (edge-a)/(b-a))
+		}
+	}
+	sort.Float64s(cuts)
+	for i := 1; i < len(cuts); i++ {
+		lo, hi := cuts[i-1], cuts[i]
+		if hi-lo < 1e-12 {
+			continue
+		}
+		center := interpolateMap(f.a, f.b, (lo+hi)/2)
+		cell := mapCellID{z, min(max(0, int(center.x*n)), subdivisions-1), min(max(0, int(center.y*n)), subdivisions-1)}
+		visit(cell, (f.end-f.start)*(hi-lo))
+	}
+}
+
+type mapPathSegment struct {
+	State       string       `json:"state"`
+	Coordinates [][2]float64 `json:"coordinates"`
+}
+type mapPath struct {
+	UUID     string           `json:"uuid"`
+	Segments []mapPathSegment `json:"segments"`
+}
+type pathsAccumulator struct {
+	paths     []mapPath
+	index     map[string]int
+	points    int
+	truncated bool
+}
+
+func (p *pathsAccumulator) add(piece mapTripFragment) {
+	index, exists := p.index[piece.uuid]
+	if p.points+2 > maxMapPathPoints || (!exists && len(p.paths) >= maxMapPaths) {
+		p.truncated = true
+		return
+	}
+	if !exists {
+		index = len(p.paths)
+		p.index[piece.uuid] = index
+		p.paths = append(p.paths, mapPath{UUID: piece.uuid})
+	}
+	state := "observed"
+	if piece.outage {
+		state = "outage"
+	}
+	a, b := geographic(piece.a), geographic(piece.b)
+	path := &p.paths[index]
+	if n := len(path.Segments); n > 0 {
+		last := &path.Segments[n-1]
+		tail := last.Coordinates[len(last.Coordinates)-1]
+		if last.State == state && math.Abs(tail[0]-a[0]) < 1e-10 && math.Abs(tail[1]-a[1]) < 1e-10 {
+			last.Coordinates = append(last.Coordinates, b)
+			p.points++
+			return
+		}
+	}
+	path.Segments = append(path.Segments, mapPathSegment{state, [][2]float64{a, b}})
+	p.points += 2
+}
+
+func mapExtent(ctx context.Context, tx *sql.Tx, query mapQuery, accountID string) (*[4]float64, error) {
+	condition, args := query.conditions(accountID)
+	args = append([]any{query.from, query.to}, args...)
+	rows := tx.QueryRowContext(ctx, `WITH selection AS (
+		SELECT x0,y0,x1,y1,
+			max(0,(? - start_ms)/(end_ms-start_ms)) a,
+			min(1,(? - start_ms)/(end_ms-start_ms)) b
+		FROM map_segments m WHERE `+condition+`
+	), clipped AS (
+		SELECT x0+(x1-x0)*a x0,y0+(y1-y0)*a y0,x0+(x1-x0)*b x1,y0+(y1-y0)*b y1 FROM selection
+	), shifted AS (
+		SELECT *,case when x0<.5 then x0+1 else x0 end u0,case when x1<.5 then x1+1 else x1 end u1 FROM clipped
+	)
+	SELECT min(min(x0,x1)),min(min(y0,y1)),max(max(x0,x1)),max(max(y0,y1)),
+		min(min(u0,u1)),max(max(u0,u1)) FROM shifted`, args...)
+	var west, north, east, south, alternateWest, alternateEast sql.NullFloat64
+	if err := rows.Scan(&west, &north, &east, &south, &alternateWest, &alternateEast); err != nil {
+		return nil, err
+	}
+	if !west.Valid {
+		return nil, nil
+	}
+	if alternateEast.Float64-alternateWest.Float64 < east.Float64-west.Float64 {
+		west, east = alternateWest, alternateEast
+		if west.Float64 >= 1 {
+			west.Float64--
+			east.Float64--
+		}
+	}
+	return &[4]float64{west.Float64*360 - 180, geographic(mapPoint{0, south.Float64})[0],
+		east.Float64*360 - 180, geographic(mapPoint{0, north.Float64})[0]}, nil
+}
+
+func mapFragments(ctx context.Context, tx *sql.Tx, query mapQuery, accountID string, box mercatorBox, visit func(mapTripFragment)) error {
+	condition, args := query.conditions(accountID)
+	args = append(args, box.maxX, box.minX, box.maxY, box.minY)
+	rows, err := tx.QueryContext(ctx, `SELECT m.uuid,m.device_id,m.device_label,m.start_ms,m.end_ms,m.x0,m.y0,m.x1,m.y1,m.outage
+		FROM map_segments m JOIN map_segment_boxes b ON m.id=b.id WHERE `+condition+`
+		AND b.min_x<=? AND b.max_x>=? AND b.min_y<=? AND b.max_y>=?
+		ORDER BY m.uuid,m.start_ms,m.id`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f mapTripFragment
+		if err := rows.Scan(&f.uuid, &f.deviceID, &f.deviceLabel, &f.start, &f.end, &f.a.x, &f.a.y, &f.b.x, &f.b.y, &f.outage); err != nil {
+			return err
+		}
+		// Half-open cell edges assign a stationary border segment to just one cell.
+		if f.a.x == f.b.x && f.a.x == box.maxX && box.maxX < 1 || f.a.y == f.b.y && f.a.y == box.maxY && box.maxY < 1 {
+			continue
+		}
+		clipped, ok := f.clip(box, float64(query.from), float64(query.to))
+		if ok {
+			f.mapFragment = clipped
+			visit(f)
+		}
+	}
+	return rows.Err()
+}
+
+type mapIndexResponse struct {
+	Revision      int64 `json:"revision"`
+	Indexing      bool  `json:"indexing"`
+	PendingTrips  int   `json:"pendingTrips"`
+	IndexFailures int   `json:"indexFailures"`
+}
+
+func indexResponse(ctx context.Context, tx *sql.Tx, accountID string) (mapIndexResponse, error) {
+	var state mapIndexResponse
+	err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT revision FROM sync_revisions WHERE account_id=?),0),
+		count(*) FILTER (WHERE p.uuid IS NULL), count(*) FILTER (WHERE p.failed=1)
+		FROM trips t LEFT JOIN map_projections p ON p.account_id=t.account_id AND p.uuid=t.uuid
+		WHERE t.account_id=?`, accountID, accountID).Scan(&state.Revision, &state.PendingTrips, &state.IndexFailures)
+	state.Indexing = state.PendingTrips > 0
+	return state, err
+}
+
+func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth credential) {
+	query, err := parseMapQuery(r.URL.Query())
+	if err != nil {
+		reject(w, r, 400, err.Error())
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	state, err := indexResponse(ctx, tx, auth.ID)
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	extent, err := mapExtent(ctx, tx, query, auth.ID)
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	world := []mercatorBox{{0, 0, 1, 1}}
+	resolutionBounds := world
+	fetchBounds := world
+	var viewport []mercatorBox
+	if query.bbox != nil {
+		viewport = query.bbox.project()
+		resolutionBounds = viewport
+	} else if extent != nil {
+		resolutionBounds = mapBox{(*extent)[0], (*extent)[1], (*extent)[2], (*extent)[3]}.project()
+	}
+	z := adaptiveResolution(query.resolution, resolutionBounds)
+	if viewport != nil {
+		fetchBounds = coveringCells(viewport, z)
+	}
+	cells := map[mapCellID]*mapCellTotals{}
+	paths := pathsAccumulator{paths: []mapPath{}, index: make(map[string]int)}
+	if extent != nil {
+		for _, box := range fetchBounds {
+			err = mapFragments(ctx, tx, query, auth.ID, box, func(piece mapTripFragment) {
+				piece.splitCells(z, func(id mapCellID, duration float64) {
+					cell := cells[id]
+					if cell == nil {
+						cell = &mapCellTotals{devices: make(map[string]*mapDeviceTotals)}
+						cells[id] = cell
+					}
+					cell.addPiece(piece, duration)
+				})
+				if query.paths {
+					if viewport == nil {
+						paths.add(piece)
+					} else {
+						for _, view := range viewport {
+							clipped, ok := piece.clip(view, float64(query.from), float64(query.to))
+							if ok {
+								pathPiece := piece
+								pathPiece.mapFragment = clipped
+								paths.add(pathPiece)
+							}
+						}
+					}
+				}
+			})
+			if err != nil {
+				s.storageError(w, err)
+				return
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		s.storageError(w, err)
+		return
+	}
+	if state.Indexing {
+		s.requestMapIndex(auth.ID)
+	}
+	summaries := make([]mapCellSummary, 0, len(cells))
+	for id, cell := range cells {
+		summary, _ := cell.summarize(id)
+		summaries = append(summaries, summary)
+	}
+	sort.Slice(summaries, func(i, j int) bool { return summaries[i].ID < summaries[j].ID })
+	data, err := json.Marshal(struct {
+		mapIndexResponse
+		Version        int              `json:"version"`
+		Resolution     int              `json:"resolution"`
+		Extent         *[4]float64      `json:"extent"`
+		Cells          []mapCellSummary `json:"cells"`
+		Paths          []mapPath        `json:"paths"`
+		PathsTruncated bool             `json:"pathsTruncated"`
+	}{state, 1, z, extent, summaries, paths.paths, paths.truncated})
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	writeStoredJSON(w, r, data)
+}
+
+func (s *service) personalMapCell(w http.ResponseWriter, r *http.Request, auth credential) {
+	query, err := parseMapQuery(r.URL.Query())
+	if err != nil {
+		reject(w, r, 400, err.Error())
+		return
+	}
+	cellID, err := parseCellID(r.URL.Query().Get("cell"))
+	if err != nil {
+		reject(w, r, 400, err.Error())
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	state, err := indexResponse(ctx, tx, auth.ID)
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	cell := mapCellTotals{devices: make(map[string]*mapDeviceTotals)}
+	err = mapFragments(ctx, tx, query, auth.ID, cellID.box(), func(piece mapTripFragment) {
+		cell.addPiece(piece, piece.end-piece.start)
+	})
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		s.storageError(w, err)
+		return
+	}
+	if state.Indexing {
+		s.requestMapIndex(auth.ID)
+	}
+	summary, devices := cell.summarize(cellID)
+	writeJSON(w, 200, struct {
+		mapIndexResponse
+		Cell    mapCellSummary     `json:"cell"`
+		Devices []mapDeviceSummary `json:"devices"`
+	}{state, summary, devices})
+}
+
+type mapFacet struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+func readMapFacets(ctx context.Context, tx *sql.Tx, query, accountID string) ([]mapFacet, error) {
+	rows, err := tx.QueryContext(ctx, query, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []mapFacet{}
+	for rows.Next() {
+		var facet mapFacet
+		if err := rows.Scan(&facet.ID, &facet.Label); err != nil {
+			return nil, err
+		}
+		result = append(result, facet)
+	}
+	return result, rows.Err()
+}
+
+func (s *service) personalMapFilters(w http.ResponseWriter, r *http.Request, auth credential) {
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	state, err := indexResponse(ctx, tx, auth.ID)
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	devices, err := readMapFacets(ctx, tx, `SELECT coalesce(json_extract(summary,'$.deviceId'),'') id,
+		coalesce(max(json_extract(summary,'$.device')),'') label FROM trips WHERE account_id=? GROUP BY id ORDER BY label,id`, auth.ID)
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	for i := range devices {
+		devices[i].Label = deviceLabel(devices[i].ID, devices[i].Label)
+		if devices[i].ID == "" {
+			devices[i].ID = "unknown"
+		}
+	}
+	operators, err := readMapFacets(ctx, tx, `SELECT operator_id,max(operator_label) label
+		FROM map_segments WHERE account_id=? GROUP BY operator_id ORDER BY label,operator_id`, auth.ID)
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		s.storageError(w, err)
+		return
+	}
+	if state.Indexing {
+		s.requestMapIndex(auth.ID)
+	}
+	writeJSON(w, 200, struct {
+		mapIndexResponse
+		Devices   []mapFacet `json:"devices"`
+		Operators []mapFacet `json:"operators"`
+	}{state, devices, operators})
+}

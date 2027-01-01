@@ -1,0 +1,497 @@
+'use strict';
+
+const personalMaps = (() => {
+  const idleDelay = 180;
+  const cacheLimit = 18;
+  const paletteNames = ['--zone-clear', '--zone-low', '--zone-medium', '--zone-high', '--zone-severe', '--zone-unknown'];
+  const formatCount = new Intl.NumberFormat('fr-CH');
+  const percent = new Intl.NumberFormat('fr-CH', {style: 'percent', maximumFractionDigits: 1});
+  const maxLatitude = 85.05112878;
+
+  function category(rate) {
+    if (!Number.isFinite(rate)) return 5;
+    if (rate === 0) return 0;
+    if (rate <= .05) return 1;
+    if (rate <= .15) return 2;
+    if (rate <= .30) return 3;
+    return 4;
+  }
+
+  function rateText(rate) {
+    if (!Number.isFinite(rate)) return 'Indisponible';
+    return rate > 0 && rate < .001 ? 'Moins de ' + percent.format(.001) : percent.format(rate);
+  }
+
+  function recurrence(cell) {
+    return formatCount.format(cell.affectedTrips) + ' sur ' + formatCount.format(cell.trips);
+  }
+
+  function overlaps(a, b) {
+    return a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+  }
+
+  function encloses(a, b) {
+    const epsilon = .000001;
+    return a[0] <= b[0] + epsilon && a[1] <= b[1] + epsilon &&
+      a[2] >= b[2] - epsilon && a[3] >= b[3] - epsilon;
+  }
+
+  function viewport(map) {
+    const bounds = map.getBounds();
+    const west = bounds.getWest();
+    const east = bounds.getEast();
+    const clampLat = n => Math.max(-maxLatitude, Math.min(maxLatitude, n));
+    const offset = 360 * Math.floor((map.getCenter().lng + 180) / 360);
+    return [east - west >= 360 ? -180 : west - offset, clampLat(bounds.getSouth()),
+      east - west >= 360 ? 180 : east - offset, clampLat(bounds.getNorth())];
+  }
+
+  function nearestCopy(longitude, reference) {
+    return longitude + 360 * Math.round((reference - longitude) / 360);
+  }
+
+  function shiftBounds(bounds, reference) {
+    const middle = (bounds[0] + bounds[2]) / 2;
+    const offset = nearestCopy(middle, reference) - middle;
+    return [bounds[0] + offset, bounds[1], bounds[2] + offset, bounds[3]];
+  }
+
+  // Round the transport bounds outward to the grid and add a cell on each edge.
+  // An already loaded area can then survive small pans without a new request.
+  function queryBounds(map, view, resolution) {
+    const size = 2 ** resolution;
+    const northWest = map.project([view[3], view[0]], resolution).divideBy(256);
+    const southEast = map.project([view[1], view[2]], resolution).divideBy(256);
+    const world = view[2] - view[0] >= 360;
+    const minimum = L.point(world ? 0 : Math.floor(northWest.x) - 1, Math.max(0, Math.floor(northWest.y) - 1));
+    const maximum = L.point(world ? size : Math.ceil(southEast.x) + 1, Math.min(size, Math.ceil(southEast.y) + 1));
+    const first = map.unproject(minimum.multiplyBy(256), resolution);
+    const last = map.unproject(maximum.multiplyBy(256), resolution);
+    const roundOut = (n, side) => (side ? Math.ceil(n * 1e7) : Math.floor(n * 1e7)) / 1e7;
+    return [roundOut(first.lng, false), Math.max(-maxLatitude, roundOut(last.lat, false)),
+      roundOut(last.lng, true), Math.min(maxLatitude, roundOut(first.lat, true))];
+  }
+
+  function geometry(paths, reference) {
+    const result = {segments: [[], [], []]};
+    for (const path of paths) {
+      for (const segment of path.segments) {
+        const style = segment.state === 'outage' ? 2 : 1;
+        let previous;
+        for (const [lat, lon] of segment.coordinates) {
+          const point = [lat, nearestCopy(lon, previous ? previous[1] : reference)];
+          if (previous) result.segments[style].push([previous, point]);
+          previous = point;
+        }
+      }
+    }
+    return result;
+  }
+
+  function create({map, api, onError, formatDuration}) {
+    const element = id => document.getElementById(id);
+    const filterForm = element('map-filters');
+    const device = element('map-device');
+    const operator = element('map-operator');
+    const period = element('map-period');
+    const from = element('map-from');
+    const to = element('map-to');
+    const filterStatus = element('map-filter-status');
+    const status = element('map-status');
+    const zonePanel = element('zone-panel');
+    const selector = element('zone-select');
+    const details = element('zone-details');
+    const zoneStatus = element('zone-status');
+    const deviceList = element('zone-devices');
+    const pane = map.getPane('personalZones') || map.createPane('personalZones');
+    pane.style.zIndex = '340';
+    const cache = new Map();
+    let active = false, shown = false, destroyed = false, moving = false, initialFit = true;
+    let timer, catalogue, filterRequest, measureRequest, cellRequest, viewBeforeDetail;
+    let revision, current, renderer, shapes, detachRoutes, selected, drawnWorld;
+    const zones = new Map();
+
+    function visible() { return active && shown && !destroyed; }
+
+    function filters() {
+      const params = new URLSearchParams();
+      if (device.value) params.set('deviceId', device.value);
+      if (operator.value) params.set('operator', operator.value);
+      if (period.value === 'custom') {
+        const asDate = input => input.value ? new Date(input.value + 'T00:00:00') : null;
+        const first = asDate(from);
+        const last = asDate(to);
+        if (first && last && first > last) return null;
+        if (first) params.set('fromMs', first.getTime());
+        if (last) {
+          last.setDate(last.getDate() + 1);
+          params.set('toMs', last.getTime());
+        }
+      } else if (period.value) {
+        const first = new Date();
+        first.setHours(0, 0, 0, 0);
+        first.setDate(first.getDate() - Number(period.value) + 1);
+        params.set('fromMs', first.getTime());
+      }
+      return params;
+    }
+
+    function cancelMeasure() {
+      clearTimeout(timer);
+      measureRequest?.abort();
+      measureRequest = null;
+    }
+
+    function cancelCell() {
+      cellRequest?.abort();
+      cellRequest = null;
+    }
+
+    function clearSelection() {
+      cancelCell();
+      const zone = zones.get(selected);
+      if (zone) {
+        zone.shape.closeTooltip();
+        zone.shape.setStyle(zoneStyle(zone.cell));
+      }
+      selected = null;
+      selector.value = '';
+      details.hidden = true;
+      deviceList.replaceChildren();
+    }
+
+    function clearLayers() {
+      clearSelection();
+      detachRoutes?.();
+      detachRoutes = null;
+      shapes?.remove();
+      shapes = null;
+      renderer?.remove();
+      renderer = null;
+      current = null;
+      zones.clear();
+      zonePanel.hidden = true;
+    }
+
+    function setOptions(select, options, allLabel) {
+      const previous = select.value;
+      select.replaceChildren(new Option(allLabel, ''), ...options.map(option => new Option(option.label, option.id)));
+      if (Array.from(select.options).some(option => option.value === previous)) select.value = previous;
+    }
+
+    async function loadFilters() {
+      if (!visible() || catalogue || filterRequest) return;
+      const request = new AbortController();
+      filterRequest = request;
+      try {
+        const data = await api('map/filters', {signal: request.signal});
+        if (!visible() || filterRequest !== request) return;
+        const previous = filters()?.toString();
+        if (!data.indexing) catalogue = data;
+        setOptions(device, data.devices, 'Tous les appareils');
+        setOptions(operator, data.operators, 'Tous les opérateurs');
+        if (filters()?.toString() !== previous) changeFilters();
+      } catch (error) {
+        if (filterRequest === request && error.name !== 'AbortError') {
+          filterStatus.hidden = false;
+          onError(error, filterStatus);
+        }
+      } finally {
+        if (filterRequest === request) filterRequest = null;
+      }
+    }
+
+    function changeFilters() {
+      element('map-date-range').hidden = period.value !== 'custom';
+      filterStatus.textContent = '';
+      filterStatus.hidden = true;
+      cancelMeasure();
+      clearLayers();
+      const selectedFilters = filters();
+      element('trip-caption').textContent = selectedFilters?.size ? 'Trajets filtrés' : 'Tous vos trajets';
+      if (!selectedFilters) {
+        filterStatus.textContent = 'La date de fin doit être égale ou postérieure à la date de début.';
+        filterStatus.hidden = false;
+        status.textContent = '';
+        return;
+      }
+      if (visible()) {
+        status.textContent = 'Chargement de la carte…';
+        queue();
+      }
+    }
+
+    function cached(view, resolution, filterKey) {
+      for (const [key, entry] of Array.from(cache).reverse()) {
+        if (entry.resolution !== resolution || entry.filterKey !== filterKey || !encloses(entry.bounds, view)) continue;
+        cache.delete(key);
+        cache.set(key, entry);
+        return entry;
+      }
+      return null;
+    }
+
+    async function requestViewport() {
+      if (!visible() || moving) return;
+      const params = filters();
+      if (!params) return;
+      const key = params.toString();
+      const view = viewport(map);
+      const resolution = Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 2));
+      const hit = cached(view, resolution, key);
+      if (hit) {
+        paint(hit);
+        return;
+      }
+      cancelMeasure();
+      clearSelection();
+      const request = new AbortController();
+      measureRequest = request;
+      const bounds = queryBounds(map, view, resolution);
+      params.set('resolution', resolution);
+      params.set('bbox', bounds.join(','));
+      params.set('paths', '1');
+      status.textContent = current ? 'Actualisation des zones…' : 'Chargement de la carte…';
+      try {
+        const data = await api('map?' + params, {signal: request.signal});
+        if (!visible() || moving || measureRequest !== request) return;
+        measureRequest = null;
+        if (data.version !== 1 || !Array.isArray(data.cells) || !Array.isArray(data.paths)) {
+          throw new Error('Les données cartographiques sont indisponibles.');
+        }
+        if (revision !== undefined && data.revision !== revision) cache.clear();
+        revision = data.revision;
+        const entry = {data, resolution, filterKey: key, bounds};
+        if (!data.indexing) {
+          cache.set(params.toString(), entry);
+          if (cache.size > cacheLimit) cache.delete(cache.keys().next().value);
+        }
+        paint(entry);
+        if (data.indexing) {
+          status.textContent = 'Préparation de la carte…'
+            + (data.pendingTrips > 0 ? ' Trajets restants · ' + formatCount.format(data.pendingTrips) : '');
+          timer = setTimeout(requestViewport, 1000);
+        } else if (initialFit) {
+          initialFit = false;
+          if (data.extent) {
+            map.fitBounds([[data.extent[1], data.extent[0]], [data.extent[3], data.extent[2]]],
+              {padding: [24, 24], maxZoom: 15, animate: false});
+          }
+        }
+        if (!data.indexing) loadFilters();
+      } catch (error) {
+        if (visible() && !moving && !request.signal.aborted && (!measureRequest || measureRequest === request)
+            && error.name !== 'AbortError') onError(error, status);
+      } finally {
+        if (measureRequest === request) measureRequest = null;
+      }
+    }
+
+    function queue() {
+      clearTimeout(timer);
+      timer = setTimeout(requestViewport, idleDelay);
+    }
+
+    function onMoveStart() {
+      if (!visible()) return;
+      initialFit = false;
+      moving = true;
+      cancelMeasure();
+      clearSelection();
+      if (current) status.textContent = 'Aperçu des dernières zones chargées.';
+    }
+
+    function onMoveEnd() {
+      if (!visible()) return;
+      moving = false;
+      queue();
+    }
+
+    function paint(entry) {
+      const reference = map.getCenter().lng;
+      const world = Math.floor((reference + 180) / 360);
+      if (current !== entry || drawnWorld !== world) {
+        clearLayers();
+        current = entry;
+        drawnWorld = world;
+        renderer = L.canvas({pane: 'personalZones', padding: .2});
+        shapes = L.layerGroup().addTo(map);
+        const theme = getComputedStyle(map.getContainer());
+        for (const cell of entry.data.cells) {
+          const [west, south, east, north] = shiftBounds(cell.bounds, reference);
+          const shape = L.rectangle([[south, west], [north, east]], {
+            ...zoneStyle(cell, false, theme), pane: 'personalZones', renderer, bubblingMouseEvents: false,
+          }).addTo(shapes);
+          shape.on('click', () => {
+            if (!visible() || moving || measureRequest || current?.data.indexing) return;
+            selectCell(cell.id);
+          });
+          const caption = document.createElement('span');
+          caption.textContent = rateText(cell.rate) + ' · trajets touchés ' + recurrence(cell);
+          shape.bindTooltip(caption, {sticky: true});
+          zones.set(cell.id, {cell, shape});
+        }
+        if (entry.data.paths.length) detachRoutes = routeLayers.draw(map, geometry(entry.data.paths, reference), true);
+      }
+      const view = viewport(map);
+      const center = (view[0] + view[2]) / 2;
+      const inView = Array.from(zones.values(), zone => zone.cell)
+        .filter(cell => overlaps(shiftBounds(cell.bounds, center), view));
+      const visibleSelection = selected;
+      selector.replaceChildren(new Option('Sélectionner une zone', ''), ...inView.map((cell, index) =>
+        new Option('Zone ' + (index + 1) + ' · ' + rateText(cell.rate) + ' · ' + recurrence(cell), cell.id)));
+      if (visibleSelection) selector.value = visibleSelection;
+      selector.disabled = Boolean(entry.data.indexing);
+      zonePanel.hidden = !inView.length;
+      if (!inView.length) {
+        status.textContent = entry.data.extent ? 'Aucune zone mesurée dans cette vue.' : 'Aucune mesure géolocalisée pour ces filtres.';
+      } else {
+        const [west, south, east, north] = inView[0].bounds;
+        const middle = (south + north) / 2;
+        const width = map.distance([middle, west], [middle, east]);
+        const distance = width >= 1000 ? formatCount.format(Math.round(width / 1000)) + ' km'
+          : formatCount.format(Math.round(width)) + ' m';
+        status.textContent = formatCount.format(inView.length) + (inView.length === 1 ? ' zone visible' : ' zones visibles')
+          + ' · Maille d’environ ' + distance + (entry.data.pathsTruncated ? ' · Tracés partiellement affichés' : '');
+      }
+    }
+
+    function zoneStyle(cell, focused = false, theme = getComputedStyle(map.getContainer())) {
+      const fill = theme.getPropertyValue(paletteNames[category(cell.rate)]).trim();
+      return {color: focused ? theme.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill,
+        weight: focused ? 3 : 1, opacity: focused ? 1 : .8, fillOpacity: focused ? .65 : .41};
+    }
+
+    function recolor() {
+      const theme = getComputedStyle(map.getContainer());
+      for (const [id, zone] of zones) zone.shape.setStyle(zoneStyle(zone.cell, selected === id, theme));
+    }
+
+    async function selectCell(id) {
+      if (!visible() || moving || measureRequest || current?.data.indexing) return;
+      clearSelection();
+      const zone = zones.get(id);
+      if (!zone) return;
+      selected = id;
+      selector.value = id;
+      zone.shape.setStyle(zoneStyle(zone.cell, true)).bringToFront();
+      zone.shape.openTooltip();
+      details.hidden = false;
+      element('zone-rate').textContent = rateText(zone.cell.rate);
+      element('zone-observed').textContent = formatDuration(zone.cell.observedMs);
+      element('zone-recurrence').textContent = recurrence(zone.cell);
+      zoneStatus.textContent = 'Chargement du détail par appareil…';
+      const params = filters();
+      params.set('cell', id);
+      const request = new AbortController();
+      cellRequest = request;
+      try {
+        const result = await api('map/cell?' + params, {signal: request.signal});
+        if (!visible() || cellRequest !== request || selected !== id) return;
+        if (result.revision !== revision) {
+          invalidate();
+          return;
+        }
+        for (const item of result.devices) {
+          const row = document.createElement('li');
+          const label = document.createElement('strong');
+          label.textContent = item.label;
+          const detail = document.createElement('span');
+          detail.textContent = rateText(item.rate) + ' · ' + formatDuration(item.observedMs)
+            + ' observées · trajets touchés ' + recurrence(item);
+          row.append(label, detail);
+          deviceList.append(row);
+        }
+        zoneStatus.textContent = result.devices.length ? '' : 'Aucun appareil identifié dans cette zone.';
+      } catch (error) {
+        if (cellRequest === request && error.name !== 'AbortError') onError(error, zoneStatus);
+      } finally {
+        if (cellRequest === request) cellRequest = null;
+      }
+    }
+
+    function suspendRequests() {
+      moving = false;
+      cancelMeasure();
+      cancelCell();
+      filterRequest?.abort();
+      filterRequest = null;
+    }
+
+    function setVisible(next) {
+      if (shown === next) return;
+      shown = next;
+      if (!visible()) {
+        suspendRequests();
+      } else {
+        loadFilters();
+        requestViewport();
+      }
+    }
+
+    function leaveDetail() {
+      if (active) return;
+      if (viewBeforeDetail) {
+        map.setView(viewBeforeDetail.center, viewBeforeDetail.zoom, {animate: false});
+        viewBeforeDetail = null;
+      }
+      active = true;
+      element('trip-caption').textContent = filters()?.size ? 'Trajets filtrés' : 'Tous vos trajets';
+      if (visible()) {
+        loadFilters();
+        requestViewport();
+      }
+    }
+
+    function enterDetail() {
+      if (!active) return;
+      viewBeforeDetail = {center: map.getCenter(), zoom: map.getZoom()};
+      active = false;
+      suspendRequests();
+      clearLayers();
+    }
+
+    function invalidate() {
+      cache.clear();
+      revision = undefined;
+      catalogue = null;
+      suspendRequests();
+      clearLayers();
+      if (visible()) {
+        loadFilters();
+        requestViewport();
+      }
+    }
+
+    const changeZone = () => selectCell(selector.value);
+    const submit = event => event.preventDefault();
+    filterForm.addEventListener('change', changeFilters);
+    filterForm.addEventListener('submit', submit);
+    selector.addEventListener('change', changeZone);
+    window.addEventListener('networkmapper-themechange', recolor);
+    map.on('movestart zoomstart', onMoveStart);
+    map.on('moveend zoomend resize', onMoveEnd);
+
+    function dispose() {
+      destroyed = true;
+      suspendRequests();
+      clearLayers();
+      cache.clear();
+      filterForm.reset();
+      setOptions(device, [], 'Tous les appareils');
+      setOptions(operator, [], 'Tous les opérateurs');
+      element('map-date-range').hidden = true;
+      filterStatus.hidden = true;
+      filterForm.removeEventListener('change', changeFilters);
+      filterForm.removeEventListener('submit', submit);
+      selector.removeEventListener('change', changeZone);
+      window.removeEventListener('networkmapper-themechange', recolor);
+      map.off('movestart zoomstart', onMoveStart);
+      map.off('moveend zoomend resize', onMoveEnd);
+    }
+
+    return {setVisible, enterDetail, leaveDetail, invalidate, dispose};
+  }
+
+  return {create};
+})();

@@ -32,6 +32,10 @@ const server = http.createServer((request, response) => {
     host: '127.0.0.1', port: tunnelPort, servername: 'localhost', ca,
     path: request.url, method: request.method, headers,
   }, incoming => {
+    if (response.destroyed || response.writableEnded) {
+      incoming.resume();
+      return;
+    }
     const reply = endToEndHeaders(incoming.headers);
     if (reply['set-cookie']) {
       reply['set-cookie'] = reply['set-cookie'].map(cookie => cookie.replace(/;\s*Secure(?=;|$)/gi, ''));
@@ -39,11 +43,14 @@ const server = http.createServer((request, response) => {
     response.writeHead(incoming.statusCode, reply);
     pipeline(incoming, response, () => {});
   });
+  response.on('close', () => {
+    if (!response.writableEnded) upstream.destroy();
+  });
   upstream.on('error', () => {
+    if (response.destroyed || response.writableEnded) return;
     if (!response.headersSent) response.writeHead(502).end('Tunnel HTTPS indisponible');
     else response.destroy();
   });
   pipeline(request, upstream, () => {});
 });
 server.listen(proxyPort, '127.0.0.1', () => console.log('Démo Web NUC : http://localhost:' + proxyPort + '/'));
-

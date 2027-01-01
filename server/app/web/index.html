@@ -8,10 +8,11 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.2.3">
+  <link rel="stylesheet" href="./assets/app.css?v=0.3.0">
   <script defer src="./assets/leaflet.js"></script>
-  <script defer src="./assets/map.js?v=0.2.2"></script>
-  <script defer src="./assets/app.js?v=0.2.3"></script>
+  <script defer src="./assets/map.js?v=0.3.0"></script>
+  <script defer src="./assets/personal-map.js?v=0.3.0"></script>
+  <script defer src="./assets/app.js?v=0.3.0"></script>
 </head>
 <body>
   <header class="masthead">
@@ -44,22 +45,45 @@
 
   <main id="account-content" hidden>
     <section id="workspace" class="workspace" role="tabpanel" aria-labelledby="tab-trips" hidden>
-      <aside class="panel history" aria-labelledby="history-title">
-        <div class="panel-head">
-          <h1 id="history-title">Mes trajets</h1>
-          <button id="refresh-history" class="icon-button" type="button" title="Actualiser l’historique" aria-label="Actualiser l’historique">&#x21BB;</button>
-        </div>
-        <p id="history-status" class="muted" role="status"></p>
-        <ul id="history-list" class="history-list"></ul>
-        <button id="more-trips" class="secondary more-trips" type="button" hidden>Afficher plus de trajets</button>
-      </aside>
-
       <section class="map-panel" aria-labelledby="map-title">
         <div class="map-head">
-          <div><h2 id="map-title">Carte personnelle</h2><p id="trip-caption" class="muted">Sélectionnez un trajet pour l’afficher.</p></div>
+          <div><h1 id="map-title">Carte personnelle</h1><p id="trip-caption" class="muted">Tous vos trajets</p></div>
+          <button id="back-to-map" class="secondary" type="button" hidden>Retour à la carte personnelle</button>
         </div>
-        <div id="map" aria-label="Carte interactive du trajet"></div>
-        <div class="map-legend" aria-label="Légende de la carte">
+        <form id="map-filters" class="map-filters" aria-label="Filtres de la carte">
+          <label>Appareil
+            <select id="map-device"><option value="">Tous les appareils</option></select>
+          </label>
+          <label>Opérateur
+            <select id="map-operator"><option value="">Tous les opérateurs</option></select>
+          </label>
+          <label>Période
+            <select id="map-period">
+              <option value="">Tout l’historique</option>
+              <option value="7">7 derniers jours</option>
+              <option value="30">30 derniers jours</option>
+              <option value="90">90 derniers jours</option>
+              <option value="custom">Dates personnalisées</option>
+            </select>
+          </label>
+          <div id="map-date-range" class="map-date-range" hidden>
+            <label>Du <input id="map-from" type="date"></label>
+            <label>Au <input id="map-to" type="date"></label>
+          </div>
+          <p id="map-filter-status" class="form-message" role="status" hidden></p>
+        </form>
+        <div id="map" aria-label="Carte personnelle interactive"></div>
+        <div id="zone-legend" class="map-legend zone-legend" aria-label="Temps sans Internet par zone">
+          <strong>Temps sans Internet</strong>
+          <span><i class="zone-swatch zone-clear"></i>0 %</span>
+          <span><i class="zone-swatch zone-low"></i>&gt; 0–5 %</span>
+          <span><i class="zone-swatch zone-medium"></i>&gt; 5–15 %</span>
+          <span><i class="zone-swatch zone-high"></i>&gt; 15–30 %</span>
+          <span><i class="zone-swatch zone-severe"></i>&gt; 30 %</span>
+          <span><i class="zone-swatch zone-unknown"></i>Taux indisponible</span>
+          <span><i class="legend-line overview-route"></i>Tracés GPS</span>
+        </div>
+        <div id="trip-legend" class="map-legend" aria-label="Légende du trajet" hidden>
           <span><i class="legend-line"></i>Connectivité observée</span>
           <span><i class="legend-line outage"></i>Coupure</span>
           <span><i class="legend-line unknown"></i>Mesure inconnue</span>
@@ -69,6 +93,23 @@
           <span><i class="legend-dot recovery"></i>Connexion de nouveau constatée</span>
         </div>
         <p id="map-status" class="muted map-status" role="status"></p>
+        <section id="zone-panel" class="zone-panel" aria-labelledby="zone-title" hidden>
+          <div class="zone-head">
+            <h2 id="zone-title">Zones visibles</h2>
+            <select id="zone-select" aria-label="Choisir une zone visible">
+              <option value="">Sélectionner une zone</option>
+            </select>
+          </div>
+          <div id="zone-details" hidden>
+            <dl class="metrics zone-metrics">
+              <div><dt>Temps sans Internet</dt><dd id="zone-rate"></dd></div>
+              <div><dt>Durée observée</dt><dd id="zone-observed"></dd></div>
+              <div><dt>Trajets touchés</dt><dd id="zone-recurrence"></dd></div>
+            </dl>
+            <p id="zone-status" class="muted" role="status"></p>
+            <ul id="zone-devices" class="zone-devices" aria-label="Détail par appareil"></ul>
+          </div>
+        </section>
         <div id="trip-metrics" class="trip-metrics" hidden>
           <dl class="metrics">
             <div><dt>Connectivité observée</dt><dd id="observed-duration"></dd></div>
@@ -83,6 +124,15 @@
           <button id="delete-trip" class="secondary danger trip-delete" type="button">Supprimer ce trajet du serveur</button>
         </div>
       </section>
+      <aside class="panel history" aria-labelledby="history-title">
+        <div class="panel-head">
+          <h2 id="history-title">Mes trajets</h2>
+          <button id="refresh-history" class="icon-button" type="button" title="Actualiser l’historique et la carte" aria-label="Actualiser l’historique et la carte">&#x21BB;</button>
+        </div>
+        <p id="history-status" class="muted" role="status"></p>
+        <ul id="history-list" class="history-list"></ul>
+        <button id="more-trips" class="secondary more-trips" type="button" hidden>Afficher plus de trajets</button>
+      </aside>
     </section>
 
     <section id="settings" class="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>

@@ -115,26 +115,28 @@ const routeLayers = (() => {
     return program;
   }
 
-  function readPalette(map) {
+  function readPalette(map, overview) {
     const style = getComputedStyle(map.getContainer());
-    const colors = colorNames.map(name => style.getPropertyValue(name).trim());
+    const names = overview ? colorNames.map(() => '--overview-route') : colorNames;
+    const colors = names.map(name => style.getPropertyValue(name).trim());
     const casing = style.getPropertyValue('--route-casing').trim();
     const rgb = color => color.slice(1).match(/../g).map(value => parseInt(value, 16) / 255);
     return {colors, casing, rgb: colors.map(rgb), casingRGB: rgb(casing)};
   }
 
-  function canvasRoute(map, geometry) {
+  function canvasRoute(map, geometry, overview) {
     const renderer = L.canvas({padding: .25, pane: routePane});
-    const palette = readPalette(map);
+    const palette = readPalette(map, overview);
+    const weights = overview ? [1.4, 2.1, 2.4] : widths;
     const lines = (casing) => geometry.segments.map((segments, i) => L.polyline(segments, {
-      color: casing ? palette.casing : palette.colors[i], weight: widths[i] + (casing ? casingWidth : 0),
+      color: casing ? palette.casing : palette.colors[i], weight: weights[i] + (casing ? (overview ? .8 : casingWidth) : 0),
       interactive: false, pane: routePane, renderer,
     }));
     const casings = lines(true);
     const strokes = lines(false);
     const layer = L.layerGroup([...casings, ...strokes]).addTo(map);
     function recolor() {
-      const next = readPalette(map);
+      const next = readPalette(map, overview);
       casings.forEach(line => line.setStyle({color: next.casing}));
       strokes.forEach((line, i) => line.setStyle({color: next.colors[i]}));
     }
@@ -146,22 +148,23 @@ const routeLayers = (() => {
     };
   }
 
-  function draw(map, geometry) {
+  function draw(map, geometry, overview = false) {
     const pane = map.getPane(routePane) || map.createPane(routePane);
     const canvas = document.createElement('canvas');
     canvas.className = 'map-gl';
     canvas.setAttribute('aria-hidden', 'true');
     const gl = canvas.getContext('webgl', {alpha: true, antialias: true});
-    if (!gl) return canvasRoute(map, geometry);
+    if (!gl) return canvasRoute(map, geometry, overview);
     let program;
-    try { program = glProgram(gl); } catch { return canvasRoute(map, geometry); }
+    try { program = glProgram(gl); } catch { return canvasRoute(map, geometry, overview); }
 
     const projected = geometry.segments.map(segments => segments.map(segment => segment.map(position => map.project(position, 0))));
     const buffer = gl.createBuffer();
     const point = gl.getAttribLocation(program, 'point');
     const color = gl.getUniformLocation(program, 'color');
     let animation = 0;
-    let palette = readPalette(map);
+    let palette = readPalette(map, overview);
+    const weights = overview ? [1.4, 2.1, 2.4] : widths;
     let detachFallback;
     pane.append(canvas);
 
@@ -202,7 +205,7 @@ const routeLayers = (() => {
       for (const casing of [true, false]) {
         visible.forEach((segments, index) => {
           const vertices = [];
-          const radius = (widths[index] + (casing ? casingWidth : 0)) / 2;
+          const radius = (weights[index] + (casing ? (overview ? .8 : casingWidth) : 0)) / 2;
           for (const [ax, ay, bx, by, length] of segments) {
             const nx = (by - ay) * radius / length;
             const ny = (ax - bx) * radius / length;
@@ -221,7 +224,7 @@ const routeLayers = (() => {
       if (!animation) animation = requestAnimationFrame(frame);
     }
     function recolor() {
-      palette = readPalette(map);
+      palette = readPalette(map, overview);
       schedule();
     }
     function stopRendering() {
@@ -232,7 +235,7 @@ const routeLayers = (() => {
     function fallbackOnLoss() {
       stopRendering();
       canvas.remove();
-      detachFallback = canvasRoute(map, geometry);
+      detachFallback = canvasRoute(map, geometry, overview);
     }
     map.on('move zoom resize', schedule);
     window.addEventListener('networkmapper-themechange', recolor);
@@ -245,6 +248,7 @@ const routeLayers = (() => {
       gl.deleteProgram(program);
       canvas.remove();
       detachFallback?.();
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
     };
   }
 

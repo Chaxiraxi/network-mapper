@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	serverVersion = "0.2.3"
+	serverVersion = "0.3.0"
 	maxStreams    = 4
 	maxDuration   = 10 * time.Second
 	transferLimit = 20 * time.Second
@@ -414,4 +414,3 @@ func main() {
 	}
 	<-shutdownDone
 }
-
