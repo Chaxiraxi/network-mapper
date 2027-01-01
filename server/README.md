@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.10.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.10.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -370,3 +370,39 @@ envoie `receiveWindowsAvailable:false`, un tableau vide et les compteurs
 historiques intacts. Les anciens clients peuvent ignorer ces champs.
 Ces temps relatifs ne donnent ni heure absolue ni position GPS et ne
 constituent pas une preuve d’alignement avec l’horloge Android.
+
+## Localisation des fenêtres de débit V0.10.1
+
+Le ZIP v1 conserve ses deux fichiers et l’algorithme de digest canonique. Sur un événement
+`throughput`, le tableau facultatif `localizedWindows` indique que le client
+a évalué la localisation. Un tableau vide ou une preuve invalide laisse le
+débit de cette phase inconnu. Les anciens événements sans le champ conservent
+leur lecture historique. La carte ne cumule jamais cette preuve avec les ticks
+ou le débit moyen de la même phase.
+
+Chaque entrée fournit une enveloppe monotone Android
+`{startElapsedNanos,endElapsedNanos,receivedBytes,streamCount,accuracyMeters,flows}`.
+Chaque élément de `flows` donne `streamId`, `windowIndex` dans les
+`receiveWindows` du flux original et les bornes nominales
+`startElapsedNanos,endElapsedNanos`. Les coordonnées Android facultatives
+servent au diagnostic. Le serveur vérifie les bornes et les octets à partir
+des séries d’origine. En montant, l’origine NUC est bornée par le premier
+envoi et l’instant de réception de l’accusé diminué de la durée NUC. Aucun
+rapprochement ne compare deux horloges civiles. Une seconde entière peut
+être utilisée si tous les flux se recouvrent nominalement sur au moins
+750 ms, avec une incertitude d’origine montante d’au plus une seconde.
+Le débit additionne les taux des secondes entières, calculés d’après les
+octets réellement reçus. Zéro reste une mesure valide.
+
+Une fenêtre exige une observation continue en ligne, un PLMN stable et
+des positions GPS fraîches encadrantes avec une précision comprise entre
+0 exclu et 50 m. Le serveur contrôle toute l’enveloppe temporelle et élargit
+la trace par la moins bonne des précisions. Le résultat est utilisé dans la
+cellule uniquement si l’enveloppe spatiale y tient à la résolution demandée.
+Un passage entre deux cellules peut être exploitable à un zoom plus large.
+
+Chaque fenêtre retenue pèse une seconde dans la qualité, indépendamment de
+la largeur de l’enveloppe d’incertitude. Les bornes temporelles nominales et
+l’enveloppe GPS de la projection permettent de rapprocher un autre indicateur
+sur la même portion lors d’une future calibration. Les formules de score
+actuelles sont conservées.

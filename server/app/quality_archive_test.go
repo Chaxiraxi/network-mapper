@@ -89,3 +89,19 @@ func TestQualityCountsAnOutageOncePerCellAndPhone(t *testing.T) {
 		t.Fatalf("continuous outage was counted incorrectly: %+v", summary)
 	}
 }
+func TestHistoricalDownloadTickAggregationIsDeterministic(t *testing.T) {
+	streams := make(map[int64][]qualityTick)
+	ids := make(map[int64]bool)
+	var want float64
+	for id, bytes := range []int64{9_000_000_000, 11, 103, 7} {
+		ids[int64(id)] = true
+		streams[int64(id)] = []qualityTick{{10000, 2000, 0}, {11000, 3000, bytes}}
+		want += float64(bytes) * .008 / 1000
+	}
+	for range 128 {
+		samples := synchronizedDownloadTicks(streams, ids, interval{10000, 12000}, 2000, 10000)
+		if len(samples) != 1 || samples[0].value != want {
+			t.Fatalf("non-deterministic sample: %+v, expected %g", samples, want)
+		}
+	}
+}

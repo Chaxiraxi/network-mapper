@@ -80,6 +80,12 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
     private long outageStart = -1;
     private long lastObservation;
     private volatile OkHttpClient probeClient;
+    private final ThroughputLocalization.History recentPositions = new ThroughputLocalization.History();
+
+    void addPosition(long measuredElapsedNs, double latitude, double longitude, double accuracyMeters) {
+        recentPositions.add(new ThroughputLocalization.Fix(measuredElapsedNs, latitude, longitude, accuracyMeters),
+                SystemClock.elapsedRealtimeNanos());
+    }
 
     NetworkMeasurementEngine(Context applicationContext, Store store, long sessionId, JSONObject profile) {
         this.store = store;
@@ -490,9 +496,15 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         }
         if (selectedGeneration != generation.get()) { complete = false; reason = cancellationReason; }
         if (closed.get()) { complete = false; reason = "session_stopped"; }
+        JSONArray localized = complete ? ThroughputLocalization.localize(direction, results, recentPositions.snapshot()) : new JSONArray();
+        if (selectedGeneration != generation.get() || closed.get()) {
+            complete = false;
+            reason = closed.get() ? "session_stopped" : cancellationReason;
+            localized = new JSONArray();
+        }
         store.add(sessionId, "throughput", json("testId", testId, "direction", direction,
                 "complete", complete, "reason", reason, "mbps", speed, "averageMbps", averageSpeed,
-                "bytes", bytes, "measuredBytes", measuredBytes, "flows", results,
+                "bytes", bytes, "measuredBytes", measuredBytes, "flows", results, "localizedWindows", localized,
                 "startElapsedMs", started, "endElapsedMs", SystemClock.elapsedRealtime(),
                 "durationMs", SystemClock.elapsedRealtime() - started, "context", selectedContext,
                 "capabilities", capabilities, "parallelStreams", STREAM_COUNT, "warmupMs", 2000, "targetDurationMs", 10000));
@@ -510,19 +522,15 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         TransferCounter counter = new TransferCounter(testId, direction, streamId);
         JSONObject result = json("streamId", streamId, "complete", false, "direction", direction);
         boolean upload = direction.equals("upload");
-        HttpUrl url = endpoint(baseUrl, upload ? "v1/upload" : "v1/download").newBuilder()
-                .addQueryParameter("testId", testId).addQueryParameter("streamId", Integer.toString(streamId))
-                .addQueryParameter(upload ? "warmupMs" : "durationMs", upload ? "2000" : "10000").build();
-        Request.Builder request = request(url.toString()).header("Accept-Encoding", "identity");
-        authorize(request);
-        if (upload) request.post(new UploadBody(counter, selectedGeneration));
+        Request request = transferRequest(baseUrl, nucToken, testId, streamId,
+                upload ? new UploadBody(counter, selectedGeneration) : null);
         long callStarted = SystemClock.elapsedRealtime();
         try { checkContext(selectedGeneration); }
         catch (InterruptedIOException cancelled) {
             removeClient(client);
             return json("streamId", streamId, "complete", false, "reason", cancellationReason);
         }
-        try (Response response = client.newCall(request.build()).execute()) {
+        try (Response response = client.newCall(request).execute()) {
             if (response.code() != 200) throw new IOException("HTTP " + response.code());
             if (response.body() == null) throw new IOException("Corps de réponse absent");
             if (upload) {
@@ -567,8 +575,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         @Override public MediaType contentType() { return MediaType.get("application/octet-stream"); }
         @Override public boolean isOneShot() { return true; }
         @Override public void writeTo(@NonNull BufferedSink sink) throws IOException {
-            byte[] buffer = new byte[65536];
-            new Random().nextBytes(buffer);
+            byte[] buffer = uploadPayload();
             counter.start();
             while (counter.elapsedNs() < TRANSFER_NS) {
                 checkContext(selectedGeneration);
@@ -660,6 +667,23 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
     private static Request.Builder request(String url) {
         return new Request.Builder().url(url).header("Cache-Control", "no-cache, no-store")
                 .header("User-Agent", "NetworkMapper-Android/" + BuildConfig.VERSION_NAME);
+    }
+
+    static Request transferRequest(String baseUrl, String token, String testId, int streamId, RequestBody uploadBody) {
+        boolean upload = uploadBody != null;
+        HttpUrl url = endpoint(baseUrl, upload ? "v1/upload" : "v1/download").newBuilder()
+                .addQueryParameter("testId", testId).addQueryParameter("streamId", Integer.toString(streamId))
+                .addQueryParameter(upload ? "warmupMs" : "durationMs", upload ? "2000" : "10000").build();
+        Request.Builder request = request(url.toString()).header("Accept-Encoding", "identity");
+        if (!token.isEmpty()) request.header("Authorization", "Bearer " + token);
+        if (upload) request.post(uploadBody);
+        return request.build();
+    }
+
+    static byte[] uploadPayload() {
+        byte[] block = new byte[65536];
+        new Random().nextBytes(block);
+        return block;
     }
 
     private void authorize(Request.Builder request) {

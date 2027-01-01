@@ -21,22 +21,22 @@ type connectivityState struct {
 }
 
 type tripAnalytics struct {
-	first, last, lastSample                                   int64
-	sampleState                                               string
-	sampleOperator                                            operatorIdentity
-	sampleOperatorFallback                                    operatorIdentity
-	lastOperator                                              operatorIdentity
-	operatorSubscription                                      int64
-	operatorWindows                                           []operatorWindow
-	sampleOnline                                              []int64
-	collection, sampleKnown, sampleDown, gaps, collectionGaps []interval
-	states                                                    []connectivityState
-	fixes                                                     []gpsFix
+	first, last, lastSample                                                  int64
+	sampleState                                                              string
+	sampleOperator                                                           operatorIdentity
+	sampleOperatorFallback                                                   operatorIdentity
+	lastOperator                                                             operatorIdentity
+	operatorSubscription                                                     int64
+	operatorWindows                                                          []operatorWindow
+	sampleOnline                                                             []int64
+	collection, sampleKnown, sampleDown, sampleService, gaps, collectionGaps []interval
+	states                                                                   []connectivityState
+	fixes                                                                    []gpsFix
 }
 
 type gpsFix struct {
-	nanos               int64
-	latitude, longitude float64
+	nanos                         int64
+	latitude, longitude, accuracy float64
 }
 
 func newTripAnalytics() *tripAnalytics {
@@ -87,6 +87,7 @@ func (a *tripAnalytics) add(nanos int64, kind string, values map[string]any) {
 			a.addOperatorWindow(frame, a.sampleOperator, a.sampleOperatorFallback)
 			if a.sampleState == "online" {
 				a.sampleOnline = append(a.sampleOnline, frame[0])
+				a.sampleService = append(a.sampleService, frame)
 			}
 			if knownState(a.sampleState) {
 				a.sampleKnown = append(a.sampleKnown, frame)
@@ -132,15 +133,15 @@ func (a *tripAnalytics) add(nanos int64, kind string, values map[string]any) {
 				fix = number(values, "measuredElapsedNanos", nanos)
 			}
 			if fix >= 0 && fix <= nanos {
-				a.fixes = append(a.fixes, gpsFix{fix, lat, lon})
+				a.fixes = append(a.fixes, gpsFix{fix, lat, lon, accuracy})
 			}
 		}
 	}
 }
 
-func (a *tripAnalytics) connectivity() (known, down []interval, online []int64) {
+func (a *tripAnalytics) connectivity() (known, down, service []interval, online []int64) {
 	if len(a.states) == 0 {
-		return a.sampleKnown, a.sampleDown, a.sampleOnline
+		return a.sampleKnown, a.sampleDown, a.sampleService, a.sampleOnline
 	}
 	sort.SliceStable(a.states, func(i, j int) bool { return a.states[i].observedAt < a.states[j].observedAt })
 	latestUnknown := int64(-1)
@@ -174,6 +175,7 @@ func (a *tripAnalytics) connectivity() (known, down []interval, online []int64) 
 			known = append(known, interval{t, end})
 			if current.state == "online" {
 				online = append(online, t)
+				service = append(service, interval{t, end})
 			}
 		}
 		if downState(current.state) {
@@ -187,15 +189,16 @@ func (a *tripAnalytics) connectivity() (known, down []interval, online []int64) 
 			}
 		}
 	}
-	return known, down, online
+	return known, down, service, online
 }
 
 func (a *tripAnalytics) detail(summary tripSummary) tripDetail {
-	known, down, online := a.connectivity()
+	known, down, service, online := a.connectivity()
 	available := subtractIntervals(mergeIntervals(a.collection), mergeIntervals(a.collectionGaps))
 	exclusions := mergeIntervals(a.gaps)
 	observed := intersectIntervals(available, subtractIntervals(mergeIntervals(known), exclusions))
 	outages := intersectIntervals(observed, subtractIntervals(mergeIntervals(down), exclusions))
+	confirmedService := intersectIntervals(observed, mergeIntervals(service))
 	for _, span := range observed {
 		summary.ObservedMs += span[1] - span[0]
 	}
@@ -217,6 +220,7 @@ func (a *tripAnalytics) detail(summary tripSummary) tripDetail {
 		}
 	})
 	points := make([][3]float64, 0, len(a.fixes))
+	gpsAccuracy := make([]float64, 0, len(a.fixes))
 	previous := int64(-1)
 	for _, fix := range a.fixes {
 		if fix.nanos == previous {
@@ -224,14 +228,15 @@ func (a *tripAnalytics) detail(summary tripSummary) tripDetail {
 		}
 		previous = fix.nanos
 		points = append(points, [3]float64{float64(fix.nanos)/1e6 - float64(origin), fix.latitude, fix.longitude})
+		gpsAccuracy = append(gpsAccuracy, fix.accuracy)
 	}
-	for _, spans := range [][]interval{observed, outages} {
+	for _, spans := range [][]interval{observed, outages, confirmedService} {
 		for i := range spans {
 			spans[i][0] -= origin
 			spans[i][1] -= origin
 		}
 	}
-	return tripDetail{tripSummary: summary, TimeOriginMs: origin, Observed: observed, Outages: outages, Points: points, Recoveries: recoveries, operatorWindows: a.operatorWindows}
+	return tripDetail{tripSummary: summary, TimeOriginMs: origin, Observed: observed, Outages: outages, Points: points, Recoveries: recoveries, operatorWindows: a.operatorWindows, confirmedService: confirmedService, gpsAccuracy: gpsAccuracy}
 }
 
 func findRecoveries(observed, outages []interval, online []int64, origin int64) []tripRecovery {

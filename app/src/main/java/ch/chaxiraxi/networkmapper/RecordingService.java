@@ -111,6 +111,10 @@ public class RecordingService extends Service {
             if (position == null || location.getElapsedRealtimeNanos() > position.getElapsedRealtimeNanos()) {
                 position = new Location(location);
             }
+            if (engine != null) {
+                double accuracy = location.hasAccuracy() && !location.isMock() ? location.getAccuracy() : Double.NaN;
+                engine.addPosition(location.getElapsedRealtimeNanos(), location.getLatitude(), location.getLongitude(), accuracy);
+            }
             record("location", locationJson(location));
             updateMeasurementContext();
         }

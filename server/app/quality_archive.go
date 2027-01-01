@@ -13,9 +13,13 @@ const (
 )
 
 type qualityWindow struct {
-	span  interval
-	kind  string
-	value float64
+	span           interval
+	kind           string
+	value          float64
+	localized      bool
+	accuracyMeters float64
+	nominalStartMs int64
+	phaseTest      string
 }
 
 type qualityTick struct {
@@ -31,6 +35,7 @@ type qualityArchiveData struct {
 	probes, speeds []qualityWindow
 	loads          []qualityLoad
 	ticks          map[string]map[int64][]qualityTick
+	localizedTests map[qualityPhaseKey]bool
 }
 
 func validQualityValue(value float64) bool {
@@ -55,7 +60,7 @@ func (q *qualityArchiveData) read(kind string, at int64, values map[string]any) 
 		if len(q.probes) < maxQualityEvents && values["target"] == "nuc" && success && !cancelled && !underLoad &&
 			(phase == "" || phase == "idle") && (phaseEnd == "" || phaseEnd == "idle") &&
 			validMeasurementSpan(first, last, at) && validQualityValue(value) {
-			q.probes = append(q.probes, qualityWindow{interval{first, last}, qualityLatency, value})
+			q.probes = append(q.probes, qualityWindow{span: interval{first, last}, kind: qualityLatency, value: value})
 		}
 	case "throughput_tick":
 		if values["direction"] != qualityDownload || values["counterType"] != "client_received" {
@@ -120,6 +125,10 @@ func (q *qualityArchiveData) readThroughput(at int64, values map[string]any) {
 	if load.span[1] > 0 && len(q.loads) < maxQualityEvents {
 		q.loads = append(q.loads, load)
 	}
+	if raw, localized := values["localizedWindows"]; localized {
+		q.readLocalizedThroughput(test, direction, first, last, values, raw)
+		return
+	}
 	complete, _ := values["complete"].(bool)
 	flows, _ := values["flows"].([]any)
 	if !complete || len(test) == 0 || len(test) > 128 || len(flows) < 1 || len(flows) > 16 || len(q.speeds) >= maxQualityEvents {
@@ -163,11 +172,14 @@ func (q *qualityArchiveData) readThroughput(at int64, values map[string]any) {
 		target := number(values, "targetDurationMs", 10000)
 		windows := synchronizedDownloadTicks(q.ticks[test], streamIDs, interval{first, last}, warmup, target)
 		if len(windows) > 0 {
+			for i := range windows {
+				windows[i].phaseTest = test
+			}
 			q.speeds = append(q.speeds, windows...)
 			return
 		}
 	}
-	q.speeds = append(q.speeds, qualityWindow{interval{first, last}, direction, rate})
+	q.speeds = append(q.speeds, qualityWindow{span: interval{first, last}, kind: direction, value: rate, phaseTest: test})
 }
 
 func validUploadEvidence(flow map[string]any, test string) (int64, bool) {
@@ -205,7 +217,7 @@ func synchronizedDownloadTicks(streams map[int64][]qualityTick, ids map[int64]bo
 			}
 			value := float64(b.bytes-a.bytes) * .008 / float64(dt)
 			if validQualityValue(value) {
-				all[id] = append(all[id], qualityWindow{interval{a.at, b.at}, qualityDownload, value})
+				all[id] = append(all[id], qualityWindow{span: interval{a.at, b.at}, kind: qualityDownload, value: value})
 			}
 		}
 		if len(all[id]) == 0 {
@@ -216,10 +228,11 @@ func synchronizedDownloadTicks(streams map[int64][]qualityTick, ids map[int64]bo
 	for _, first := range all[firstStream] {
 		matched := 0
 		combined := first
-		for id, candidates := range all {
+		for id := int64(0); id < 16; id++ {
 			if id == firstStream {
 				continue
 			}
+			candidates := all[id]
 			for _, other := range candidates {
 				if intDistance(first.span[0], other.span[0]) > 250 || intDistance(first.span[1], other.span[1]) > 250 {
 					continue
@@ -246,7 +259,12 @@ func (q qualityArchiveData) windows() []qualityWindow {
 		loads = append(loads, load.span)
 	}
 	loads = mergeIntervals(loads)
-	result := q.speeds
+	result := q.speeds[:0]
+	for _, sample := range q.speeds {
+		if sample.localized || !q.localizedTests[qualityPhaseKey{sample.phaseTest, sample.kind}] {
+			result = append(result, sample)
+		}
+	}
 	for _, probe := range q.probes {
 		next := sort.Search(len(loads), func(i int) bool { return loads[i][1] > probe.span[0] })
 		if next == len(loads) || loads[next][0] >= probe.span[1] {
@@ -269,6 +287,15 @@ func localizeQualityWindow(detail tripDetail, w qualityWindow) (mercatorBox, str
 		return mercatorBox{}, "", false
 	}
 	_, firstOperator, _ := segmentContext(detail, start, end)
+	if w.localized {
+		if !publicOperatorCode.MatchString(firstOperator.ID) {
+			return mercatorBox{}, "", false
+		}
+		j := sort.Search(len(detail.confirmedService), func(j int) bool { return detail.confirmedService[j][1] > span[0] })
+		if j == len(detail.confirmedService) || detail.confirmedService[j][0] > span[0] || detail.confirmedService[j][1] < span[1] {
+			return mercatorBox{}, "", false
+		}
+	}
 	for at := start; at < end; {
 		next, operator, _ := segmentContext(detail, at, end)
 		if next <= at || operator.ID != firstOperator.ID {
@@ -282,6 +309,7 @@ func localizeQualityWindow(detail tripDetail, w qualityWindow) (mercatorBox, str
 		return mercatorBox{}, "", false
 	}
 	box := mercatorBox{1, 1, 0, 0}
+	accuracy := w.accuracyMeters
 	add := func(p mapPoint) {
 		box.minX, box.minY = min(box.minX, p.x), min(box.minY, p.y)
 		box.maxX, box.maxY = max(box.maxX, p.x), max(box.maxY, p.y)
@@ -291,10 +319,20 @@ func localizeQualityWindow(detail tripDetail, w qualityWindow) (mercatorBox, str
 		if b[0] <= a[0] || b[0]-a[0] > freshness || math.Abs(a[2]-b[2]) > 180 {
 			return mercatorBox{}, "", false
 		}
+		if w.localized {
+			if i >= len(detail.gpsAccuracy) || min(detail.gpsAccuracy[i-1], detail.gpsAccuracy[i]) <= 0 {
+				return mercatorBox{}, "", false
+			}
+			accuracy = max(accuracy, detail.gpsAccuracy[i-1], detail.gpsAccuracy[i])
+		}
 		from, to := mercator(a[1], a[2]), mercator(b[1], b[2])
 		add(interpolateMap(from, to, (max(a[0], start)-a[0])/(b[0]-a[0])))
 		add(interpolateMap(from, to, (min(b[0], end)-a[0])/(b[0]-a[0])))
 		if b[0] >= end {
+			if w.localized {
+				box, ok := qualityGPSMargin(box, accuracy)
+				return box, firstOperator.ID, ok
+			}
 			return box, firstOperator.ID, true
 		}
 	}

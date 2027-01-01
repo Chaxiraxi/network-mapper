@@ -66,6 +66,10 @@ func storeQualityProjection(ctx context.Context, tx *sql.Tx, accountID string, d
 		}
 		start := detail.mapTimeOrigin + window.span[0] - detail.TimeOriginMs
 		end := detail.mapTimeOrigin + window.span[1] - detail.TimeOriginMs
+		if window.localized {
+			start = detail.mapTimeOrigin + window.nominalStartMs - detail.TimeOriginMs
+			end = start + int64(1000)
+		}
 		if _, err := stmt.ExecContext(ctx, accountID, detail.UUID, detail.DeviceID, operator, start, end,
 			box.minX, box.minY, box.maxX, box.maxY, window.kind, window.value); err != nil {
 			return err

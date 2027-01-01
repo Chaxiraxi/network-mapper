@@ -524,8 +524,11 @@ final class TripPresentation implements Serializable {
                     default: return "Mesure inconnue";
                 }
             case "throughput":
+                JSONArray localized = data.optJSONArray("localizedWindows");
                 return (data.optString("direction").equals("download") ? "↓ " : "↑ ")
-                        + SessionAnalytics.rate(data.optDouble("mbps", Double.NaN)) + (data.optBoolean("complete") ? "" : " · partiel");
+                        + SessionAnalytics.rate(data.optDouble("mbps", Double.NaN)) + (data.optBoolean("complete") ? "" : " · partiel")
+                        + (localized == null ? "" : localized.length() == 0 ? " · aucune seconde localisée"
+                        : localized.length() == 1 ? " · 1 seconde localisée" : " · " + localized.length() + " secondes localisées");
             default:
                 return "Changement de connexion mobile";
         }
