@@ -22,6 +22,7 @@ final class AccountModel {
     private final AccountApi api = new AccountApi();
     private final TripSync sync;
     final MutableLiveData<State> state = new MutableLiveData<>();
+    private volatile DeviceState deviceState;
 
     private AccountModel(Application app) {
         this.app = app;
@@ -81,11 +82,14 @@ final class AccountModel {
             try {
                 Settings.Credentials credentials = settings.credentials();
                 String device = settings.installationId();
+                DeviceResolution resolved;
                 if (credentials.account == null || !full && !sync.automatic(credentials.account, credentials.baseUrl, device)) {
                     message = "";
+                } else if ((resolved = resolveDevice(credentials, false)).id == null) {
+                    message = "Associe ce téléphone à un appareil du compte avant de synchroniser.";
                 } else {
                     if (!RecordingService.isRunning()) store.recoverInterrupted();
-                    TripSync.Report report = sync.run(credentials, device, full,
+                    TripSync.Report report = sync.run(credentials, device, resolved.id, full,
                             status -> state.postValue(new State(null, true, status)), stopped);
                     retry = report.failed > 0;
                     message = report.message();
@@ -112,8 +116,17 @@ final class AccountModel {
             String baseUrl = AccountApi.baseAddress(address);
             AccountApi.Login login = personalToken ? api.personalToken(baseUrl, secret) : api.login(baseUrl, username, secret);
             settings.saveAccount(baseUrl, login, !personalToken);
-            SyncJob.configure(app, automatic());
-            return "Connexion réussie.";
+            deviceState = null;
+            String message;
+            try {
+                DeviceResolution resolved = resolveDevice(settings.credentials(), true);
+                message = resolved.id == null ? "Connexion réussie. Choisis comment rattacher cette installation."
+                        : "Connexion réussie. Appareil reconnu.";
+            } catch (Exception unavailable) {
+                message = "Compte connecté. Impossible de vérifier l’appareil. Tu peux réessayer dans les réglages.";
+            }
+            SyncJob.configure(app, automatic(), false);
+            return message;
         });
     }
 
@@ -126,6 +139,7 @@ final class AccountModel {
                 // Forget the local credential even when the Keystore can no longer decrypt it.
             }
             settings.clearAccount();
+            deviceState = null;
             SyncJob.configure(app, false);
             if (credentials != null && credentials.sessionToken && !credentials.token.isEmpty()) {
                 try {
@@ -155,6 +169,7 @@ final class AccountModel {
     private String upload(Store.Session selected, String receipt) throws Exception {
         Settings.Credentials credentials = settings.credentials();
         if (credentials.account == null || credentials.token.isEmpty()) throw new AccountApi.Rejected(401);
+        if (resolveDevice(credentials, false).id == null) return "Associe ce téléphone à un appareil du compte avant d’envoyer un trajet.";
         TripSync.Report report = sync.uploadOne(credentials, settings.installationId(), selected);
         String message = report.replaced > 0
                 ? "Divergence signalée. La version serveur a été restaurée."
@@ -169,6 +184,56 @@ final class AccountModel {
     private String receiptKey(String uuid) {
         AccountApi.Identity account = settings.account();
         return account == null ? null : settings.baseUrl() + "|" + account.id + "|" + uuid;
+    }
+
+    DeviceResolution device() {
+        DeviceState current = deviceState;
+        AccountApi.Identity identity = settings.account();
+        return current != null && identity != null && current.account.equals(identity.id)
+                && current.server.equals(settings.baseUrl()) ? current.resolution : null;
+    }
+
+    void refreshDevice() {
+        if (settings.account() == null) return;
+        launch(null, "Vérification de l’appareil…", () -> resolveDevice(settings.credentials(), true).id == null
+                ? "Choisis comment rattacher cette installation." : "Appareil reconnu.");
+    }
+
+    void linkDevice(String chosen) {
+        DeviceResolution expected = device();
+        if (expected == null || expected.id != null || (chosen != null && expected.find(chosen) == null)) return;
+        launch(null, "Rattachement de l’appareil…", () -> {
+            Settings.Credentials credentials = settings.credentials();
+            DeviceResolution linked = api.linkDevice(credentials, settings.installationId(), chosen, DeviceProfile.read(app));
+            rememberDevice(credentials, linked);
+            return "Appareil rattaché. Aucun envoi de trajet n’a été lancé.";
+        });
+    }
+
+    private DeviceResolution resolveDevice(Settings.Credentials credentials, boolean updateProfile) throws Exception {
+        String installation = settings.installationId();
+        DeviceResolution resolved = api.resolveDevice(credentials, installation);
+        rememberDevice(credentials, resolved);
+        if (updateProfile && resolved.id != null) {
+            resolved = api.linkDevice(credentials, installation, resolved.id, DeviceProfile.read(app));
+            rememberDevice(credentials, resolved);
+        }
+        return resolved;
+    }
+
+    private void rememberDevice(Settings.Credentials credentials, DeviceResolution resolved) {
+        deviceState = new DeviceState(credentials.account.id, credentials.baseUrl, resolved);
+    }
+
+    private static final class DeviceState {
+        final String account, server;
+        final DeviceResolution resolution;
+
+        DeviceState(String account, String server, DeviceResolution resolution) {
+            this.account = account;
+            this.server = server;
+            this.resolution = resolution;
+        }
     }
 
     private void launch(String receipt, String pendingMessage, Operation operation) {

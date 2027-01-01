@@ -14,6 +14,7 @@ const outagePercent = new Intl.NumberFormat('fr-FR', {style: 'percent', maximumF
 const defaultCenter = [46.8, 8.2];
 let map, tiles, detachRoute, locationMarkers, highlight, personalMap, membership, comparison, itineraries, portability;
 let contributes = false;
+let devices;
 let tripFromItinerary = false;
 let currentAccount, currentTrip, nextOffset, detailRequest;
 let historyRequest = 0;
@@ -25,6 +26,7 @@ const registration = registrationViews.create({api, onError: showError});
 function syncRegistrationAdmin() {
   registration.setAdminVisible(Boolean(currentAccount) && !element('settings').hidden &&
     !element('tab-settings-admin').hidden && !element('settings-admin').hidden);
+  devices?.setVisible(!element('settings').hidden && !element('settings-personal').hidden);
 }
 
 async function api(path, {zip = false, ...options} = {}) {
@@ -156,6 +158,8 @@ for (const [index, tab] of workspaceTabs.entries()) {
 }
 
 function showLogin(message = '') {
+  devices?.dispose();
+  devices = null;
   registration.setAccount(null);
   portability?.dispose();
   portability = null;
@@ -195,6 +199,8 @@ function showLogin(message = '') {
 
 function showAccount(account) {
   currentAccount = account;
+  devices?.dispose();
+  devices = deviceViews.create({api, onError:showError, formatDate: ms => dates.format(ms)});
   registration.setAccount(account);
   portability?.dispose();
   portability = portabilityViews.create({api, onError: showError, formatDate: ms => dates.format(ms),

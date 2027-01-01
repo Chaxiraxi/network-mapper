@@ -500,3 +500,10 @@ dialog label { margin: 10px 0 5px; }
 #community-stop section { margin: .75rem 0; padding: .7rem; border: 1px solid var(--line); border-radius: .5rem; }
 #community-stop section h3 { margin: 0 0 .3rem; }
 #community-stop button { min-height: 42px; }
+
+.device-profiles-list { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,21rem),1fr)); gap: .65rem; list-style: none; padding: 0; }
+.device-profiles-list li { background: var(--subsurface); border: 1px solid var(--line); border-radius: .55rem; padding: .7rem; overflow-wrap: anywhere; }
+.device-profiles-list h3 { margin: 0 0 .45rem; }
+.device-profiles-list dl { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .35rem .75rem; margin: 0; }
+.device-profiles-list dt { color: var(--muted); font-size: .85rem; }
+.device-profiles-list dd { margin: 0; font-size: .9rem; }

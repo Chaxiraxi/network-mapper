@@ -52,6 +52,11 @@ final class TripSync {
 
     Report run(Settings.Credentials credentials, String device, boolean full, Consumer<String> progress,
                BooleanSupplier stopped) throws Exception {
+        return run(credentials, device, device, full, progress, stopped);
+    }
+
+    Report run(Settings.Credentials credentials, String device, String canonicalDevice, boolean full,
+               Consumer<String> progress, BooleanSupplier stopped) throws Exception {
         String scope = scope(credentials, device);
         if (!full && !state.getBoolean(scope + "automatic", false)) return new Report();
         checkIdle();
@@ -76,7 +81,7 @@ final class TripSync {
                 boolean deleted = item.getBoolean("deleted");
                 AccountApi.SyncProof proof = AccountApi.readProof(item);
                 if (proof == null || proof.revision <= previous || proof.revision > next
-                        || (!deleted && !device.equals(item.optString("deviceId")))) throw new AccountApi.BadReply();
+                        || (!deleted && !canonicalDevice.equals(item.optString("deviceId")))) throw new AccountApi.BadReply();
                 previous = proof.revision;
                 changes.put(uuid, new Change(uuid, deleted, proof));
             }

@@ -106,6 +106,10 @@ func (s *service) saveTrip(ctx context.Context, accountID string, detail tripDet
 		return 0, uploadAcknowledgment{}, err
 	}
 	defer tx.Rollback()
+	detail.DeviceID, err = canonicalInstallation(ctx, tx, accountID, detail.DeviceID)
+	if err != nil {
+		return 0, uploadAcknowledgment{}, err
+	}
 	digestHex := hex.EncodeToString(digest)
 	record, err := findSync(ctx, tx, accountID, detail.UUID)
 	if err == nil {

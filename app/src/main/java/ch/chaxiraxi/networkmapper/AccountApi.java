@@ -73,6 +73,32 @@ final class AccountApi {
         }
     }
 
+    DeviceResolution resolveDevice(Settings.Credentials credentials, String installation) throws IOException {
+        Request request = authorized(credentials, "devices/resolve").header("X-Device-Id", installation).build();
+        try (Response response = client.newCall(request).execute()) {
+            requireSuccess(response, 200);
+            return DeviceResolution.parse(readJson(response, 512 * 1024));
+        }
+    }
+
+    DeviceResolution linkDevice(Settings.Credentials credentials, String installation, String chosenId,
+                                JSONObject profile) throws IOException {
+        try {
+            JSONObject payload = new JSONObject().put("deviceId", chosenId == null ? JSONObject.NULL : chosenId)
+                    .put("profile", profile);
+            Request request = authorized(credentials, "devices/resolve").header("X-Device-Id", installation)
+                    .put(RequestBody.create(payload.toString(), JSON)).build();
+            try (Response response = client.newCall(request).execute()) {
+                requireSuccess(response, 200);
+                DeviceResolution result = DeviceResolution.parse(readJson(response, 512 * 1024));
+                if (!java.util.Objects.equals(chosenId == null ? installation : chosenId, result.id)) throw new BadReply();
+                return result;
+            }
+        } catch (JSONException invalid) {
+            throw new BadReply();
+        }
+    }
+
     enum UploadResult { CREATED, ALREADY_EXISTS, CONFLICT }
 
     UploadResult upload(Settings.Credentials credentials, String deviceId, String uuid, File archive) throws IOException {

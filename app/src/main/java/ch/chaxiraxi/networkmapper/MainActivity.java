@@ -61,6 +61,8 @@ import okhttp3.Response;
 
 public final class MainActivity extends AppCompatActivity {
     private static final int PERMISSIONS = 10;
+    private static final String COMMUNITY_UPLOAD_NOTE = "\n\nSi ta participation communautaire est active, les mesures envoyées alimenteront aussi les statistiques.";
+    private static final String DEVICE_PROFILE_NOTE = "Le profil transmis comprend le fabricant, le modèle, la version Android, la date d’installation de l’application et le temps depuis le dernier redémarrage lors du relevé. Cette opération ne transmet aucun trajet.";
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ExecutorService tripWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService mapWorker = Executors.newSingleThreadExecutor();
@@ -913,12 +915,17 @@ public final class MainActivity extends AppCompatActivity {
             return;
         }
         section.addView(text("Compte Web · " + identity.username, 14));
+        DeviceResolution device = account.device();
+        if (device == null || device.id == null) {
+            section.addView(createButton("Vérifier le rattachement avant l’envoi", this::settingsPage));
+            return;
+        }
         String status = account.uploadStatus(session.uuid);
         if (!status.isEmpty()) section.addView(text(status, 14));
         Button send = createButton("Envoyer ce trajet", () -> new AlertDialog.Builder(this)
                 .setTitle("Envoyer ce trajet ?")
                 .setMessage("Le tracé GPS et les mesures du trajet seront enregistrés dans l’espace Web privé de "
-                        + identity.username + ".")
+                        + identity.username + "." + COMMUNITY_UPLOAD_NOTE)
                 .setPositiveButton("Envoyer", (dialog, which) -> account.upload(session))
                 .setNegativeButton("Annuler", null).show());
         send.setEnabled(!account.busy() && !RecordingService.isRunning());
@@ -1040,6 +1047,7 @@ public final class MainActivity extends AppCompatActivity {
         accountSettings.setOrientation(LinearLayout.VERTICAL);
         body.addView(accountSettings);
         renderAccountState();
+        if (settings.account() != null && account.device() == null) account.refreshDevice();
         heading("Fréquence des mesures");
         paragraph("Sondes légères · intervalle en secondes");
         EditText probeInterval = input();
@@ -1099,27 +1107,30 @@ public final class MainActivity extends AppCompatActivity {
         if (identity != null) {
             accountSettings.addView(text("Compte connecté · " + identity.username, 16));
             accountSettings.addView(text(baseUrl, 14));
-            accountSettings.addView(text("Tests de débit sur le NUC et envoi manuel depuis un trajet clôturé.", 14));
+            DeviceResolution device = account.device();
+            boolean linked = device != null && device.id != null;
+            renderDevice(device);
+            accountSettings.addView(text("Le test de débit sur le NUC reste disponible même sans rattachement.", 14));
             addAccountButton("Vérifier le NUC sur données mobiles", this::verifyNuc);
-            addAccountButton("Synchroniser tout", () -> {
+            if (linked) addAccountButton("Synchroniser tout", () -> {
                 if (RecordingService.isRunning()) {
                     message("Trajet en cours", "Clôture le trajet avant de synchroniser.");
                     return;
                 }
                 new AlertDialog.Builder(this).setTitle("Synchroniser tout l’historique ?")
-                        .setMessage("Envoie les trajets clôturés absents du serveur et restaure les copies de cet appareil, y compris les trajets supprimés uniquement de ce téléphone.")
+                        .setMessage("Envoie les trajets clôturés absents du serveur et restaure les copies de cet appareil, y compris les trajets supprimés uniquement de ce téléphone." + COMMUNITY_UPLOAD_NOTE)
                         .setPositiveButton("Synchroniser", (dialog, which) -> account.fullSync())
                         .setNegativeButton("Annuler", null).show();
             });
             boolean automatic = account.automatic();
-            addAccountButton(automatic ? "Désactiver la synchronisation automatique" : "Activer la synchronisation automatique", () -> {
+            if (linked || automatic) addAccountButton(automatic ? "Désactiver la synchronisation automatique" : "Activer la synchronisation automatique", () -> {
                 if (RecordingService.isRunning()) {
                     message("Trajet en cours", "Clôture le trajet avant de modifier la synchronisation.");
                     return;
                 }
                 if (automatic) account.setAutomatic(false);
                 else new AlertDialog.Builder(this).setTitle("Activer la synchronisation automatique ?")
-                        .setMessage("Envoie les nouveaux trajets après leur clôture sur le Wi-Fi ou le réseau mobile, et applique les changements du serveur. Les suppressions uniquement sur ce téléphone restent en place.")
+                        .setMessage("Envoie les nouveaux trajets après leur clôture sur le Wi-Fi ou le réseau mobile, et applique les changements du serveur. Les suppressions uniquement sur ce téléphone restent en place." + COMMUNITY_UPLOAD_NOTE)
                         .setPositiveButton("Activer", (dialog, which) -> account.setAutomatic(true))
                         .setNegativeButton("Annuler", null).show();
             });
@@ -1161,6 +1172,63 @@ public final class MainActivity extends AppCompatActivity {
         accountSettings.addView(action);
     }
 
+    private void renderDevice(DeviceResolution resolution) {
+        if (resolution == null) {
+            accountSettings.addView(text("Le rattachement de cette installation reste à vérifier.", 14));
+            addAccountButton("Vérifier le rattachement", account::refreshDevice);
+        } else if (resolution.id == null) {
+            accountSettings.addView(text("Cette installation n’est rattachée à aucun appareil de ce compte. L’envoi et la synchronisation attendent ton choix.", 14));
+            addAccountButton("Rattacher ce téléphone", () -> chooseDevice(resolution));
+            addAccountButton("Actualiser les appareils du compte", account::refreshDevice);
+        } else {
+            DeviceResolution.Entry entry = resolution.find(resolution.id);
+            accountSettings.addView(text("Appareil rattaché · " + entry.displayName(), 16));
+            String hardware = (entry.manufacturer + " " + entry.model).trim();
+            accountSettings.addView(text("Fabricant et modèle · " + knownDeviceValue(hardware)
+                    + "\nVersion Android · " + knownDeviceValue(entry.systemVersion)
+                    + "\nDisponibilité du modèle (marché indiqué) · " + entry.availability()
+                    + "\nInstallation de l’application · " + deviceDate(entry.firstInstallAtMs)
+                    + "\nPremière mesure encore associée · " + deviceDate(entry.firstMeasurementAtMs)
+                    + "\nTemps depuis redémarrage au dernier relevé · " + deviceUptime(entry.uptimeMs)
+                    + "\nProfil relevé le · " + deviceDate(entry.profileObservedAtMs)
+                    + "\nÂge physique et dernière réinitialisation · inconnus", 14));
+            addAccountButton("Actualiser le profil de l’appareil", account::refreshDevice);
+        }
+    }
+
+    private String deviceDate(Long millis) {
+        return millis == null ? "Inconnue" : date.format(new Date(millis));
+    }
+
+    private static String knownDeviceValue(String value) {
+        return value.isBlank() ? "Inconnu" : value;
+    }
+
+    private static String deviceUptime(Long millis) {
+        if (millis == null) return "Inconnu";
+        long minutes = millis / 60_000L;
+        return minutes < 1 ? "Moins d’une minute" : minutes / 1440 + " j " + minutes / 60 % 24 + " h " + minutes % 60 + " min";
+    }
+
+    private void chooseDevice(DeviceResolution resolution) {
+        List<DeviceResolution.Entry> devices = resolution.entries;
+        String[] choices = new String[devices.size() + 1];
+        choices[0] = "Créer un nouvel appareil";
+        for (int i = 0; i < devices.size(); i++) {
+            DeviceResolution.Entry entry = devices.get(i);
+            choices[i + 1] = entry.displayName() + " · première mesure : " + deviceDate(entry.firstMeasurementAtMs);
+        }
+        new AlertDialog.Builder(this).setTitle("Rattacher cette installation")
+                .setItems(choices, (dialog, which) -> {
+                    DeviceResolution.Entry target = which == 0 ? null : devices.get(which - 1);
+                    new AlertDialog.Builder(this).setTitle(target == null ? "Créer un nouvel appareil ?" : "Rattacher à " + target.displayName() + " ?")
+                            .setMessage("Ce choix associe cette installation à ton compte sur ce serveur.\n\n" + DEVICE_PROFILE_NOTE)
+                            .setPositiveButton(target == null ? "Créer l’appareil" : "Confirmer le rattachement",
+                                    (confirmation, action) -> account.linkDevice(target == null ? null : target.id))
+                            .setNegativeButton("Annuler", null).show();
+                }).setNegativeButton("Annuler", null).show();
+    }
+
     private void connectDialog(boolean personalToken) {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
@@ -1185,8 +1253,11 @@ public final class MainActivity extends AppCompatActivity {
         secret.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         secret.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         form.addView(secret);
+        form.addView(text("Si ce compte reconnaît cette installation, son profil est actualisé. " + DEVICE_PROFILE_NOTE, 14));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
         new AlertDialog.Builder(this).setTitle(personalToken ? "Connexion par jeton" : "Connexion au compte")
-                .setView(form).setPositiveButton("Se connecter", (dialog, which) -> {
+                .setView(scroll).setPositiveButton("Se connecter", (dialog, which) -> {
                     String value = secret.getText().toString();
                     secret.getText().clear();
                     account.connect(address.getText().toString(), username.getText().toString(), value, personalToken);

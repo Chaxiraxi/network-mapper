@@ -1,0 +1,10 @@
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.android.defaultConfig.testApplicationId = 'ch.chaxiraxi.networkmapper.inventory'
+            project.android.sourceSets.getByName('androidTest').java.setSrcDirs([
+                project.file('src/inventoryTest/java')
+            ])
+        }
+    }
+}

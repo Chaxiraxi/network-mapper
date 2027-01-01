@@ -30,8 +30,12 @@ type portabilityPreviewTrip struct {
 func portabilityAssessment(ctx context.Context, tx *sql.Tx, account string, entry preparedPortableTrip, devices []portabilityDevice) (portabilityPreviewTrip, error) {
 	summary := entry.Summary
 	result := portabilityPreviewTrip{UUID: summary.UUID, Device: summary.Device, StartedMs: summary.StartedMs, Status: summary.Status, Attachment: "unknown", StatusOnServer: "new"}
+	canonical, err := canonicalInstallation(ctx, tx, account, entry.Installation)
+	if err != nil {
+		return result, err
+	}
 	for _, device := range devices {
-		if device.ID == entry.Installation {
+		if device.ID == canonical {
 			result.Attachment, result.DeviceID = "identified", device.ID
 		}
 		if summary.Device != "" && strings.EqualFold(strings.TrimSpace(summary.Device), strings.TrimSpace(device.model)) {

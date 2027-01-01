@@ -113,7 +113,9 @@ func (s *service) syncManifest(w http.ResponseWriter, r *http.Request, auth cred
 		}
 	}
 	rows, err := s.db.QueryContext(r.Context(), `SELECT uuid,device_id,deleted,revision,digest FROM trip_sync
-		WHERE account_id=? AND (device_id=? OR deleted=1) AND revision>? ORDER BY revision LIMIT ?`, auth.ID, deviceID, since, syncPageSize+1)
+		WHERE account_id=? AND (device_id=coalesce((SELECT device_id FROM device_installations
+			WHERE account_id=? AND installation_id=?),?) OR deleted=1)
+		AND revision>? ORDER BY revision LIMIT ?`, auth.ID, auth.ID, deviceID, deviceID, since, syncPageSize+1)
 	if err != nil {
 		s.storageError(w, err)
 		return
@@ -166,6 +168,11 @@ func (s *service) downloadTrip(w http.ResponseWriter, r *http.Request, auth cred
 		return
 	}
 	defer tx.Rollback()
+	deviceID, err = canonicalInstallation(ctx, tx, auth.ID, deviceID)
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
 	record, err := findSync(ctx, tx, auth.ID, strings.ToLower(r.PathValue("uuid")))
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !record.Deleted && record.DeviceID != deviceID) {
 		reject(w, r, 404, "trajet introuvable pour cet appareil")

@@ -13,6 +13,10 @@ public final class SyncJob extends JobService {
     private volatile JobParameters active;
 
     static void configure(Context context, boolean enabled) {
+        configure(context, enabled, true);
+    }
+
+    static void configure(Context context, boolean enabled, boolean soon) {
         JobScheduler jobs = context.getSystemService(JobScheduler.class);
         if (!enabled) {
             jobs.cancel(PERIODIC);
@@ -21,7 +25,7 @@ public final class SyncJob extends JobService {
             if (jobs.getPendingJob(PERIODIC) == null) {
                 jobs.schedule(job(context, PERIODIC).setPeriodic(15 * 60_000L).build());
             }
-            scheduleSoon(context);
+            if (soon) scheduleSoon(context);
         }
     }
 

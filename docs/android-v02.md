@@ -11,3 +11,15 @@ Le rapport indique les transferts terminés, restaurations, divergences ou éche
 ## Essai isolé sur téléphone
 
 Suis le [guide ADB](android-v01.md#vérification-adb-sur-un-téléphone) et remplace la classe demandée par `ch.chaxiraxi.networkmapper.LocalSyncInteropTest`. Utilise un serveur V0.2.0 de développement avec une base jetable, un certificat de test vérifié et les deux comptes synthétiques. Le test exige le paquet Android isolé et une base locale vide. Le paquet principal et les données réelles restent hors de l’essai.
+
+## Rattachement d’un appareil en V0.9.2
+
+Dans **Réglages → Compte et serveur de mesure**, connecte-toi par identifiant ou jeton personnel. Le serveur vérifie l’UUID aléatoire déjà utilisé par cette installation, dans le compte auquel tu viens de te connecter. Le test de débit NUC fonctionne même si aucun appareil n’est rattaché.
+
+Si le serveur ne connaît pas l’installation, choisis **Rattacher ce téléphone**, puis **Créer un nouvel appareil** ou sélectionne explicitement un appareil existant. Pour distinguer deux appareils du même modèle, la liste affiche un repère et la première mesure encore associée à chacun. La confirmation ne lance ni envoi de trajet ni restauration. Ton réglage de synchronisation automatique reste enregistré. L’envoi et la synchronisation reprennent seulement quand l’identité est résolue. Une panne du service de rattachement laisse les trajets disponibles sur le téléphone.
+
+L’application peut renseigner le fabricant, le modèle et la version Android. La date d’installation concerne l’application et le temps depuis le dernier redémarrage est **mesuré à l’instant du relevé**. Ce temps inclut la veille. L’âge physique et la date de dernière réinitialisation restent inconnus. La disponibilité commerciale du modèle, si connue, est donnée pour le marché indiqué. La première mesure affichée correspond au plus ancien trajet encore associé au sein du compte.
+
+Le Web affiche ces données dans **Paramètres → Personnel → Mes appareils**. Les anciens appareils peuvent apparaître avec un profil incomplet.
+
+[Android PackageInfo.firstInstallTime](https://developer.android.com/reference/android/content/pm/PackageInfo#firstInstallTime) · [Android SystemClock.elapsedRealtime](https://developer.android.com/reference/android/os/SystemClock#elapsedRealtime())

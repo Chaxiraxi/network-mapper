@@ -109,6 +109,10 @@ func openStore(directory string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := initializeDeviceProfiles(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := initializeRegistration(db); err != nil {
 		db.Close()
 		return nil, err

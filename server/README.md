@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.9.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.9.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.9.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.9.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -281,3 +281,42 @@ Une zone rare ou des filtres très précis peuvent isoler un petit nombre de
 contributions. Croiser plusieurs résultats, ou les comparer avant et après le
 retrait d’une contribution, peut aider à déduire certaines mesures. Ce risque
 subsiste malgré l’agrégation et les seuils configurés.
+
+## Identité d’appareil et profil Android V0.9.2
+
+L’en-tête `X-Device-Id` garde l’UUID local de l’installation Android. Si cet
+UUID est déjà connu dans le compte, le serveur retrouve l’identité historique.
+Une installation inconnue attend la décision explicite de la personne dans
+Android. Elle peut créer un appareil distinct ou rattacher cette installation à
+un appareil déjà enregistré dans ce compte. Deux modèles identiques restent
+deux appareils distincts, sauf choix de rattachement. L’alias est définitif pour
+cette installation. Il ne déplace ni les trajets ni les révisions existantes.
+Le serveur utilise l’identité canonique pour les envois, restaurations,
+manifestes et l’identification des imports. La décision ne lance aucune
+synchronisation. Un ancien client sans ce parcours conserve la portée de son
+UUID existant et peut continuer à envoyer ses trajets.
+
+`GET /api/v1/devices/resolve` donne l’identité canonique ou `null` et la liste
+`devices` du compte. `PUT /api/v1/devices/resolve` avec `deviceId:null` crée
+l’identité à partir de l’installation et avec un UUID explicite choisit un
+appareil du compte. Le corps inclut `profile`. Un UUID appartient à un compte
+dans ce contexte, et un rattachement existant ne peut pas être écrasé (409).
+`GET /api/v1/devices` renvoie la liste privée, y compris les appareils déjà
+présents dans les trajets avant la migration.
+
+Le profil contient le fabricant, le modèle, la version Android, la première
+installation connue de l’application, et le temps écoulé depuis le dernier
+redémarrage avec l’heure du relevé. La première mesure connue est la date du
+plus ancien trajet conservé et rattaché à cet appareil. Les champs
+indisponibles restent inconnus. Android ne collecte aucun identifiant matériel.
+L’âge réel du téléphone et la date de réinitialisation restent inconnus. Les
+profils ne figurent pas dans les résultats communautaires.
+
+Le catalogue local indique la commercialisation sur le marché de la source
+et n’interroge aucun service externe pour identifier un appareil. Une entrée
+absente signifie que sa date de sortie est inconnue dans ce catalogue.
+
+- Galaxy S21 FE 5G (CH), 4 janvier 2022, modèles SM-G990B et SM-G990B/DS.
+  [Identification Samsung Suisse](https://www.samsung.com/ch_fr/support/model/SM-G990BLGDEUC/) · [Date Samsung Suisse](https://news.samsung.com/ch_fr/le-nouveau-s21-fe-5g-allie-performance-appareil-photo-et-design)
+- Pixel 8 et Pixel 8 Pro (FR), 12 octobre 2023. [Date Google France](https://blog.google/intl/fr-fr/nouveautes-produits/appareils-services/pixel-8-pixel-8-pro/)
+- Pixel 9 et Pixel 9 Pro XL (FR), 22 août 2024. [Date Google France](https://blog.google/intl/fr-fr/nouveautes-produits/telephones-pixel-9-meilleur-ia-google/)
