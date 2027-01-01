@@ -251,17 +251,14 @@ const comparisonMaps = (() => {
         const scope = new URLSearchParams(params);
         scope.delete('bbox');
         params.set('compute','client');
-        let response = await tiles.read('compare/map', params, request.signal, scope.toString());
-        if (response?.compute === 'client') {
-          try {
-            if (response.inputVersion !== 1) throw new Error('Format de calcul comparatif incompatible.');
-            response = await mapComputation.compute('comparison', response, request.signal);
-          } catch (error) {
-            if (error.name === 'AbortError' || request.signal.aborted) throw error;
-            params.delete('compute');
-            response = await tiles.read('compare/map', params, request.signal, scope.toString() + '|fallback');
-            if (response?.compute === 'client') throw invalid();
-          }
+        let response;
+        try {
+          response = await tiles.read('compare/map', params, request.signal, scope.toString(), undefined, computeComparison);
+        } catch (error) {
+          if (!error.localComputation || request.signal.aborted) throw error;
+          params.delete('compute');
+          response = await tiles.read('compare/map', params, request.signal, scope.toString() + '|fallback');
+          if (response?.compute === 'client') throw invalid();
         }
         if (mapRequest !== request || !visible() || moved) return;
         if (!response?.summary || !Array.isArray(response.cells)) throw invalid();
@@ -276,11 +273,23 @@ const comparisonMaps = (() => {
         renderDiagnosis();
       } catch (error) {
         if (mapRequest !== request || request.signal.aborted) return;
+        if (shared) tiles.clear();
         clearMap();
         if (shared && (error.status === 403 || error.status === 409)) onDenied();
         else onError(error, status);
       } finally {
         if (mapRequest === request) mapRequest = null;
+      }
+    }
+
+    async function computeComparison(response, signal) {
+      if (response?.compute !== 'client') return response;
+      try {
+        if (response.inputVersion !== 1) throw new Error('Format de calcul comparatif incompatible.');
+        return await mapComputation.compute('comparison', response, signal);
+      } catch (error) {
+        if (error.name !== 'AbortError') error.localComputation = true;
+        throw error;
       }
     }
 
@@ -814,8 +823,16 @@ const comparisonMaps = (() => {
     function refresh() {
       if (!visible() || awaitingPrivateAction) return;
       stop();
+      mapComputation.clear();
       catalogue = null;
       fetchCatalogue();
+    }
+
+    function revalidate() {
+      if (visible() && !isCommunity()) {
+        clearMap();
+        fetchViewport();
+      }
     }
 
     settings.addEventListener('change', change, {signal: bindings.signal});
@@ -824,10 +841,11 @@ const comparisonMaps = (() => {
     window.addEventListener('networkmapper-themechange', recolor, {signal: bindings.signal});
     map.on('movestart zoomstart', startMove);
     map.on('moveend zoomend resize', endMove);
-    return {enter, leave, setVisible, setCommunityAccess, pauseCommunity, refresh,
+    return {enter, leave, setVisible, setCommunityAccess, pauseCommunity, refresh, revalidate,
       preferences(value) { missingStyle = value.missingStyle; recolor(); },
       dispose() {
         leave();
+        mapComputation.clear();
         representation.value = 'square';
         element('compare-representation-note').textContent = 'Zones carrées';
         bindings.abort();

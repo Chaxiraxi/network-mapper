@@ -716,3 +716,14 @@ Dans Comparaison, `compute=client` expose seulement les durées exactes privées
 
 
 Les contrôles de filtre restent alignés lorsque les indicateurs changent. Dans Comparaison, la zone de synthèse conserve sa hauteur pendant le calcul afin que le cadrage ne se déplace pas lors d’une actualisation.
+
+
+## Fraîcheur et cache des cartes V0.11.6
+
+Le cache mémoire des cartes partagées retient seulement des réponses déjà publiables, sans points ni mesures individuelles de référence. Il est isolé par compte, mode, appareil ou référence, emprise, forme, résolution, filtres, jour UTC, seuils et version de publication. Il conserve jusqu’à 64 entrées et 16 Mio de JSON, au plus 1 Mio par entrée, pendant deux minutes. La comparaison communautaire utilise ce cache pour le résultat autorisé complet. La comparaison privée calcule directement sa réponse.
+
+Chaque requête réévalue l’accès et les seuils avant de consulter le cache. Les clés de tuiles connues restent vérifiées sur la réponse autorisée et le contrôle de version précède toujours la publication. Les mutations de participation, seuils et trajets, ainsi que les indexations et leurs échecs, invalident globalement le cache. Les compteurs internes SQLite distinguent aussi les modifications faites directement sur la base. Une requête partagée dont la version est devenue obsolète renvoie 409. Aucun cache serveur ne persiste au redémarrage.
+
+`GET /api/v1/map/version` lit l’état d’indexation du compte authentifié avec les mêmes champs que la carte personnelle. `quality=1` inclut l’état de l’index qualité. Le navigateur peut comparer cet état à celui du cache lorsqu’il revient à la carte. Un identifiant opaque de cache, propre au compte et au processus du serveur, invalide l’ancien cache en cas de changement de compte ou de redémarrage. Il est renvoyé aussi avec le transport privé par tuiles. Pendant une même consultation, le navigateur réutilise la réunion des vues privées déjà chargées quand elles couvrent toute la nouvelle emprise sans trou. Il conserve les résultats par fragment pour éviter de compter deux fois les cellules communes.
+
+La lecture des segments privilégie l’index spatial RTree dans les emprises ciblées et pour les données partagées. Côté privé, deux sondes bornées choisissent une lecture directe si la boîte contient plus de 16 384 candidats spatiaux et si le compte a au plus 131 072 segments. Elles limitent l’arbitrage à un parcours partiel des index et évitent de balayer une région dense pour un compte de petite taille. Aucun compteur de candidats ne sort du serveur. La vue monde évite la jointure spatiale. Le cadrage initial de l’historique complet se calcule directement sur les extrémités des segments. Si un segment dépasse les bornes temporelles ou si une période est filtrée, le calcul interpole les extrémités aux limites. Tous les plans appliquent les mêmes filtres de compte, appareil, opérateur et période, puis le même découpage géométrique.

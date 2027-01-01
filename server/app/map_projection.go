@@ -106,6 +106,7 @@ func (s *service) indexPendingMapTrips(accountID string) {
 		}
 		if err != nil {
 			if ctx.Err() == nil {
+				s.invalidateSharedMaps()
 				var sqliteError interface{ Code() int }
 				if errors.As(err, &sqliteError) {
 					log.Printf("map projection: sqlite code %d", sqliteError.Code())
@@ -149,27 +150,33 @@ func (s *service) indexMapTrip(ctx context.Context, accountID, uuid, deviceID st
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		// A historically invalid archive cannot provide spatial observations.
-		_, err = s.db.ExecContext(ctx, `INSERT INTO map_projections(account_id,uuid,failed)
-			SELECT account_id,uuid,1 FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, uuid)
-		if err != nil {
-			return err
-		}
-		_, err = s.db.ExecContext(ctx, `INSERT INTO map_quality_index(account_id,uuid,failed)
-			SELECT account_id,uuid,1 FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, uuid)
-		if err != nil {
-			return err
-		}
-		_, err = s.db.ExecContext(ctx, `INSERT INTO map_diagnostic_index(account_id,uuid,failed)
-			SELECT account_id,uuid,1 FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, uuid)
-		if err != nil {
-			return err
-		}
-		_, err = s.db.ExecContext(ctx, `INSERT INTO itinerary_members(account_id,uuid)
-			SELECT account_id,uuid FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, uuid)
-		return err
+		// Publish a failed projection and its dependent rows together.
+		return s.storeFailedMapProjection(ctx, accountID, uuid)
 	}
 	return s.storeMapProjection(ctx, accountID, detail)
+}
+
+func (s *service) storeFailedMapProjection(ctx context.Context, accountID, uuid string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		`INSERT INTO map_projections(account_id,uuid,failed)
+			SELECT account_id,uuid,1 FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`,
+		`INSERT INTO map_quality_index(account_id,uuid,failed)
+			SELECT account_id,uuid,1 FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`,
+		`INSERT INTO map_diagnostic_index(account_id,uuid,failed)
+			SELECT account_id,uuid,1 FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`,
+		`INSERT INTO itinerary_members(account_id,uuid)
+			SELECT account_id,uuid FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement, accountID, uuid); err != nil {
+			return err
+		}
+	}
+	return s.commitCommunityChange(tx)
 }
 
 func (s *service) storeMapProjection(ctx context.Context, accountID string, detail tripDetail) error {
@@ -207,7 +214,7 @@ func (s *service) storeMapProjection(ctx context.Context, accountID string, deta
 		if err := storeItineraryProjection(ctx, tx, accountID, detail); err != nil {
 			return err
 		}
-		return tx.Commit()
+		return s.commitCommunityChange(tx)
 	}
 	statement, err := tx.PrepareContext(ctx, `INSERT INTO map_segments(account_id,uuid,device_id,device_label,operator_id,operator_label,
 		start_ms,end_ms,x0,y0,x1,y1,outage) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -232,5 +239,5 @@ func (s *service) storeMapProjection(ctx context.Context, accountID string, deta
 	if err := storeItineraryProjection(ctx, tx, accountID, detail); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitCommunityChange(tx)
 }

@@ -143,6 +143,13 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 	t.Logf("viewer trips=%d intervals=%d, peer trips=1 intervals=%d, GOMAXPROCS=%d", workloadTrips, workloadTrips*workloadSeconds, workloadSeconds, runtime.GOMAXPROCS(0))
 	const view = "resolution=17&bbox=6.18,46.79,6.22,46.81"
 	const hex = "&grid=hex&adaptive=1"
+	transport := os.Getenv("NM_MAP_TRANSPORT")
+	if transport != "" && transport != "tiles" && transport != "browser" {
+		t.Fatal("NM_MAP_TRANSPORT must be empty, tiles or browser")
+	}
+	tiles := transport != ""
+	type cellResult struct{ ObservedMs, OutageMs int64 }
+	t.Logf("tile transport=%v, browser computation requested=%v", tiles, transport == "browser")
 	for _, scenario := range []struct{ label, endpoint string }{
 		{"overview", "/api/v1/map?resolution=12"},
 		{"zoom", "/api/v1/map?" + view},
@@ -157,6 +164,17 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 		{"comparison_hex", "/api/v1/compare/map?mode=community&deviceId=" + testDeviceOne + "&" + view + hex},
 	} {
 		t.Run(scenario.label, func(t *testing.T) {
+			endpoint := scenario.endpoint
+			compute := transport == "browser" && scenario.label != "shared" && scenario.label != "shared_hex"
+			if compute {
+				endpoint += "&compute=client"
+			}
+			if tiles {
+				endpoint += "&transport=tiles"
+				if scenario.label == "overview" || scenario.label == "overview_hex" {
+					endpoint += "&includeExtent=1"
+				}
+			}
 			var wall, cpu, alloc []float64
 			gzipResponse := false
 			n, bytesWire, bytesJSON, peak := 0, 0, 0, int64(0)
@@ -165,7 +183,7 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 				runtime.ReadMemStats(&pre)
 				c0, _ := mapWorkloadResources(t)
 				before := time.Now()
-				response := serviceRequest(s, "GET", scenario.endpoint, "", tokens[0], nil, func(req *http.Request) { req.Header.Set("Accept-Encoding", "gzip") })
+				response := serviceRequest(s, "GET", endpoint, "", tokens[0], nil, func(req *http.Request) { req.Header.Set("Accept-Encoding", "gzip") })
 				dt := float64(time.Since(before)) / 1e6
 				c1, rss := mapWorkloadResources(t)
 				runtime.ReadMemStats(&post)
@@ -188,13 +206,36 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 				}
 				bytesJSON = len(raw)
 				var result struct {
-					Cells         []struct{ ObservedMs, OutageMs int64 }
-					Summary       struct{ ComparableMs int64 }
-					Indexing      bool
-					IndexFailures int
+					Cells            []cellResult
+					TransportVersion int
+					Compute          string
+					Tiles            []struct{ Cells []cellResult }
+					Summary          struct{ ComparableMs int64 }
+					Indexing         bool
+					IndexFailures    int
 				}
 				if err := json.Unmarshal(raw, &result); err != nil {
 					t.Fatal(err)
+				}
+				if compute {
+					expected := "client"
+					if scenario.label == "overview" || scenario.label == "overview_hex" {
+						expected = "server"
+					}
+					if result.Compute != expected {
+						t.Fatalf("expected compute=%s, got %q", expected, result.Compute)
+					}
+				}
+				if tiles {
+					if result.TransportVersion != 1 || len(result.Cells) != 0 || len(result.Tiles) == 0 {
+						t.Fatal("expected a fresh tile batch")
+					}
+					for _, tile := range result.Tiles {
+						if len(tile.Cells) == 0 {
+							t.Fatal("missing fresh fragment")
+						}
+						result.Cells = append(result.Cells, tile.Cells...)
+					}
 				}
 				n = len(result.Cells)
 				if n == 0 || result.Indexing || result.IndexFailures != 0 {

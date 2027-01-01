@@ -487,7 +487,17 @@ func readComparisonObservations(ctx context.Context, tx *sql.Tx, q comparisonQue
 			args = append(args, q.operator)
 		}
 	}
-	args = append(args, q.to, q.from, box.maxX, box.minX, box.maxY, box.minY)
+	condition += " AND m.start_ms<? AND m.end_ms>?"
+	args = append(args, q.to, q.from)
+	scan := spatialMapScan(box)
+	if !reference || !q.community {
+		var err error
+		scan, err = privateSpatialMapScan(ctx, tx, box, accountID)
+		if err != nil {
+			return err
+		}
+	}
+	args = append(args, scan.args...)
 	order := ""
 	if !reference {
 		order = " ORDER BY m.uuid,m.start_ms,m.id"
@@ -495,8 +505,7 @@ func readComparisonObservations(ctx context.Context, tx *sql.Tx, q comparisonQue
 	rows, err := tx.QueryContext(ctx, `SELECT m.account_id,m.uuid,m.device_id,m.device_label,
 		CASE WHEN `+knownCommunityOperator+` THEN m.operator_id ELSE 'unknown' END,
 		m.start_ms,m.end_ms,m.x0,m.y0,m.x1,m.y1,m.outage
-		FROM map_segments m JOIN map_segment_boxes b ON b.id=m.id WHERE `+condition+`
-		AND m.start_ms<? AND m.end_ms>? AND b.min_x<=? AND b.max_x>=? AND b.min_y<=? AND b.max_y>=?`+order, args...)
+		FROM `+scan.from+` WHERE `+condition+scan.condition+order, args...)
 	if err != nil {
 		return err
 	}
@@ -745,6 +754,7 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 	}
 	defer tx.Rollback()
 	threshold := 1
+	var thresholds communityThresholds
 	if query.community {
 		state, err := s.communityState(ctx, tx, auth)
 		if err != nil {
@@ -755,7 +765,8 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 			reject(w, r, 403, "une contribution communautaire active est requise")
 			return
 		}
-		threshold = max(state.Thresholds.selected(query.operator != "", query.customPeriod), state.Thresholds.selected(true, query.customPeriod))
+		thresholds = state.Thresholds
+		threshold = max(thresholds.selected(query.operator != "", query.customPeriod), thresholds.selected(true, query.customPeriod))
 	}
 	var hasTarget, hasReference bool
 	err = tx.QueryRowContext(ctx, `SELECT
@@ -770,7 +781,27 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 		reject(w, r, 404, "appareil indisponible")
 		return
 	}
-	result, err := collectComparison(ctx, tx, query, auth.ID, threshold)
+	pending := false
+	build := func() (compressedMapResponse, error) {
+		result, err := collectComparison(ctx, tx, query, auth.ID, threshold)
+		if err != nil {
+			return nil, err
+		}
+		pending = result.diagnosticsPending
+		return s.encodeComparisonMap(query, auth.ID, result)
+	}
+	var data compressedMapResponse
+	if query.community {
+		key := newSharedMapCacheKey(query.mapQuery, auth.ID, "community-compare", query.reference,
+			thresholds, query.customPeriod, query.hypothesisTo)
+		if err = key.readSnapshotVersion(ctx, tx); err != nil {
+			s.storageError(w, err)
+			return
+		}
+		data, err = s.sharedMapResult(ctx, key, build)
+	} else {
+		data, err = build()
+	}
 	if errors.Is(err, errMapResolution) {
 		reject(w, r, http.StatusBadRequest, err.Error())
 		return
@@ -782,9 +813,18 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 		s.storageError(w, err)
 		return
 	}
-	if result.diagnosticsPending {
+	if pending {
 		s.requestMapIndex(auth.ID)
 	}
+	data, err = data.withKnown(query.transport)
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	s.publishSharedMap(w, r, data)
+}
+
+func (s *service) encodeComparisonMap(query comparisonQuery, accountID string, result comparisonResponse) (compressedMapResponse, error) {
 	var response any = result
 	if query.transport != nil {
 		mode := "personal-compare"
@@ -798,12 +838,11 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 			}
 			mode += "-input-v1"
 		}
-		scope := transportScope(query.mapQuery, result.Grid, result.Resolution, auth.ID, mode, query.reference)
-		tiles, err := buildMapTiles(s.tileSecret, scope, query.transport, query.bbox.project(), result.Cells,
+		scope := transportScope(query.mapQuery, result.Grid, result.Resolution, accountID, mode, query.reference)
+		tiles, err := buildMapTiles(s.tileSecret, scope, &mapTransportQuery{}, query.bbox.project(), result.Cells,
 			func(cell comparisonCellResponse) string { return cell.ID })
 		if err != nil {
-			s.storageError(w, err)
-			return
+			return nil, err
 		}
 		if query.transport.compute {
 			tiles.Compute = "client"
@@ -816,11 +855,7 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 		}{comparisonResponse: result, mapTileTransport: tiles}
 	}
 	data, err := json.Marshal(response)
-	if err != nil {
-		s.storageError(w, err)
-		return
-	}
-	s.publishSharedMap(w, r, compressedMapResponse(data))
+	return compressedMapResponse(data), err
 }
 
 func (s *service) compareFilters(w http.ResponseWriter, r *http.Request, auth credential) {

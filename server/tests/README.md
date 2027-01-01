@@ -47,7 +47,7 @@ Rejouer la commande avec une seule de ces variables d’environnement à la fois
 - `MAP_PREF_MANUAL=1` vérifie qu’un changement manuel d’indicateur reste prioritaire sur les préférences reçues entre-temps.
 - `MAP_PREF_TRIP=1` ouvre un trajet avant l’arrivée des préférences et vérifie l’indicateur au retour.
 - `MAP_PREF_SAME=1` vérifie que la réception d’un indicateur déjà sélectionné ne déclenche pas de requête cartographique supplémentaire.
-- `MAP_PREF_RETURN=1` vérifie, avec le calcul par Worker et une vue fictive à 47.2, 8.75, zoom 13, que le retour dans une emprise couverte utilise le cache et qu’un déplacement de quatre pixels demande une nouvelle vue.
+- `MAP_PREF_RETURN=1` vérifie, avec le calcul par Worker et une vue fictive à 47.2, 8.75, zoom 13, que le retour dans une emprise couverte utilise le cache et qu’un déplacement hors de la couverture demande une nouvelle vue.
 
 ## Suspension et fermeture de la carte
 
@@ -77,9 +77,13 @@ node server/tests/map-browser-benchmark.cjs
 
 Le fichier de comptes associe un nom fictif au mot de passe correspondant ; `NM_BENCH_USER` choisit le nom, `alice` par défaut. Le test ouvre un profil Brave temporaire en 1280 × 900, bloque les tuiles OpenStreetMap et mesure le chargement initial, un déplacement de deux secondes, le retour, un zoom et un changement d’indicateur. Le JSON contient des compteurs agrégés de requêtes et d’octets transférés, le temps de tâche et de script Chromium, le tas JavaScript et le nombre ainsi que l’écart maximal des images pendant le déplacement. Le chargement initial inclut la connexion ; les autres durées incluent l’attente de stabilisation du réseau. Ces chiffres décrivent cette machine et ce rendu headless : conserver la fixture, les versions et les conditions pour toute comparaison ultérieure.
 
+Le chargement du seul script `map-math-worker.js` est compté à part : son événement de fin peut provenir d’une autre cible CDP. Ses octets proviennent de `PerformanceResourceTiming` du document ; si une entrée manque ou reste incomplète, `workerScript.missingTimings` le signale et le total d’octets de cette phase vaut `null`. Une taille de transfert nulle peut indiquer une ressource en cache. Toutes les requêtes API restent suivies jusqu’à leur fin par CDP.
+
 `NM_BENCH_REPRESENTATION` choisit `square`, `hex`, `heat` ou `traces` (`square` par défaut). `NM_BENCH_CENTER`, facultatif, fixe le centre synthétique et le zoom sous la forme `latitude,longitude,zoom`. `NM_BENCH_FIXTURE` permet d’indiquer un nom de jeu dans le résultat sans y écrire d’identifiant ni de secret. Conserver ces trois réglages identiques pour une comparaison entre versions.
 
 Sur le jeu de 25 trajets, vérifier les deux résultats depuis la racine avec `node server/tests/map-browser-benchmark.cjs --verify carres.json hexagones.json`. Le contrôle attend une requête après le déplacement puis une après le zoom. Au retour sur la vue privée encore valide et au changement d’indicateur, il attend zéro requête. Le retour au centre doit fonctionner même si le moteur de carte décale son origine d’un pixel.
+
+Après ces étapes inchangées, le banc effectue aussi un déplacement de 240 pixels puis un retour partiel de 120 pixels. Pour les nouveaux résultats, `--verify` vérifie que ce retour partiel ne transfère aucune donnée. L’étape peut aussi être mesurée en mode `heat` ; les anciens fichiers sans cette étape restent vérifiables.
 
 ## Vérification du transport par tuiles
 
@@ -114,6 +118,17 @@ Le dernier test démarre un serveur HTTP local et un profil Brave temporaire. Il
 
 Pour vérifier la stabilité des filtres et de la synthèse pendant les chargements, erreurs et réponses tardives, exécuter `node server/tests/map-layout-independent.cjs`. Le test simule également une révocation et contrôle les largeurs 320 à 1920 pixels en clair et sombre. `NM_CAPTURE_DIR` peut désigner un dossier existant hors dépôt pour conserver les captures fictives.
 
+Relancer ce test avec `NM_LAYOUT_GRAPH=1` pour vérifier les 25 trajets fictifs non triés, les trois pages du graphique, la revalidation privée, les changements de portée et de compte et une réponse de version arrivée après déconnexion.
+
+Le test `node server/tests/map-transport-independent.cjs` vérifie sans réseau les limites du cache, le partage d’une requête entre lecteurs, les annulations et la purge à un changement de compte.
+
+Exécuter `node server/tests/map-pan-cache.cjs` pour vérifier un déplacement et un retour
+partiel puis complet à zoom constant. Dans Brave, le test compte séparément les transferts
+de mesures, les cellules envoyées au Worker et les demandes d’images du fond de carte.
+Il intercepte les demandes externes et renvoie des images fictives sans cache HTTP.
+Il contrôle les trois représentations, la continuité du tracé, les zones vides, les
+bandes manquantes et le changement de révision du compte.
+
 ## Hexagones
 
 Depuis le dépôt serveur, sur une copie SQLite cohérente et arrêtée ne contenant qu’un compte et un téléphone identifié, lancer
@@ -136,6 +151,13 @@ Depuis le worktree de développement du NUC, sans autre compilation ou suite en 
 docker compose -f compose.dev.yml run -T --rm --no-deps -e NM_RUN_MAP_WORKLOAD=1 \
   compile go test -p=1 -count=1 -v -run '^TestMapLongHistoryWorkload$' .
 ```
+
+Pour comparer les requêtes sans réutilisation de données, répéter la commande en ajoutant
+`-e NM_MAP_TRANSPORT=tiles` avant `compile` pour demander des tuiles avec les résumés du NUC.
+La variante `-e NM_MAP_TRANSPORT=browser` demande aussi les entrées destinées au navigateur
+pour les détails personnels et la comparaison. Les vues générales doivent revenir en mode
+serveur et le mode communautaire reste agrégé. Le test ne mesure alors que le travail du
+NUC pour produire ces réponses. Mesurer le calcul et le rendu dans Brave séparément.
 
 Sur Linux hors du NUC, depuis le module Go, la commande équivalente est `NM_RUN_MAP_WORKLOAD=1 go test -count=1 -v -run '^TestMapLongHistoryWorkload$' .` avec la même version de Go et les mêmes limites pour les deux mesures.
 

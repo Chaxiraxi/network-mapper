@@ -133,7 +133,7 @@ func (s *service) saveTrip(ctx context.Context, accountID string, detail tripDet
 	if err != nil {
 		return 0, uploadAcknowledgment{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitCommunityChange(tx); err != nil {
 		return 0, uploadAcknowledgment{}, err
 	}
 	return status, result, nil

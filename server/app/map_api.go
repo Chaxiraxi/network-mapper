@@ -524,6 +524,28 @@ func (p *pathsAccumulator) add(piece mapTripFragment) {
 
 func mapExtent(ctx context.Context, tx *sql.Tx, query mapQuery, accountID string) (*[4]float64, error) {
 	condition, args := query.conditions(accountID)
+	const projectedExtent = `
+		SELECT min(min(x0,x1)),min(min(y0,y1)),max(max(x0,x1)),max(max(y0,y1)),
+			min(min(CASE WHEN x0<.5 THEN x0+1 ELSE x0 END,CASE WHEN x1<.5 THEN x1+1 ELSE x1 END)),
+			max(max(CASE WHEN x0<.5 THEN x0+1 ELSE x0 END,CASE WHEN x1<.5 THEN x1+1 ELSE x1 END))`
+	var west, north, east, south, alternateWest, alternateEast sql.NullFloat64
+	dest := []any{&west, &north, &east, &south, &alternateWest, &alternateEast}
+	if query.from == 0 && query.to == maxMapTime {
+		// A fully observed segment uses a=0 and b=1. Preserve the endpoint
+		// arithmetic near the meridian and fall back for boundary-crossing data.
+		var first, last sql.NullFloat64
+		err := tx.QueryRowContext(ctx, `WITH clipped AS (
+			SELECT x0,y0,x0+(x1-x0) x1,y0+(y1-y0) y1,start_ms,end_ms
+			FROM map_segments m WHERE `+condition+`
+		)`+projectedExtent+",min(start_ms),max(end_ms) FROM clipped", args...).
+			Scan(append(dest, &first, &last)...)
+		if err != nil {
+			return nil, err
+		}
+		if !first.Valid || (first.Float64 >= float64(query.from) && last.Float64 <= float64(query.to)) {
+			return geographicExtent(west, north, east, south, alternateWest, alternateEast), nil
+		}
+	}
 	args = append([]any{query.from, query.to}, args...)
 	rows := tx.QueryRowContext(ctx, `WITH selection AS (
 		SELECT x0,y0,x1,y1,
@@ -532,17 +554,16 @@ func mapExtent(ctx context.Context, tx *sql.Tx, query mapQuery, accountID string
 		FROM map_segments m WHERE `+condition+`
 	), clipped AS (
 		SELECT x0+(x1-x0)*a x0,y0+(y1-y0)*a y0,x0+(x1-x0)*b x1,y0+(y1-y0)*b y1 FROM selection
-	), shifted AS (
-		SELECT *,case when x0<.5 then x0+1 else x0 end u0,case when x1<.5 then x1+1 else x1 end u1 FROM clipped
-	)
-	SELECT min(min(x0,x1)),min(min(y0,y1)),max(max(x0,x1)),max(max(y0,y1)),
-		min(min(u0,u1)),max(max(u0,u1)) FROM shifted`, args...)
-	var west, north, east, south, alternateWest, alternateEast sql.NullFloat64
-	if err := rows.Scan(&west, &north, &east, &south, &alternateWest, &alternateEast); err != nil {
+	)`+projectedExtent+" FROM clipped", args...)
+	if err := rows.Scan(dest...); err != nil {
 		return nil, err
 	}
+	return geographicExtent(west, north, east, south, alternateWest, alternateEast), nil
+}
+
+func geographicExtent(west, north, east, south, alternateWest, alternateEast sql.NullFloat64) *[4]float64 {
 	if !west.Valid {
-		return nil, nil
+		return nil
 	}
 	if alternateEast.Float64-alternateWest.Float64 < east.Float64-west.Float64 {
 		west, east = alternateWest, alternateEast
@@ -552,15 +573,18 @@ func mapExtent(ctx context.Context, tx *sql.Tx, query mapQuery, accountID string
 		}
 	}
 	return &[4]float64{west.Float64*360 - 180, geographic(mapPoint{0, south.Float64})[0],
-		east.Float64*360 - 180, geographic(mapPoint{0, north.Float64})[0]}, nil
+		east.Float64*360 - 180, geographic(mapPoint{0, north.Float64})[0]}
 }
 
 func mapFragments(ctx context.Context, tx *sql.Tx, query mapQuery, accountID string, box mercatorBox, visit func(mapTripFragment)) error {
 	condition, args := query.conditions(accountID)
-	args = append(args, box.maxX, box.minX, box.maxY, box.minY)
+	scan, err := privateSpatialMapScan(ctx, tx, box, accountID)
+	if err != nil {
+		return err
+	}
+	args = append(args, scan.args...)
 	rows, err := tx.QueryContext(ctx, `SELECT m.uuid,m.device_id,m.device_label,m.operator_id,m.start_ms,m.end_ms,m.x0,m.y0,m.x1,m.y1,m.outage
-		FROM map_segments m JOIN map_segment_boxes b ON m.id=b.id WHERE `+condition+`
-		AND b.min_x<=? AND b.max_x>=? AND b.min_y<=? AND b.max_y>=?
+		FROM `+scan.from+` WHERE `+condition+scan.condition+`
 		ORDER BY m.uuid,m.start_ms,m.id`, args...)
 	if err != nil {
 		return err
@@ -585,10 +609,11 @@ func mapFragments(ctx context.Context, tx *sql.Tx, query mapQuery, accountID str
 }
 
 type mapIndexResponse struct {
-	Revision      int64 `json:"revision"`
-	Indexing      bool  `json:"indexing"`
-	PendingTrips  int   `json:"pendingTrips"`
-	IndexFailures int   `json:"indexFailures"`
+	CacheScope    string `json:"cacheScope,omitempty"`
+	Revision      int64  `json:"revision"`
+	Indexing      bool   `json:"indexing"`
+	PendingTrips  int    `json:"pendingTrips"`
+	IndexFailures int    `json:"indexFailures"`
 }
 
 func indexResponse(ctx context.Context, tx *sql.Tx, accountID string) (mapIndexResponse, error) {
@@ -611,6 +636,35 @@ func qualityIndexState(ctx context.Context, tx *sql.Tx, accountID string, state 
 	state.IndexFailures += failed
 	state.Indexing = state.PendingTrips > 0
 	return err
+}
+
+func (s *service) personalMapVersion(w http.ResponseWriter, r *http.Request, auth credential) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	quality := values.Get("quality")
+	if err != nil || len(values["quality"]) > 1 || (quality != "" && quality != "0" && quality != "1") {
+		reject(w, r, http.StatusBadRequest, "indicateur de qualité invalide")
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	state, err := indexResponse(ctx, tx, auth.ID)
+	if err == nil && quality == "1" {
+		err = qualityIndexState(ctx, tx, auth.ID, &state)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	state.CacheScope = s.privateMapCacheScope(auth.ID)
+	writeJSON(w, http.StatusOK, state)
 }
 
 func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth credential) {
@@ -720,6 +774,9 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 	}
 	if state.Indexing {
 		s.requestMapIndex(auth.ID)
+	}
+	if query.transport != nil {
+		state.CacheScope = s.privateMapCacheScope(auth.ID)
 	}
 	response := struct {
 		mapIndexResponse

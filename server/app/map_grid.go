@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"math"
 	"slices"
@@ -159,4 +161,52 @@ func (c mapCellID) neighbors() []mapCellID {
 		}
 	}
 	return neighbors
+}
+
+const (
+	mapSpatialProbeLimit = 16 << 10
+	mapScopedScanLimit   = 8 * mapSpatialProbeLimit
+)
+
+type mapSpatialScan struct {
+	from      string
+	condition string
+	args      []any
+}
+
+func spatialMapScan(box mercatorBox) mapSpatialScan {
+	if box == (mercatorBox{0, 0, 1, 1}) {
+		return mapSpatialScan{from: "map_segments m"}
+	}
+	// SQLite keeps the R-tree outermost for the CROSS JOIN. For a limited
+	// viewport, this avoids walking every account or region in the store.
+	return mapSpatialScan{from: "map_segment_boxes b CROSS JOIN map_segments m ON m.id=b.id",
+		args:      []any{box.maxX, box.minX, box.maxY, box.minY},
+		condition: " AND b.min_x<=? AND b.max_x>=? AND b.min_y<=? AND b.max_y>=?"}
+}
+
+func privateSpatialMapScan(ctx context.Context, tx *sql.Tx, box mercatorBox, accountID string) (mapSpatialScan, error) {
+	spatial := spatialMapScan(box)
+	if len(spatial.args) == 0 {
+		return spatial, nil
+	}
+	direct := mapSpatialScan{from: "map_segments m", args: spatial.args,
+		condition: " AND min(m.x0,m.x1)<=? AND max(m.x0,m.x1)>=? AND min(m.y0,m.y1)<=? AND max(m.y0,m.y1)>=?"}
+	var dense bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM map_segment_boxes b WHERE
+		b.min_x<=? AND b.max_x>=? AND b.min_y<=? AND b.max_y>=? LIMIT 1 OFFSET ?)`,
+		box.maxX, box.minX, box.maxY, box.minY, mapSpatialProbeLimit).Scan(&dense)
+	if err != nil || !dense {
+		return spatial, err
+	}
+	// A crowded box would require many rowid lookups, including rows from
+	// other accounts. Bound the account probe with a simple indexed range,
+	// independent of operator/date selectivity, before changing plans.
+	var largeScope bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM map_segments WHERE account_id=? LIMIT 1 OFFSET ?)`,
+		accountID, mapScopedScanLimit).Scan(&largeScope)
+	if err != nil || largeScope {
+		return spatial, err
+	}
+	return direct, nil
 }

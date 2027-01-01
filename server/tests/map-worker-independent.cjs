@@ -79,6 +79,9 @@ async function until(fn, label, timeout = 20000) {
         terminate(){terminated++;return super.terminate();}
       };
       const active=await mapComputation.compute('zone',payload,new AbortController().signal);
+      const reused=await mapComputation.compute('zone',payload,new AbortController().signal);
+      const retainedBeforeClear=terminated===0;
+      mapComputation.clear();
       window.Worker=undefined;
       const absent=await mapComputation.compute('zone',payload,new AbortController().signal);
       let failed=0;
@@ -88,17 +91,40 @@ async function until(fn, label, timeout = 20000) {
       window.Worker=class {postMessage(){late=this;} terminate(){} };
       const cancel=new AbortController();
       const promise=mapComputation.compute('zone',payload,cancel.signal).then(()=>false,e=>e.name==='AbortError');
+      const stale=late.onmessage;
       cancel.abort();
-      late.onmessage({data:{result:[{id:'stale'}]}});
+      stale({data:{result:[{id:'stale'}]}});
       const aborted=await promise;
+      mapComputation.clear();
+      const pooled=[];let poolStarted=0,poolTerminated=0;
+      window.Worker=class {
+        constructor(){poolStarted++;}
+        postMessage(data){this.data=data;pooled.push(this);}
+        terminate(){poolTerminated++;}
+      };
+      const a=mapComputation.compute('zone',payload,new AbortController().signal);
+      const b=mapComputation.compute('zone',payload,new AbortController().signal);
+      const queued=new AbortController();
+      const c=mapComputation.compute('zone',payload,queued.signal).then(()=>false,e=>e.name==='AbortError');
+      const concurrent=poolStarted;
+      queued.abort();
+      for(const worker of pooled) worker.onmessage({data:{result:NetworkMapMath.batch(worker.data.kind,worker.data.value)}});
+      await Promise.all([a,b]);
+      const queuedAborted=await c;
+      mapComputation.clear();
       window.Worker=Original;
-      return {active,absent,fallback,started,terminated,failed,aborted};
+      return {active,reused,absent,fallback,started,terminated,retainedBeforeClear,failed,aborted,concurrent,queuedAborted,poolTerminated};
     })()`);
     assert.equal(results.started, 1, 'a real Worker must be created');
-    assert.equal(results.terminated, 1, 'the completed Worker must be terminated');
+    assert.equal(results.retainedBeforeClear, true, 'the idle Worker must remain reusable');
+    assert.equal(results.terminated, 1, 'clearing the pool must terminate its Worker');
     assert.equal(results.failed, 1, 'failure must happen after posting work');
     assert.equal(results.aborted, true, 'late response must not replace cancellation');
+    assert.equal(results.concurrent, 2, 'at most two Workers may run');
+    assert.equal(results.queuedAborted, true, 'queued cancellation must settle');
+    assert.equal(results.poolTerminated, 2, 'clear must release both pooled Workers');
     assert.deepEqual(results.active, results.absent);
+    assert.deepEqual(results.active, results.reused);
     assert.deepEqual(results.active, results.fallback);
     assert.equal(results.active[0].rate, .1);
     assert.equal(results.active[0].meanTripRate, .5);

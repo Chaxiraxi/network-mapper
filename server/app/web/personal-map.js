@@ -100,7 +100,94 @@ const personalMaps = (() => {
     return result;
   }
 
-  function create({map, api, onError, onCommunityDenied, formatDuration}) {
+  function coverage(view, entries) {
+    let missing = [view];
+    const parts = [];
+    for (const candidate of entries) {
+      const shifted = shiftBounds(candidate.entry.bounds, (view[0] + view[2]) / 2);
+      for (const turn of [0, -360, 360]) {
+        const [west, south, east, north] = shifted;
+        const box = [west + turn, south, east + turn, north];
+        missing = missing.flatMap(area => {
+          if (!overlaps(area, box)) return [area];
+          const [left, bottom, right, top] = area;
+          const cut = [Math.max(left, box[0]), Math.max(bottom, box[1]), Math.min(right, box[2]), Math.min(top, box[3])];
+          parts.push({...candidate, bounds:cut});
+          return [[left, bottom, cut[0], top], [cut[2], bottom, right, top],
+            [cut[0], bottom, cut[2], cut[1]], [cut[0], cut[3], cut[2], top]]
+            .filter(part => part[0] < part[2] && part[1] < part[3]);
+        });
+        if (!missing.length) return parts;
+        if (parts.length + missing.length > 128) return null;
+      }
+    }
+    return null;
+  }
+
+  function budgetResolution(view, requested, hex, map) {
+    const [west, south, east, north] = view;
+    const start = ((west + 180) / 360 + 1) % 1;
+    const width = (east - west) / 360;
+    const columns = width >= 1 ? [[0, 1]] : start + width <= 1
+      ? [[start, start + width]] : [[start, 1], [0, start + width - 1]];
+    const top = Math.max(0, map.project([north, 0], 0).y / 256);
+    const bottom = Math.min(1, map.project([south, 0], 0).y / 256);
+    for (let z = requested; z > 0; z--) {
+      const n = 2 ** z;
+      const stride = Math.sqrt(3) / 2;
+      const rows = hex ? Math.min(Math.floor((n + 1 / Math.sqrt(3)) / stride) + 1,
+        Math.ceil((bottom - top) * n / stride) + 3) : Math.floor(bottom * n) - Math.floor(top * n) + 1;
+      const count = columns.reduce((sum, [a, b]) => sum + rows * (hex ? Math.min(n, Math.ceil((b - a) * n) + 2)
+        : Math.floor(b * n) - Math.floor(a * n) + 1), 0);
+      if (count <= 1536) return z;
+    }
+    return 0;
+  }
+
+  function clipLine(a, b, box) {
+    let start = 0, end = 1;
+    const x = b.x - a.x, y = b.y - a.y;
+    for (const [delta, distance] of [[-x, a.x - box[0]], [x, box[2] - a.x],
+      [-y, a.y - box[1]], [y, box[3] - a.y]]) {
+      if (delta < 0) start = Math.max(start, distance / delta);
+      else if (delta > 0) end = Math.min(end, distance / delta);
+      else if (distance < 0) return null;
+      if (start >= end) return null;
+    }
+    return [L.point(a.x + x * start, a.y + y * start), L.point(a.x + x * end, a.y + y * end)];
+  }
+
+  function combinedPaths(parts, map) {
+    const segments = [[], [], []];
+    const seen = new Set();
+    const sources = new Map();
+    const reference = map.getCenter().lng;
+    for (const {entry, bounds} of parts) {
+      const [west, south, east, north] = shiftBounds(bounds, reference);
+      const nw = map.project([north, west], 0), se = map.project([south, east], 0);
+      const box = [nw.x, nw.y, se.x, se.y];
+      if (!sources.has(entry)) {
+        sources.set(entry, geometry(entry.data.paths, reference).segments.map(group => group.map(line => line.map(point => map.project(point, 0)))));
+      }
+      for (const [state, lines] of sources.get(entry).entries()) {
+        for (const [a, b] of lines) {
+          const offset = 256 * Math.round((nw.x + se.x - a.x - b.x) / 512);
+          const copies = se.x - nw.x > 128 ? [offset, offset - 256, offset + 256] : [offset];
+          for (const wrap of copies) {
+            const cut = wrap ? clipLine(L.point(a.x + wrap, a.y), L.point(b.x + wrap, b.y), box) : clipLine(a, b, box);
+            if (!cut) continue;
+            const key = state + ':' + cut.map(point => [point.x.toFixed(12), point.y.toFixed(12)].join(',')).sort().join(':');
+            if (seen.has(key)) continue;
+            seen.add(key);
+            segments[state].push(cut.map(point => map.unproject(point, 0)));
+          }
+        }
+      }
+    }
+    return {segments};
+  }
+
+  function create({map, api, onError, onCommunityDenied, onScopeChanged, formatDuration}) {
     const element = id => document.getElementById(id);
     const filterForm = element('map-filters');
     const deviceField = element('map-device-field');
@@ -160,7 +247,8 @@ const personalMaps = (() => {
     const deviceList = element('zone-devices');
     const pane = map.getPane('personalZones') || map.createPane('personalZones');
     pane.style.zIndex = '340';
-    const cache = new Map();
+    const cache = mapTransport.cache(cacheLimit, 16 * 1024 * 1024);
+    let versionRequest, versionState, cacheScope;
     let active = false, shown = false, destroyed = false, moving = false, initialFit = true;
     let timer, catalogue, filterRequest, measureRequest, cellRequest, viewBeforeDetail;
     let revision, current, renderer, shapes, detachRoutes, selected, drawnWorld;
@@ -173,6 +261,7 @@ const personalMaps = (() => {
     function qualityMode() { return !community() && indicator.value === 'quality'; }
     const pickedRate = cell => indicator.value === 'mean' ? cell.meanTripRate : cell.rate;
     const periodDay = new Intl.DateTimeFormat('fr-CH', {dateStyle:'medium', timeZone:'UTC'});
+    const passageDate = new Intl.DateTimeFormat('fr-CH', {dateStyle:'medium', timeStyle:'short'});
 
     function showIndicator() {
       const show = visible() && representation.value !== 'traces' && qualityMode();
@@ -354,22 +443,45 @@ const personalMaps = (() => {
     function cached(view, resolution, filterKey) {
       const zoom = map.getZoom();
       const size = map.getSize();
-      for (const [key, entry] of Array.from(cache).reverse()) {
-        if (entry.resolution !== resolution || entry.filterKey !== filterKey || entry.zoom !== zoom) continue;
+      const hex = representation.value === 'hex';
+      const effective = budgetResolution(view, resolution, hex, map);
+      const candidates = [];
+      for (const [key, entry] of cache.newest()) {
+        if (entry.resolution !== resolution || entry.filterKey !== filterKey || entry.zoom !== zoom
+            || entry.data.revision !== revision || entry.data.cacheScope !== cacheScope) continue;
         const covered = entry.data.transportVersion === 1
-          ? entry.size.equals(size) && entry.bounds[0] <= view[0] && entry.bounds[1] <= view[1]
+          ? entry.data.resolution === effective && entry.size.equals(size) && entry.bounds[0] <= view[0] && entry.bounds[1] <= view[1]
             && entry.bounds[2] >= view[2] && entry.bounds[3] >= view[3]
           : encloses(entry.bounds, view);
-        if (!covered) continue;
-        cache.delete(key);
-        cache.set(key, entry);
-        return entry;
+        if (covered) {
+          cache.touch(key);
+          return entry;
+        }
+        if (entry.data.transportVersion === 1 && entry.data.resolution === effective) candidates.push({key, entry});
       }
-      return null;
+      candidates.sort((a, b) => Number(Boolean(a.entry.data.pathsTruncated)) - Number(Boolean(b.entry.data.pathsTruncated)));
+      const parts = coverage(view, candidates);
+      if (!parts) return null;
+      const sources = new Set();
+      const cells = new Map();
+      const drawingBounds = privateViewport(map, 32);
+      for (const {key, entry} of parts) {
+        if (sources.has(entry)) continue;
+        sources.add(entry);
+        cache.touch(key);
+        for (const cell of entry.data.cells) {
+          if (!cells.has(cell.id) && routeLayers.cellVisible(cell, drawingBounds)) cells.set(cell.id, cell);
+        }
+      }
+      const first = parts[0].entry;
+      return {filterKey, resolution, zoom, size, bounds:view, checkedExtent:false,
+        pathGeometry: wantsPaths() ? combinedPaths(parts, map) : null,
+        data:{...first.data, cells:Array.from(cells.values()), paths:[],
+          pathsTruncated:Array.from(sources).some(entry => entry.data.pathsTruncated)}};
     }
 
     async function requestViewport() {
-      if (!visible() || moving) return;
+      if (!visible() || moving || (!community() && versionRequest)) return;
       const params = filters();
       if (!params) return;
       if (wantsPaths()) params.set('paths','1');
@@ -394,7 +506,15 @@ const personalMaps = (() => {
       clearSelection();
       const request = new AbortController();
       measureRequest = request;
-      const bounds = shared ? view : privateViewport(map, 2);
+      let bounds = view;
+      if (!shared) {
+        const hex = representation.value === 'hex';
+        const target = budgetResolution(view, resolution, hex, map);
+        for (const padding of [32, 2]) {
+          const padded = privateViewport(map, padding);
+          if (budgetResolution(padded, resolution, hex, map) === target) { bounds = padded; break; }
+        }
+      }
       params.set('resolution', resolution);
       params.set('bbox', bounds.join(','));
       const checkedExtent = !shared && initialFit;
@@ -402,18 +522,14 @@ const personalMaps = (() => {
       status.textContent = current ? 'Actualisation des zones…' : 'Chargement de la carte…';
       try {
         if (!shared) params.set('compute','client');
-        let response = await (shared ? communityTiles : personalTiles).read((shared ? 'community/' : '') + 'map',
-          params, request.signal, key + '|' + resolution, shared ? publicCell : undefined);
-        if (!shared && response?.compute === 'client') {
-          try {
-            if (response.inputVersion !== 1) throw new Error('Format de calcul cartographique incompatible.');
-            const cells = await mapComputation.compute('zone', response.cells, request.signal);
-            response = {...response, cells};
-          } catch (error) {
-            if (error.name === 'AbortError') throw error;
-            params.delete('compute');
-            response = await personalTiles.read('map', params, request.signal, key + '|fallback|' + resolution);
-          }
+        let response;
+        try {
+          response = await (shared ? communityTiles : personalTiles).read((shared ? 'community/' : '') + 'map',
+            params, request.signal, key + '|' + resolution, shared ? publicCell : undefined, shared ? undefined : computeZones);
+        } catch (error) {
+          if (!error.localComputation || request.signal.aborted) throw error;
+          params.delete('compute');
+          response = await personalTiles.read('map', params, request.signal, key + '|fallback|' + resolution);
         }
         if (!visible() || moving || measureRequest !== request) return;
         measureRequest = null;
@@ -422,13 +538,14 @@ const personalMaps = (() => {
         }
         const data = shared ? {cells: response.cells.map(publicCell)} : response;
         if (!shared) {
+          if (changedScope(data)) return;
           if (revision !== undefined && data.revision !== revision) cache.clear();
           revision = data.revision;
+          versionState = !data.indexing ? versionKey(data) : null;
         }
         const entry = {data, resolution, zoom, size, filterKey: key, bounds, checkedExtent};
         if (!shared && !data.indexing) {
-          cache.set(params.toString(), entry);
-          if (cache.size > (response.transportVersion === 1 ? 6 : cacheLimit)) cache.delete(cache.keys().next().value);
+          cache.store(params.toString(), entry);
         }
         if (!shared && !data.indexing && initialFit) {
           initialFit = false;
@@ -455,9 +572,76 @@ const personalMaps = (() => {
         if (!data.indexing) loadFilters();
       } catch (error) {
         if (visible() && !moving && !request.signal.aborted && (!measureRequest || measureRequest === request)
-            && error.name !== 'AbortError') loadError(error, status);
+            && error.name !== 'AbortError') {
+          if (shared) {
+            communityTiles.clear();
+            clearLayers();
+          }
+          loadError(error, status);
+        }
       } finally {
         if (measureRequest === request) measureRequest = null;
+      }
+    }
+
+    function versionKey(value) {
+      return JSON.stringify([value.cacheScope, value.revision, value.pendingTrips || 0, value.indexFailures || 0, Boolean(value.indexing)]);
+    }
+
+    function changedScope(value) {
+      if (cacheScope !== undefined && value.cacheScope !== cacheScope) {
+        cache.clear();
+        personalTiles.clear();
+        clearLayers();
+        onScopeChanged();
+        return true;
+      }
+      cacheScope = value.cacheScope;
+      return false;
+    }
+
+    async function revalidate() {
+      if (!visible() || versionRequest || community()) return;
+      if (!versionState) { requestViewport(); return; }
+      const previous = versionState;
+      const quality = qualityMode();
+      const request = new AbortController();
+      versionRequest = request;
+      cancelMeasure();
+      clearLayers();
+      status.textContent = 'Vérification de la carte…';
+      try {
+        const result = await api('map/version' + (quality ? '?quality=1' : ''), {signal: request.signal});
+        if (versionRequest !== request || !visible() || community()) return;
+        versionRequest = null;
+        if (changedScope(result)) return;
+        if (previous !== versionKey(result)) { invalidate(); return; }
+        requestViewport();
+      } catch (error) {
+        if (versionRequest !== request || request.signal.aborted || !visible() || community()) return;
+        versionRequest = null;
+        // A legacy server cannot validate a cached view. Fetch the authoritative view again.
+        if (error.status === 404) invalidate();
+        else {
+          personalTiles.clear();
+          cache.clear();
+          versionState = null;
+          loadError(error, status);
+        }
+      } finally {
+        if (versionRequest === request) versionRequest = null;
+      }
+    }
+
+    async function computeZones(response, signal, projectFragments) {
+      if (response?.compute !== 'client') return response;
+      try {
+        if (response.inputVersion !== 1) throw new Error('Format de calcul cartographique incompatible.');
+        const compute = cells => mapComputation.compute('zone', cells, signal);
+        return {...response, cells:await (projectFragments ? projectFragments(compute) : compute(response.cells))};
+      } catch (error) {
+        if (error.name !== 'AbortError') error.localComputation = true;
+        throw error;
       }
     }
 
@@ -508,8 +692,8 @@ const personalMaps = (() => {
           shape.bindTooltip(caption, {sticky: true, direction: 'top', className: 'zone-tooltip'});
           zones.set(cell.id, {cell, shape});
         }
-        if (wantsPaths() && entry.data.paths.length) {
-          detachRoutes = routeLayers.draw(map, geometry(entry.data.paths, reference), true);
+        if (wantsPaths() && (entry.pathGeometry || entry.data.paths.length)) {
+          detachRoutes = routeLayers.draw(map, entry.pathGeometry || geometry(entry.data.paths, reference), true);
         }
       }
       const view = viewport(map);
@@ -523,7 +707,8 @@ const personalMaps = (() => {
       if (stable) entry.view = community() ? view : privateViewport(map);
       zonePanel.hidden = !inView.length;
       if (representation.value === 'traces' && stable) {
-        status.textContent = entry.data.paths.length ? 'Tracés personnels' : 'Aucun tracé dans cette vue.';
+        status.textContent = entry.data.paths.length || entry.pathGeometry?.segments.some(lines => lines.length)
+          ? 'Tracés personnels' + (entry.data.pathsTruncated ? ' · Tracés partiellement affichés' : '') : 'Aucun tracé dans cette vue.';
       } else if (!stable) {
         status.textContent = 'Aperçu · actualisation des zones…';
       } else if (!inView.length) {
@@ -687,20 +872,68 @@ const personalMaps = (() => {
         description.textContent += ' Durée médiane : ' + formatDuration(median)
           + ' · 95e percentile : ' + formatDuration(times[Math.ceil(times.length * .95) - 1]) + '.';
       }
+      const passageNote = document.createElement('p');
+      passageNote.className = 'muted';
+      passageNote.textContent = 'Premier passage observé dans la zone, en heure locale.';
       const rows = document.createElement('ol');
-      if (chart.totalTrips > chart.trips.length) description.textContent += ' '
-        + formatCount.format(chart.trips.length) + ' trajets affichés sur ' + formatCount.format(chart.totalTrips) + '.';
-      for (const trip of chart.trips) {
-        const row = document.createElement('li');
-        row.textContent = formatDuration(trip.outageMs) + ' hors ligne sur ' + formatDuration(trip.observedMs) + ' ';
-        const bar = document.createElement('progress');
-        bar.max = trip.observedMs;
-        bar.value = trip.outageMs;
-        bar.setAttribute('aria-label', row.textContent.trim());
-        row.append(bar);
-        rows.append(row);
+      const navigation = document.createElement('div');
+      navigation.className = 'zone-chart-navigation';
+      const range = document.createElement('p');
+      range.setAttribute('role', 'status');
+      const pageSize = 12;
+      let offset = 0;
+      const previous = pageButton('Précédent', -1, 'Page précédente des trajets');
+      const next = pageButton('Suivant', 1, 'Page suivante des trajets');
+      navigation.append(previous, range, next);
+
+      function pageButton(label, direction, description) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary';
+        button.textContent = label;
+        button.setAttribute('aria-label', description);
+        button.addEventListener('click', () => {
+          const destination = offset + pageSize * direction;
+          if (destination < 0 || destination >= chart.trips.length) return;
+          offset = destination;
+          renderPage();
+        });
+        return button;
       }
-      panel.append(title, description, rows);
+
+      function renderPage() {
+        const page = chart.trips.slice(offset, offset + pageSize);
+        rows.start = offset + 1;
+        rows.replaceChildren(...page.map(trip => {
+          const row = document.createElement('li');
+          const info = document.createElement('div');
+          const when = Number.isFinite(trip.passageMs) ? new Date(trip.passageMs) : null;
+          if (when && Number.isFinite(when.getTime())) {
+            const date = document.createElement('time');
+            date.dateTime = when.toISOString();
+            date.textContent = passageDate.format(when);
+            info.append(date);
+          } else info.append('Heure de passage indisponible');
+          if (trip.deviceLabel) info.append(' · ' + trip.deviceLabel);
+          const duration = document.createElement('span');
+          duration.textContent = formatDuration(trip.outageMs) + ' hors ligne sur ' + formatDuration(trip.observedMs);
+          const bar = document.createElement('progress');
+          bar.max = trip.observedMs;
+          bar.value = trip.outageMs;
+          bar.setAttribute('aria-label', duration.textContent);
+          row.append(info, duration, bar);
+          return row;
+        }));
+        range.textContent = page.length
+          ? 'Trajets ' + formatCount.format(offset + 1) + ' à ' + formatCount.format(offset + page.length)
+            + ' sur ' + formatCount.format(chart.totalTrips)
+          : 'Aucun trajet observé';
+        previous.setAttribute('aria-disabled', String(offset === 0));
+        next.setAttribute('aria-disabled', String(offset + page.length >= chart.trips.length));
+      }
+      renderPage();
+      previous.hidden = next.hidden = chart.trips.length <= pageSize;
+      panel.append(title, description, passageNote, navigation, rows);
       element('zone-personal-chart').replaceChildren(panel);
     }
 
@@ -724,6 +957,8 @@ const personalMaps = (() => {
 
     function suspendRequests() {
       moving = false;
+      versionRequest?.abort();
+      versionRequest = null;
       cancelMeasure();
       cancelCell();
       filterRequest?.abort();
@@ -741,7 +976,8 @@ const personalMaps = (() => {
       } else {
         element('trip-caption').textContent = caption();
         loadFilters();
-        requestViewport();
+        if (community()) requestViewport();
+        else revalidate();
       }
     }
 
@@ -756,7 +992,8 @@ const personalMaps = (() => {
       element('trip-caption').textContent = caption();
       if (visible()) {
         loadFilters();
-        requestViewport();
+        if (community()) requestViewport();
+        else revalidate();
       }
     }
 
@@ -775,9 +1012,11 @@ const personalMaps = (() => {
       indexingAttempts = 0;
       cache.clear();
       revision = undefined;
+      versionState = null;
       catalogue = null;
       personalCatalogue = null;
       suspendRequests();
+      mapComputation.clear();
       clearLayers();
       if (visible()) {
         loadFilters();
@@ -830,7 +1069,8 @@ const personalMaps = (() => {
       showIndicator();
       if (visible()) {
         loadFilters();
-        requestViewport();
+        if (shared) requestViewport();
+        else revalidate();
       }
     }
 
@@ -883,6 +1123,7 @@ const personalMaps = (() => {
       destroyed = true;
       showIndicator();
       suspendRequests();
+      mapComputation.clear();
       clearLayers();
       cache.clear();
       filterForm.reset();
@@ -918,7 +1159,7 @@ const personalMaps = (() => {
       map.off('moveend zoomend resize', onMoveEnd);
     }
 
-    return {setVisible, enterDetail, leaveDetail, invalidate, setMode, pauseCommunity, dispose,
+    return {setVisible, enterDetail, leaveDetail, invalidate, setMode, pauseCommunity, revalidate, dispose,
       preferences(value, initial) {
         missingStyle = value.missingStyle;
         if (initial && !indicatorTouched) {

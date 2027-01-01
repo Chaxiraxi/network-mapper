@@ -366,7 +366,12 @@ func (s *service) portabilityImport(w http.ResponseWriter, r *http.Request, auth
 				return err
 			}
 		}
-		if err = tx.Commit(); err != nil {
+		if len(inserts) > 0 {
+			err = s.commitCommunityChange(tx)
+		} else {
+			err = tx.Commit()
+		}
+		if err != nil {
 			return err
 		}
 		if len(inserts) > 0 {

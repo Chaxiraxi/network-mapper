@@ -101,6 +101,14 @@ func mapTransportSecret() [32]byte {
 	return secret
 }
 
+// A private scope changes on login as another account or after replacing
+// the server process, without identifying the account to the client cache.
+func (s *service) privateMapCacheScope(accountID string) string {
+	mac := hmac.New(sha256.New, s.tileSecret[:])
+	_, _ = mac.Write([]byte("private-map-cache-v1\x00" + accountID))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
+}
+
 type mapTransportScope struct {
 	View, Account, Device, Operator, Reference, Grid string
 	DeviceIDs                                        []string

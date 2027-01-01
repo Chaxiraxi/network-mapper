@@ -15,6 +15,8 @@ const bounds = [7.9, 46.5, 8.45, 47.1];
 const cellId = '9/267/180';
 const held = [];
 let slowStarted = 0, compareRequests = 0, communityEnabled = true, lastMode = '';
+let versionCalls = 0, revision = 1, personalRequests = 0, currentUser = 'demo', holdVersion = false, releaseVersion, scopeLetter = 'A', indexFailures = 0, versionError = false;
+const personalQueries = [];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, label, timeout = 12000) {
   for (const stop = Date.now()+timeout; Date.now()<stop;) {
@@ -39,17 +41,41 @@ const server = http.createServer(async (req,res) => {
   const u = new URL(req.url,'http://fixture');
   const send = value => { if (!res.destroyed) { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify(value)); } };
   switch (u.pathname) {
-    case '/api/v1/auth/me': return send({accountId:'fictional-a',username:'demo',mapPreferences:{indicator:'cumulative',missingStyle:'gray'}});
-    case '/api/v1/auth/logout': return send({});
+    case '/api/v1/auth/me': return send({accountId:'fictional-'+currentUser,username:currentUser,mapPreferences:{indicator:'cumulative',missingStyle:'gray'}});
+    case '/api/v1/auth/logout': currentUser=''; return send({});
+    case '/api/v1/auth/login': {
+      let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{currentUser=JSON.parse(body).username;send({accountId:'fictional-'+currentUser,username:currentUser,mapPreferences:{indicator:'cumulative',missingStyle:'gray'}});});return;
+    }
     case '/api/v1/auth/registration': return send({mode:'closed'});
     case '/api/v1/trips': return send({trips:[],nextOffset:null});
     case '/api/v1/community/settings': return send({enabled:communityEnabled,eligible:true,access:communityEnabled,admin:false,
       participation:communityEnabled?'active':'off',thresholds:{unfiltered:1,operator:1,period:1,operatorPeriod:1}});
     case '/api/v1/map/filters': return send({devices:[{id:'phone-a',label:'A'},{id:'phone-b',label:'B'}],operators:[],indexing:false});
     case '/api/v1/map/preferences': return send({indicator:'cumulative',missingStyle:'gray'});
+    case '/api/v1/map/version': {
+      versionCalls++;
+      if (versionError) { res.statusCode=500; return send({error:'Erreur de version synthétique'}); }
+      const value={revision,indexing:false,pendingTrips:0,indexFailures,cacheScope:(currentUser==='bob'?'B':scopeLetter).repeat(22)};
+      if (holdVersion) { releaseVersion=()=>send(value); return; }
+      return send(value);
+    }
     case '/api/v1/community/map/filters': return send({operators:[]});
-    case '/api/v1/map': return send({version:1,revision:1,indexing:false,resolution:+u.searchParams.get('resolution'),extent:bounds,
-      cells:[{id:cellId,bounds,observedMs:10000,outageMs:1000,trips:2,affectedTrips:1,devices:1,rate:.1,meanTripRate:.5}],paths:[],pathsTruncated:false});
+    case '/api/v1/map': {
+      personalRequests++;
+      personalQueries.push({resolution:u.searchParams.get('resolution'),bbox:u.searchParams.get('bbox'),extent:u.searchParams.get('includeExtent')});
+      if (process.env.NM_LAYOUT_GRAPH === '1') {
+        const down=currentUser==='bob'?2000:500;
+        const pieces=Array.from({length:25},(_,index)=>{
+          const day=(index*7)%25+1, start=Date.UTC(2026,9,day,8);
+          return [['trip-'+day,'device-a',start,start+4000-down,4000-down,0],['trip-'+day,'device-a',start+4000-down,start+4000,down,1]];
+        }).flat();
+        return send({version:1,revision,indexing:false,pendingTrips:0,indexFailures,cacheScope:(currentUser==='bob'?'B':scopeLetter).repeat(22),resolution:+u.searchParams.get('resolution'),extent:bounds,
+          compute:'client',inputVersion:1,transportVersion:1,tiles:[{id:'7/125/88',key:'A'.repeat(43),cells:[{id:cellId,bounds,
+            input:{pieces,incidents:[],labels:[['device-a',currentUser==='bob'?'Téléphone B':'Téléphone A']],metrics:[],quality:false,incidentsComplete:true}}]}],paths:[],pathsTruncated:false});
+      }
+      return send({version:1,revision,indexing:false,resolution:+u.searchParams.get('resolution'),extent:bounds,
+        cells:[{id:cellId,bounds,observedMs:10000,outageMs:1000,trips:2,affectedTrips:1,devices:1,rate:.1,meanTripRate:.5}],paths:[],pathsTruncated:false});
+    }
     case '/api/v1/compare/filters': return send({devices:[{id:'phone-a',label:'A'},{id:'phone-b',label:'B'}],
       operators:['slow','fast','none','long','empty','error'].map(id=>({id,label:id})),communityAccess:communityEnabled});
     case '/api/v1/compare/map': {
@@ -100,6 +126,87 @@ const server = http.createServer(async (req,res) => {
     await cdp('Emulation.setDeviceMetricsOverride',{width:1920,height:1000,deviceScaleFactor:1,mobile:false});
     await cdp('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     await check("document.querySelector('#map-mode-compare') && !document.querySelector('#map-mode-compare').hidden",'comparison available');
+    if (process.env.NM_LAYOUT_GRAPH === '1') {
+      await check("!document.querySelector('#zone-select').disabled && document.querySelector('#zone-select').options.length>1",'personal map');
+      await set('#zone-select',cellId);
+      await check("document.querySelectorAll('#zone-personal-chart li').length===12",'first page');
+      await ev("document.querySelector('#zone-personal-chart details').open=true;true");
+      assert.ok(await ev("document.querySelector('#zone-personal-chart li').getBoundingClientRect().height>0"),'chart rows must be visible');
+      assert.equal(await ev("document.querySelector('#zone-personal-chart time').dateTime"),'2026-10-25T08:00:00.000Z');
+      assert.equal(await ev("document.querySelector('#zone-personal-chart progress').value"),500);
+      const next="document.querySelector('#zone-personal-chart button[aria-label=\\\"Page suivante des trajets\\\"]')";
+      const previous="document.querySelector('#zone-personal-chart button[aria-label=\\\"Page précédente des trajets\\\"]')";
+      assert.equal(await ev(previous+".getAttribute('aria-disabled')"),'true','first page has no predecessor');
+      await ev(next+'.click();true');
+      assert.equal(await ev("document.querySelectorAll('#zone-personal-chart li').length"),12);
+      assert.equal(await ev("document.querySelector('#zone-personal-chart time').dateTime"),'2026-10-13T08:00:00.000Z');
+      await ev(next+'.click();true');
+      assert.equal(await ev("document.querySelectorAll('#zone-personal-chart li').length"),1);
+      assert.equal(await ev("document.querySelector('#zone-personal-chart time').dateTime"),'2026-10-01T08:00:00.000Z');
+      assert.match(await ev("document.querySelector('#zone-personal-chart [role=status]').textContent"),/25 à 25 sur 25/);
+      assert.equal(await ev(next+".getAttribute('aria-disabled')"),'true','last page has no successor');
+      await ev(previous+'.click();true');
+      assert.equal(await ev("document.querySelectorAll('#zone-personal-chart li').length"),12);
+      const baseline=personalRequests;
+      await ev("document.dispatchEvent(new Event('visibilitychange'));true");
+      await until(()=>versionCalls===1,'same version checked');
+      await delay(250);
+      assert.equal(personalRequests,baseline,'unchanged version must reuse measurements');
+      scopeLetter='C';
+      await ev("document.dispatchEvent(new Event('visibilitychange'));true");
+      await until(()=>versionCalls===2 && personalRequests===baseline+1,'changed process scope reloaded');
+      await check("!document.querySelector('#zone-select').disabled",'scope reload completed');
+      await delay(250);
+      const scopeRequests=personalQueries.slice(baseline);
+      assert.equal(scopeRequests.length,2,'scope reinitialization uses initial view and one fitted view');
+      assert.equal(new Set(scopeRequests.map(q=>q.resolution+'|'+q.bbox)).size,2,'scope reinitialization must not repeat an identical viewport');
+      revision=2;
+      let versionsBefore=versionCalls, mapsBefore=personalRequests;
+      await ev("document.dispatchEvent(new Event('visibilitychange'));true");
+      await until(()=>versionCalls>versionsBefore && personalRequests>mapsBefore,'changed revision reloaded');
+      await check("!document.querySelector('#zone-select').disabled",'revision reload completed');
+      await delay(250);
+      assert.equal(versionCalls,versionsBefore+1,'one version request per revision change');
+      assert.equal(personalRequests,mapsBefore+1,'one map request per revision change');
+      indexFailures=1;
+      versionsBefore=versionCalls;mapsBefore=personalRequests;
+      await ev("document.dispatchEvent(new Event('visibilitychange'));true");
+      await until(()=>versionCalls>versionsBefore && personalRequests>mapsBefore,'index failure reloaded');
+      await check("!document.querySelector('#zone-select').disabled",'index state reload completed');
+      await delay(250);
+      assert.equal(versionCalls,versionsBefore+1,'one version request per index-state change');
+      assert.equal(personalRequests,mapsBefore+1,'one map request per index-state change');
+      versionError=true;
+      const beforeFailure=versionCalls, beforeErrorMap=personalRequests;
+      await ev("document.dispatchEvent(new Event('visibilitychange'));true");
+      await until(()=>versionCalls>beforeFailure,'version error requested');
+      await check("document.querySelector('#map-status').textContent.includes('Erreur')",'version error shown');
+      assert.equal(await ev("document.querySelector('#zone-personal-chart').textContent.trim()"),'','version error must purge prior graph');
+      assert.equal(personalRequests,beforeErrorMap,'failed version check must not silently reuse or reload');
+      versionError=false;
+      mapsBefore=personalRequests;
+      await ev("document.dispatchEvent(new Event('visibilitychange'));true");
+      await until(()=>personalRequests>mapsBefore,'retry after error reloads');
+      await check("!document.querySelector('#zone-select').disabled",'retry completed');
+      await delay(250);
+      assert.equal(personalRequests,mapsBefore+1,'one map request on retry');
+      holdVersion=true;
+      await ev("document.dispatchEvent(new Event('visibilitychange'));true");
+      await until(()=>typeof releaseVersion==='function','held version check');
+      await ev("document.querySelector('#logout').click();true");
+      await check("!document.querySelector('#login-form').closest('main').hidden",'logged out');
+      await ev("document.querySelector('#login-user').value='bob';document.querySelector('#login-pass').value='synthetic';document.querySelector('#login-form').requestSubmit();true");
+      await check("!document.querySelector('#account-content').hidden",'second account');
+      await check("!document.querySelector('#zone-select').disabled && document.querySelector('#zone-select').options.length>1",'second account map');
+      await set('#zone-select',cellId);
+      await check("document.querySelector('#zone-personal-chart progress')?.value===2000",'second account graph');
+      releaseVersion(); holdVersion=false;
+      await delay(250);
+      assert.equal(await ev("document.querySelector('#zone-personal-chart progress')?.value"),2000,'old version reply must not restore prior account');
+      assert.match(await ev("document.querySelector('#zone-devices').textContent"),/Téléphone B/);
+      console.log('PASS unsorted 25-trip pagination, private version revalidation and account isolation.');
+      return;
+    }
     const desktopFilters=await ev(`(()=>{const f=document.querySelector('#map-filters');
       const ids=['#map-device-field','#map-show-paths-field','#map-indicator-field','#map-representation','#map-operator','#map-period'];
       return {width:f.getBoundingClientRect().width,panel:f.closest('.map-panel').getBoundingClientRect().width,columns:getComputedStyle(f).gridTemplateColumns.split(' ').length,
@@ -144,7 +251,7 @@ const server = http.createServer(async (req,res) => {
     await delay(250);
     assert.equal(await ev("document.querySelector('#compare-summary-secondary').textContent.includes('+81')"),false,'stale result');
     sameRect(base,await rect(),'late response');
-    await ev(`window.__layoutWorker=window.Worker;window.Worker=class {
+    await ev(`mapComputation.clear();window.__layoutWorker=window.Worker;window.Worker=class {
       postMessage(data){this.data=data;window.__layoutPending=this;} terminate(){}
     };true`);
     await set('#compare-operator','none');
@@ -152,7 +259,7 @@ const server = http.createServer(async (req,res) => {
     assert.equal(await ev("document.querySelector('#compare-summary').getAttribute('aria-busy')"),'true');
     assert.ok(await ev("[...document.querySelectorAll('#compare-summary-metrics dd')].every(e=>e.textContent==='—')"),'Worker pending values are placeholders');
     sameRect(base,await rect(),'pending Worker');
-    await ev(`{const w=window.__layoutPending;w.onmessage({data:{result:NetworkMapMath.batch(w.data.kind,w.data.value)}});window.Worker=window.__layoutWorker;true}`);
+    await ev(`{const w=window.__layoutPending;w.onmessage({data:{result:NetworkMapMath.batch(w.data.kind,w.data.value)}});mapComputation.clear();window.Worker=window.__layoutWorker;true}`);
     await check("document.querySelector('#compare-summary').getAttribute('aria-busy')==='false'",'Worker completed');
     sameRect(base,await rect(),'completed Worker');
     await set('#compare-operator','long');

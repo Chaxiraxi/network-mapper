@@ -54,10 +54,13 @@ const NetworkMapMath = (() => {
     const {input, ...geometry} = payload.input ? payload : {input:payload};
     if (!Array.isArray(input?.pieces) || !Array.isArray(input.incidents)) throw new Error('Entrées cartographiques indisponibles.');
     const trips = new Map(), devices = new Map(), tripDevices = new Map(), incidents = new Map();
+    const labels = new Map(input.labels || []);
     let observedMs = 0, outageMs = 0;
-    for (const [trip, device, , , durationMs, outage] of input.pieces) {
+    for (const [trip, device, startMs, , durationMs, outage] of input.pieces) {
       if (!(durationMs > 0) || !finite(durationMs)) continue;
-      tally(trips, trip, durationMs, outage);
+      const totals = tally(trips, trip, durationMs, outage);
+      if (finite(startMs) && startMs >= 0 && startMs <= 8640000000000000
+          && (totals.passageMs === undefined || startMs < totals.passageMs)) totals.passageMs = startMs;
       const dev = tally(devices, device, durationMs, outage);
       dev.trips ??= new Map();
       tally(dev.trips, trip, durationMs, outage);
@@ -85,7 +88,6 @@ const NetworkMapMath = (() => {
       durations.push(duration);
     }
     const measurements = new Map((input.metrics || []).map(row => [row[0],row]));
-    const labels = new Map(input.labels || []);
     const byDevice = Array.from(devices, ([id, totals]) => {
       const rate = totals.outageMs / totals.observedMs;
       const facts = measurements.get(id);
@@ -110,7 +112,9 @@ const NetworkMapMath = (() => {
       rate:mean(known.map(item => item.rate)), meanTripRate:mean(known.map(item => item.meanTripRate)), byDevice,
       chart:{incidentCount:input.incidentsComplete === false ? null : incidents.size,
         incidentDurations:input.incidentsComplete === false ? [] : durations.sort((a,b) => a-b),
-        totalTrips:trips.size, trips:Array.from(trips.values()).slice(0,12)}};
+        totalTrips:trips.size, trips:Array.from(trips, ([id, totals]) => ({
+          ...totals, deviceLabel:labels.get(tripDevices.get(id)) || null,
+        })).sort((first, second) => (second.passageMs ?? -1) - (first.passageMs ?? -1))}};
     if (scores.length) {
       result.quality = {};
       for (const key of ['score','availability','throughputScore','latencyScore','stabilityScore','downloadMbps','uploadMbps','idleLatencyMs']) {

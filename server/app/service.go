@@ -54,6 +54,7 @@ type service struct {
 	communityPublication    sync.RWMutex
 	communityGeneration     uint64
 	tileSecret              [32]byte
+	sharedMaps              *sharedMapCache
 }
 
 func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *service {
@@ -63,6 +64,7 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 		secureCookies: secureCookies, uploadSlots: make(chan struct{}, 1), archiveSlots: make(chan struct{}, 2), projectionSlots: make(chan struct{}, 1), loginSlots: make(chan struct{}, 2),
 		loginAttempts:           make(map[string]uint),
 		communityAdminAccountID: cfg.communityAdminAccountID, communitySlots: make(chan struct{}, 4), tileSecret: mapTransportSecret(),
+		sharedMaps:      newSharedMapCache(sharedMapCacheEntries, sharedMapCacheBytes),
 		mapIndexContext: indexContext, mapIndexCancel: indexCancel,
 	}
 	speed := newAPI(cfg)
@@ -101,6 +103,7 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map", s.authorized(s.personalMap))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/filters", s.authorized(s.personalMapFilters))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/cell", s.authorized(s.personalMapCell))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/version", s.authorized(s.personalMapVersion))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/preferences", s.authorized(s.personalMapPreferences))
 	s.mux.HandleFunc("PUT "+cfg.basePath+"/api/v1/map/preferences", s.authorized(s.savePersonalMapPreferences))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/settings", s.authorized(s.communityRead(s.communitySettings)))

@@ -31,8 +31,21 @@ func (s *service) commitCommunityChange(tx *sql.Tx) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.communityGeneration++
+	s.invalidateSharedMapsLocked()
 	return nil
+}
+
+func (s *service) invalidateSharedMapsLocked() {
+	s.communityGeneration++
+	if s.sharedMaps != nil {
+		s.sharedMaps.clear()
+	}
+}
+
+func (s *service) invalidateSharedMaps() {
+	s.communityPublication.Lock()
+	defer s.communityPublication.Unlock()
+	s.invalidateSharedMapsLocked()
 }
 
 func (s *service) publishCommunity(w http.ResponseWriter, r *http.Request, result any) {
@@ -462,7 +475,8 @@ const knownCommunityOperator = `length(m.operator_id) BETWEEN 5 AND 6 AND m.oper
 
 func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box mercatorBox, grid mapViewGrid, defaultPeriod bool, cells map[mapCellID]communityCellWindow) error {
 	condition := ""
-	args := []any{query.to, query.from, box.maxX, box.minX, box.maxY, box.minY}
+	scan := spatialMapScan(box)
+	args := append([]any{query.to, query.from}, scan.args...)
 	switch query.operator {
 	case "":
 	case "unknown":
@@ -473,10 +487,9 @@ func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box 
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT m.account_id,m.uuid,m.device_id,m.start_ms,m.end_ms,
 		m.x0,m.y0,m.x1,m.y1,m.outage
-		FROM map_segments m
-		JOIN map_segment_boxes b ON b.id=m.id
-		WHERE m.device_id<>'' AND `+publicCommunitySegment+` AND m.start_ms < ? AND m.end_ms > ?
-		AND b.min_x<=? AND b.max_x>=? AND b.min_y<=? AND b.max_y>=?`+condition, args...)
+		FROM `+scan.from+`
+		WHERE m.device_id<>'' AND `+publicCommunitySegment+` AND m.start_ms < ? AND m.end_ms > ?`+
+		scan.condition+condition, args...)
 	if err != nil {
 		return err
 	}
@@ -563,75 +576,90 @@ func (s *service) communityMap(w http.ResponseWriter, r *http.Request, auth cred
 		if err := parseMapTransport(r, &query, false, false); err != nil {
 			return nil, communityQueryError{err}
 		}
-		world := []mercatorBox{{0, 0, 1, 1}}
-		view := world
-		if query.bbox != nil {
-			view = query.bbox.project()
-		}
-		grid, err := newMapViewGrid(query, view, view)
-		if err != nil {
-			return nil, communityQueryError{err}
-		}
+		today := time.Now().UnixMilli() / communityDayMs * communityDayMs
 		if !period {
-			today := time.Now().UnixMilli() / communityDayMs * communityDayMs
 			query.to = today + communityDayMs
 		}
-		threshold := thresholds.selected(query.operator != "", period)
-		readCells := func(grid mapViewGrid) (map[mapCellID]communityCellWindow, error) {
-			cells := make(map[mapCellID]communityCellWindow)
-			for _, box := range grid.fetched {
-				if err := collectCommunityCells(ctx, tx, query, box, grid, !period, cells); err != nil {
-					return nil, err
-				}
-			}
-			return cells, nil
+		key := newSharedMapCacheKey(query, auth.ID, "community-map", "", thresholds, period, today)
+		if err := key.readSnapshotVersion(ctx, tx); err != nil {
+			return nil, err
 		}
-		cells, err := readCells(grid)
+		threshold := thresholds.selected(query.operator != "", period)
+		data, err := s.sharedMapResult(ctx, key, func() (compressedMapResponse, error) {
+			return s.collectSharedCommunityMap(ctx, tx, query, period, threshold, auth.ID)
+		})
 		if err != nil {
 			return nil, err
 		}
-		if query.adaptive {
-			var density mapDensity
-			for _, window := range cells {
-				if len(window.totals.accounts) >= threshold {
-					density.observe(window.totals.observed, len(window.totals.trips))
-				}
-			}
-			if density.refine(query, grid, view) {
-				grid = gridAt(grid.z+1, grid.hex, view)
-				cells, err = readCells(grid)
-				if err != nil {
-					return nil, err
-				}
+		return data.withKnown(query.transport)
+	})
+}
+
+func (s *service) collectSharedCommunityMap(ctx context.Context, tx *sql.Tx, query mapQuery, period bool,
+	threshold int, accountID string) (compressedMapResponse, error) {
+	world := []mercatorBox{{0, 0, 1, 1}}
+	view := world
+	if query.bbox != nil {
+		view = query.bbox.project()
+	}
+	grid, err := newMapViewGrid(query, view, view)
+	if err != nil {
+		return nil, communityQueryError{err}
+	}
+	readCells := func(grid mapViewGrid) (map[mapCellID]communityCellWindow, error) {
+		cells := make(map[mapCellID]communityCellWindow)
+		for _, box := range grid.fetched {
+			if err := collectCommunityCells(ctx, tx, query, box, grid, !period, cells); err != nil {
+				return nil, err
 			}
 		}
-		result := make([]communityCell, 0, len(cells))
-		for id, window := range cells {
+		return cells, nil
+	}
+	cells, err := readCells(grid)
+	if err != nil {
+		return nil, err
+	}
+	if query.adaptive {
+		var density mapDensity
+		for _, window := range cells {
 			if len(window.totals.accounts) >= threshold {
-				result = append(result, window.totals.summarize(id, window, !period && window.end < query.to))
+				density.observe(window.totals.observed, len(window.totals.trips))
 			}
 		}
-		sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
-		response := struct {
-			*mapTileTransport
-			Grid       string           `json:"grid"`
-			Resolution int              `json:"resolution"`
-			Cells      *[]communityCell `json:"cells,omitempty"`
-			Threshold  int              `json:"threshold"`
-		}{Grid: grid.name(), Resolution: grid.z, Threshold: threshold}
-		if query.transport == nil {
-			response.Cells = &result
-		} else {
-			scope := transportScope(query, grid.name(), grid.z, auth.ID, "community-map", "")
-			response.mapTileTransport, err = buildMapTiles(s.tileSecret, scope, query.transport, view, result,
-				func(cell communityCell) string { return cell.ID })
+		if density.refine(query, grid, view) {
+			grid = gridAt(grid.z+1, grid.hex, view)
+			cells, err = readCells(grid)
 			if err != nil {
 				return nil, err
 			}
 		}
-		data, err := json.Marshal(response)
-		return compressedMapResponse(data), err
-	})
+	}
+	result := make([]communityCell, 0, len(cells))
+	for id, window := range cells {
+		if len(window.totals.accounts) >= threshold {
+			result = append(result, window.totals.summarize(id, window, !period && window.end < query.to))
+		}
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
+	response := struct {
+		*mapTileTransport
+		Grid       string           `json:"grid"`
+		Resolution int              `json:"resolution"`
+		Cells      *[]communityCell `json:"cells,omitempty"`
+		Threshold  int              `json:"threshold"`
+	}{Grid: grid.name(), Resolution: grid.z, Threshold: threshold}
+	if query.transport == nil {
+		response.Cells = &result
+	} else {
+		scope := transportScope(query, grid.name(), grid.z, accountID, "community-map", "")
+		response.mapTileTransport, err = buildMapTiles(s.tileSecret, scope, &mapTransportQuery{}, view, result,
+			func(cell communityCell) string { return cell.ID })
+		if err != nil {
+			return nil, err
+		}
+	}
+	data, err := json.Marshal(response)
+	return compressedMapResponse(data), err
 }
 
 func (s *service) communityMapFilters(w http.ResponseWriter, r *http.Request, auth credential) {

@@ -76,8 +76,14 @@ function initMap() {
     map = L.map('map', {preferCanvas: true, zoomAnimation: false, minZoom: 2, maxZoom: 19})
       .setView(defaultCenter, 7);
     L.control.scale({imperial: false}).addTo(map);
+    map.on('resize', () => { if (tiles) tiles.options.keepBuffer = osmBuffer(); });
   }
   map.invalidateSize();
+}
+
+function osmBuffer() {
+  const size = map.getSize();
+  return Math.max(2, Math.min(5, Math.ceil(Math.max(size.x, size.y) / 256)));
 }
 
 function showTiles() {
@@ -87,6 +93,7 @@ function showTiles() {
     className: 'nm-osm-base',
     updateWhenIdle: true,
     updateWhenZooming: false,
+    keepBuffer: osmBuffer(),
     referrerPolicy: 'strict-origin-when-cross-origin',
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
   }).addTo(map);
@@ -227,7 +234,8 @@ function showAccount(account) {
   map.setView(defaultCenter, 7, {animate: false});
   showTiles();
   personalMap?.dispose();
-  personalMap = personalMaps.create({map, api, onError: showError, onCommunityDenied: denyCommunity, formatDuration: duration});
+  personalMap = personalMaps.create({map, api, onError: showError, onCommunityDenied: denyCommunity,
+    onScopeChanged: reloadAccountScope, formatDuration: duration});
   comparison?.dispose();
   comparison = comparisonMaps.create({map, api, onError: showError, onDenied: denyCommunity, formatDuration: duration});
   if (account.mapPreferences) {
@@ -253,6 +261,15 @@ function showAccount(account) {
   personalMap.setVisible(true);
   showOverview();
   loadHistory(false);
+}
+
+function reloadAccountScope() {
+  showLogin('Vérification du compte…');
+  api('auth/me').then(account => {
+    if (!currentAccount) showAccount(account);
+  }).catch(error => {
+    if (!currentAccount) showLogin(error.status === 401 ? 'Votre session a changé.' : error.message);
+  });
 }
 
 const mapPreferencesForm = element('map-preferences-form');
@@ -402,12 +419,18 @@ element('map-mode-community').addEventListener('click', async event => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) suspendCommunity();
-  else membership?.refresh();
+  else openMapConsultation();
 });
 window.addEventListener('pagehide', suspendCommunity);
 window.addEventListener('pageshow', event => {
-  if (event.persisted) membership?.refresh();
+  if (event.persisted) openMapConsultation();
 });
+
+function openMapConsultation() {
+  membership?.refresh();
+  if (mapMode === 'personal') personalMap?.revalidate();
+  if (mapMode === 'compare') comparison?.revalidate();
+}
 
 async function loadHistory(append) {
   const request = ++historyRequest;

@@ -173,8 +173,8 @@ async function until(f, label, timeout=9000) {
       const actual=await ev(`(()=>{const b=map.getBounds();return [b.getWest(),b.getSouth(),b.getEast(),b.getNorth()]})()`);
       assert.ok(requested[0]<=actual[0] && requested[1]<=actual[1] && requested[2]>=actual[2] && requested[3]>=actual[3],
         'The cached data must cover the returned viewport');
-      await ev('map.panBy([4,0],{animate:false});true');
-      await until(()=>calls.length>beforeReturn,'A four-pixel pan must revalidate the viewport');
+      await ev('map.panBy([-80,0],{animate:false});true');
+      await until(()=>calls.length>beforeReturn,'A pan beyond the cached coverage must revalidate');
       console.log('PASS Worker tile return at 47.2,8.75,z13 and viewport coverage.');
       return;
     }
