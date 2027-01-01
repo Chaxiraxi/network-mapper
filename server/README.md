@@ -63,9 +63,9 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.2.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.2.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.2.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.2.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v021/`. Le script `rollback-production` rétablit l’image V0.2.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v022/`. Le script `rollback-production` rétablit l’image V0.2.1 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
 
 ## Essai de développement sur le NUC
 
@@ -124,3 +124,7 @@ Le redémarrage V0.2 reprend les trajets V0.1 dans le manifeste sans réécrire 
 La ligne distingue la connectivité observée, les coupures et les mesures inconnues. Les points bleu et sombre indiquent la première et la dernière position GPS exploitable. Un point rouge marque le début d’une coupure lorsqu’il peut être localisé. Le point vert indique la première observation confirmée du retour avant une autre coupure, parfois après une lacune. La fin du tracé rouge et l’arrêt de l’enregistrement ne prouvent pas un retour. Un point de transition exige un fix GPS à son heure ou deux fixes qui encadrent celle-ci à cinq secondes au plus.
 
 L’API de détail fournit `recoveries` sous la forme d’un tableau de paires `{outageEnd,time}` exprimées en millisecondes relatives. Un trajet ancien obtient cette projection à sa première consultation et la conserve, même si le tableau est vide. Les durées, le digest et le ZIP restent identiques.
+
+## Apparence Web V0.2.2
+
+L’onglet Paramètres permet de choisir Clair, Sombre ou Système. Le navigateur enregistre ce choix localement et l’applique dès le chargement de la page de connexion. Le choix Système suit le réglage de l’appareil. Le thème sombre reprend la palette Android et utilise un contour sombre autour des couleurs de la carte pour rester lisible sur les tuiles OpenStreetMap.

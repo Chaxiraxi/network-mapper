@@ -1,8 +1,7 @@
 'use strict';
 
 const routeLayers = (() => {
-  const colors = ['#4e5965', '#125b8c', '#b72831'];
-  const rgb = colors.map(color => color.slice(1).match(/../g).map(value => parseInt(value, 16) / 255));
+  const colorNames = ['--unknown', '--route', '--outage'];
   const widths = [4, 5, 6];
   const casingWidth = 3;
   const routePane = 'tripRoutes';
@@ -116,14 +115,35 @@ const routeLayers = (() => {
     return program;
   }
 
+  function readPalette(map) {
+    const style = getComputedStyle(map.getContainer());
+    const colors = colorNames.map(name => style.getPropertyValue(name).trim());
+    const casing = style.getPropertyValue('--route-casing').trim();
+    const rgb = color => color.slice(1).match(/../g).map(value => parseInt(value, 16) / 255);
+    return {colors, casing, rgb: colors.map(rgb), casingRGB: rgb(casing)};
+  }
+
   function canvasRoute(map, geometry) {
     const renderer = L.canvas({padding: .25, pane: routePane});
+    const palette = readPalette(map);
     const lines = (casing) => geometry.segments.map((segments, i) => L.polyline(segments, {
-      color: casing ? '#fff' : colors[i], weight: widths[i] + (casing ? casingWidth : 0),
+      color: casing ? palette.casing : palette.colors[i], weight: widths[i] + (casing ? casingWidth : 0),
       interactive: false, pane: routePane, renderer,
     }));
-    const layer = L.layerGroup([...lines(true), ...lines(false)]).addTo(map);
-    return () => { layer.remove(); renderer.remove(); };
+    const casings = lines(true);
+    const strokes = lines(false);
+    const layer = L.layerGroup([...casings, ...strokes]).addTo(map);
+    function recolor() {
+      const next = readPalette(map);
+      casings.forEach(line => line.setStyle({color: next.casing}));
+      strokes.forEach((line, i) => line.setStyle({color: next.colors[i]}));
+    }
+    window.addEventListener('networkmapper-themechange', recolor);
+    return () => {
+      window.removeEventListener('networkmapper-themechange', recolor);
+      layer.remove();
+      renderer.remove();
+    };
   }
 
   function draw(map, geometry) {
@@ -141,6 +161,7 @@ const routeLayers = (() => {
     const point = gl.getAttribLocation(program, 'point');
     const color = gl.getUniformLocation(program, 'color');
     let animation = 0;
+    let palette = readPalette(map);
     let detachFallback;
     pane.append(canvas);
 
@@ -190,7 +211,7 @@ const routeLayers = (() => {
             }
           }
           gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
-          gl.uniform3fv(color, casing ? [1, 1, 1] : rgb[index]);
+          gl.uniform3fv(color, casing ? palette.casingRGB : palette.rgb[index]);
           gl.drawArrays(gl.TRIANGLES, 0, vertices.length / 2);
         });
       }
@@ -199,18 +220,26 @@ const routeLayers = (() => {
     function schedule() {
       if (!animation) animation = requestAnimationFrame(frame);
     }
-    function fallbackOnLoss() {
+    function recolor() {
+      palette = readPalette(map);
+      schedule();
+    }
+    function stopRendering() {
+      window.removeEventListener('networkmapper-themechange', recolor);
       map.off('move zoom resize', schedule);
       cancelAnimationFrame(animation);
+    }
+    function fallbackOnLoss() {
+      stopRendering();
       canvas.remove();
       detachFallback = canvasRoute(map, geometry);
     }
     map.on('move zoom resize', schedule);
+    window.addEventListener('networkmapper-themechange', recolor);
     canvas.addEventListener('webglcontextlost', fallbackOnLoss, {once: true});
     schedule();
     return () => {
-      map.off('move zoom resize', schedule);
-      cancelAnimationFrame(animation);
+      stopRendering();
       canvas.removeEventListener('webglcontextlost', fallbackOnLoss);
       gl.deleteBuffer(buffer);
       gl.deleteProgram(program);
@@ -221,3 +250,4 @@ const routeLayers = (() => {
 
   return {draw, routeGeometry};
 })();
+

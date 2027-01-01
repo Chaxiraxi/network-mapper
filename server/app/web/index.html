@@ -4,16 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#fafbfc">
+  <meta name="color-scheme" content="light dark">
+  <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.2.1">
+  <link rel="stylesheet" href="./assets/app.css?v=0.2.2">
   <script defer src="./assets/leaflet.js"></script>
-  <script defer src="./assets/map.js?v=0.2.1"></script>
-  <script defer src="./assets/app.js?v=0.2.1"></script>
+  <script defer src="./assets/map.js?v=0.2.2"></script>
+  <script defer src="./assets/app.js?v=0.2.2"></script>
 </head>
 <body>
   <header class="masthead">
     <a class="brand" href="./"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>Network Mapper</a>
+    <nav id="workspace-navigation" class="workspace-navigation" aria-label="Navigation principale" hidden>
+      <div id="workspace-tabs" class="workspace-tabs" role="tablist" aria-label="Espace personnel">
+        <button id="tab-trips" type="button" role="tab" aria-controls="workspace" aria-selected="true">Trajets</button>
+        <button id="tab-settings" type="button" role="tab" aria-controls="settings" aria-selected="false" tabindex="-1">Paramètres</button>
+      </div>
+    </nav>
     <div id="account-bar" class="account-bar" hidden>
       <button id="account-menu" class="account-button" type="button" aria-haspopup="dialog"><span class="avatar" aria-hidden="true"></span><span id="account-name"></span><span class="chevron" aria-hidden="true"></span></button>
     </div>
@@ -34,45 +42,59 @@
     </section>
   </main>
 
-  <main id="workspace" class="workspace" hidden>
-    <aside class="panel history" aria-labelledby="history-title">
-      <div class="panel-head">
-        <h1 id="history-title">Mes trajets</h1>
-        <button id="refresh-history" class="icon-button" type="button" title="Actualiser l’historique" aria-label="Actualiser l’historique">&#x21BB;</button>
-      </div>
-      <p id="history-status" class="muted" role="status"></p>
-      <ul id="history-list" class="history-list"></ul>
-      <button id="more-trips" class="secondary more-trips" type="button" hidden>Afficher plus de trajets</button>
-    </aside>
+  <main id="account-content" hidden>
+    <section id="workspace" class="workspace" role="tabpanel" aria-labelledby="tab-trips" hidden>
+      <aside class="panel history" aria-labelledby="history-title">
+        <div class="panel-head">
+          <h1 id="history-title">Mes trajets</h1>
+          <button id="refresh-history" class="icon-button" type="button" title="Actualiser l’historique" aria-label="Actualiser l’historique">&#x21BB;</button>
+        </div>
+        <p id="history-status" class="muted" role="status"></p>
+        <ul id="history-list" class="history-list"></ul>
+        <button id="more-trips" class="secondary more-trips" type="button" hidden>Afficher plus de trajets</button>
+      </aside>
 
-    <section class="map-panel" aria-labelledby="map-title">
-      <div class="map-head">
-        <div><h2 id="map-title">Carte personnelle</h2><p id="trip-caption" class="muted">Sélectionnez un trajet pour l’afficher.</p></div>
-      </div>
-      <div id="map" aria-label="Carte interactive du trajet"></div>
-      <div class="map-legend" aria-label="Légende de la carte">
-        <span><i class="legend-line"></i>Connectivité observée</span>
-        <span><i class="legend-line outage"></i>Coupure</span>
-        <span><i class="legend-line unknown"></i>Mesure inconnue</span>
-        <span><i class="legend-dot first"></i>Première position GPS</span>
-        <span><i class="legend-dot last"></i>Dernière position GPS</span>
-        <span><i class="legend-dot outage-start"></i>Début de coupure</span>
-        <span><i class="legend-dot recovery"></i>Connexion de nouveau constatée</span>
-      </div>
-      <p id="map-status" class="muted map-status" role="status"></p>
-      <div id="trip-metrics" class="trip-metrics" hidden>
-        <dl class="metrics">
-          <div><dt>Connectivité observée</dt><dd id="observed-duration"></dd></div>
-          <div><dt>Temps sans Internet</dt><dd id="outage-duration"></dd></div>
-          <div><dt>Coupures</dt><dd id="outage-count"></dd></div>
-        </dl>
-        <section id="incidents" aria-labelledby="incidents-title">
-          <h3 id="incidents-title">Coupures du trajet</h3>
-          <p id="incident-status" class="muted" role="status"></p>
-          <ul id="incident-list" class="incident-list"></ul>
-        </section>
-        <button id="delete-trip" class="secondary danger trip-delete" type="button">Supprimer ce trajet du serveur</button>
-      </div>
+      <section class="map-panel" aria-labelledby="map-title">
+        <div class="map-head">
+          <div><h2 id="map-title">Carte personnelle</h2><p id="trip-caption" class="muted">Sélectionnez un trajet pour l’afficher.</p></div>
+        </div>
+        <div id="map" aria-label="Carte interactive du trajet"></div>
+        <div class="map-legend" aria-label="Légende de la carte">
+          <span><i class="legend-line"></i>Connectivité observée</span>
+          <span><i class="legend-line outage"></i>Coupure</span>
+          <span><i class="legend-line unknown"></i>Mesure inconnue</span>
+          <span><i class="legend-dot first"></i>Première position GPS</span>
+          <span><i class="legend-dot last"></i>Dernière position GPS</span>
+          <span><i class="legend-dot outage-start"></i>Début de coupure</span>
+          <span><i class="legend-dot recovery"></i>Connexion de nouveau constatée</span>
+        </div>
+        <p id="map-status" class="muted map-status" role="status"></p>
+        <div id="trip-metrics" class="trip-metrics" hidden>
+          <dl class="metrics">
+            <div><dt>Connectivité observée</dt><dd id="observed-duration"></dd></div>
+            <div><dt>Temps sans Internet</dt><dd id="outage-duration"></dd></div>
+            <div><dt>Coupures</dt><dd id="outage-count"></dd></div>
+          </dl>
+          <section id="incidents" aria-labelledby="incidents-title">
+            <h3 id="incidents-title">Coupures du trajet</h3>
+            <p id="incident-status" class="muted" role="status"></p>
+            <ul id="incident-list" class="incident-list"></ul>
+          </section>
+          <button id="delete-trip" class="secondary danger trip-delete" type="button">Supprimer ce trajet du serveur</button>
+        </div>
+      </section>
+    </section>
+
+    <section id="settings" class="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <h1>Paramètres</h1>
+      <fieldset class="panel theme-options">
+        <legend>Thème</legend>
+        <div class="theme-choices">
+          <label><input id="theme-light" name="theme" type="radio" value="light"><span>Clair</span></label>
+          <label><input id="theme-dark" name="theme" type="radio" value="dark"><span>Sombre</span></label>
+          <label><input id="theme-system" name="theme" type="radio" value="system" checked><span>Système</span></label>
+        </div>
+      </fieldset>
     </section>
   </main>
 
@@ -107,5 +129,6 @@
 
 </body>
 </html>
+
 
 

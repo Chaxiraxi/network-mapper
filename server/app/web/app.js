@@ -7,12 +7,15 @@ const historyList = element('history-list');
 const incidentList = element('incident-list');
 const historyStatus = element('history-status');
 const mapStatus = element('map-status');
+const workspaceTabs = Array.from(element('workspace-tabs').querySelectorAll('[role=tab]'));
 const dates = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium', timeStyle: 'short'});
 const apiRoot = './api/v1/';
 const defaultCenter = [46.8, 8.2];
 let map, tiles, detachRoute, locationMarkers, highlight;
 let currentAccount, currentTrip, nextOffset, detailRequest;
 let historyRequest = 0;
+let savedMapView;
+const themedMarkers = new Map();
 
 async function api(path, options = {}) {
   const headers = {'X-Network-Mapper-Web': '1'};
@@ -73,6 +76,7 @@ function clearTrip() {
   detachRoute = null;
   locationMarkers?.remove();
   locationMarkers = null;
+  themedMarkers.clear();
   highlight = null;
   currentTrip = null;
   incidentList.replaceChildren();
@@ -80,6 +84,47 @@ function clearTrip() {
   element('trip-metrics').hidden = true;
   element('trip-caption').textContent = 'Sélectionnez un trajet pour l’afficher.';
   mapStatus.textContent = '';
+}
+
+function selectWorkspaceTab(tab, focus = false) {
+  const showingTrips = tab.id === 'tab-trips';
+  if (!showingTrips && !element('workspace').hidden && map) {
+    savedMapView = {center: map.getCenter(), zoom: map.getZoom(), size: map.getSize()};
+  }
+  for (const candidate of workspaceTabs) {
+    const selected = candidate === tab;
+    candidate.setAttribute('aria-selected', String(selected));
+    candidate.tabIndex = selected ? 0 : -1;
+    element(candidate.getAttribute('aria-controls')).hidden = !selected;
+  }
+  if (showingTrips && savedMapView) {
+    const view = savedMapView;
+    savedMapView = null;
+    const container = map.getContainer();
+    if (container.clientWidth !== view.size.x || container.clientHeight !== view.size.y || !map.getSize().equals(view.size)) {
+      map.invalidateSize({animate: false, pan: false});
+    }
+    if (!map.getCenter().equals(view.center) || map.getZoom() !== view.zoom) {
+      map.setView(view.center, view.zoom, {animate: false, reset: true});
+    }
+  }
+  if (focus) tab.focus();
+}
+
+for (const [index, tab] of workspaceTabs.entries()) {
+  tab.addEventListener('click', () => selectWorkspaceTab(tab));
+  tab.addEventListener('keydown', event => {
+    let next;
+    switch (event.key) {
+      case 'ArrowLeft': next = (index + workspaceTabs.length - 1) % workspaceTabs.length; break;
+      case 'ArrowRight': next = (index + 1) % workspaceTabs.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = workspaceTabs.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    selectWorkspaceTab(workspaceTabs[next], true);
+  });
 }
 
 function showLogin(message = '') {
@@ -92,7 +137,11 @@ function showLogin(message = '') {
   historyList.replaceChildren();
   tokenList.replaceChildren();
   clearNewToken();
+  savedMapView = null;
+  element('account-content').hidden = true;
+  element('workspace-navigation').hidden = true;
   element('workspace').hidden = true;
+  element('settings').hidden = true;
   element('account-bar').hidden = true;
   if (accountDialog.open) accountDialog.close();
   element('access').hidden = false;
@@ -102,7 +151,9 @@ function showLogin(message = '') {
 function showAccount(account) {
   currentAccount = account;
   element('access').hidden = true;
-  element('workspace').hidden = false;
+  element('account-content').hidden = false;
+  element('workspace-navigation').hidden = false;
+  selectWorkspaceTab(workspaceTabs[0]);
   element('account-bar').hidden = false;
   element('account-name').textContent = account.username;
   document.querySelector('.avatar').textContent = account.username.slice(0, 2);
@@ -189,10 +240,10 @@ function showTrip(trip) {
   if (geometry.positions.length) {
     const first = geometry.positions[0];
     const last = geometry.positions.at(-1);
-    L.circleMarker(first, {radius: 5, color: '#fff', fillColor: '#126f9f', fillOpacity: 1, weight: 2})
+    themedMarker(first, {radius: 5, fillOpacity: 1, weight: 2}, '--first-marker')
       .bindTooltip('Première position').addTo(locationMarkers);
     if (last !== first && (last[0] !== first[0] || last[1] !== first[1])) {
-      L.circleMarker(last, {radius: 5, color: '#fff', fillColor: '#243e55', fillOpacity: 1, weight: 2})
+      themedMarker(last, {radius: 5, fillOpacity: 1, weight: 2}, '--last-marker', '--last-ring')
         .bindTooltip('Dernière position').addTo(locationMarkers);
     }
   }
@@ -210,17 +261,37 @@ function showTrip(trip) {
     incidentList.append(item);
     if (marker.start) {
       const title = 'Début de la coupure ' + (index + 1) + ' · ' + duration(span[0]);
-      addIncidentMarker(marker.start, {fillColor: '#b72831', radius: 8}, title, button);
+      addIncidentMarker(marker.start, 8, '--outage', title, button);
     }
     if (marker.recovery) {
       const title = 'Connexion de nouveau constatée · ' + duration(marker.recoveryTime);
-      addIncidentMarker(marker.recovery, {fillColor: '#167246', radius: 5}, title, button);
+      addIncidentMarker(marker.recovery, 5, '--recovery', title, button);
     }
   }
 }
 
-function addIncidentMarker(position, style, title, button) {
-  const marker = L.circleMarker(position, {color: '#fff', weight: 2, fillOpacity: 1, ...style})
+function markerColors(palette, fill, ring) {
+  const style = {color: palette.getPropertyValue(ring).trim()};
+  if (fill) style.fillColor = palette.getPropertyValue(fill).trim();
+  return style;
+}
+
+function themedMarker(position, options, fill, ring = '--marker-ring') {
+  const palette = getComputedStyle(document.documentElement);
+  const marker = L.circleMarker(position, {...options, ...markerColors(palette, fill, ring)});
+  themedMarkers.set(marker, {fill, ring});
+  return marker;
+}
+
+window.addEventListener('networkmapper-themechange', () => {
+  const palette = getComputedStyle(document.documentElement);
+  for (const [marker, colors] of themedMarkers) {
+    marker.setStyle(markerColors(palette, colors.fill, colors.ring));
+  }
+});
+
+function addIncidentMarker(position, radius, fill, title, button) {
+  const marker = themedMarker(position, {radius, weight: 2, fillOpacity: 1}, fill)
     .bindTooltip(title).addTo(locationMarkers);
   marker.on('click', () => {
     focusOutage(position, button);
@@ -231,12 +302,15 @@ function addIncidentMarker(position, style, title, button) {
 function focusOutage(position, button) {
   for (const candidate of incidentList.querySelectorAll('button')) candidate.removeAttribute('aria-current');
   button.setAttribute('aria-current', 'true');
-  if (highlight) locationMarkers.removeLayer(highlight);
+  if (highlight) {
+    themedMarkers.delete(highlight);
+    locationMarkers.removeLayer(highlight);
+  }
   highlight = null;
   element('incident-status').textContent = position ? '' : 'Aucune position GPS exploitable pendant cette coupure.';
   if (position) {
     map.setView(position, Math.max(map.getZoom(), 14), {animate: false});
-    highlight = L.circleMarker(position, {radius: 12, color: '#872838', weight: 2, fill: false, interactive: false})
+    highlight = themedMarker(position, {radius: 12, weight: 2, fill: false, interactive: false}, null, '--incident-highlight')
       .addTo(locationMarkers);
   }
 }
@@ -374,6 +448,9 @@ element('logout').addEventListener('click', async () => {
 });
 
 api('auth/me').then(showAccount).catch(error => showLogin(error.status === 401 ? '' : error.message));
+
+
+
 
 
 
