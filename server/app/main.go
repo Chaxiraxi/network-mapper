@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	serverVersion = "0.3.2"
+	serverVersion = "0.4.0"
 	maxStreams    = 4
 	maxDuration   = 10 * time.Second
 	transferLimit = 20 * time.Second
@@ -33,12 +33,17 @@ const (
 
 type config struct {
 	token, serverID, basePath, port string
+	communityAdminAccountID         string
 }
 
 func loadTransportConfig() (config, error) {
 	c := config{
 		token: os.Getenv("BEARER_TOKEN"), serverID: os.Getenv("SERVER_ID"),
 		basePath: os.Getenv("BASE_PATH"), port: os.Getenv("PORT"),
+		communityAdminAccountID: strings.ToLower(os.Getenv("NM_COMMUNITY_ADMIN_ACCOUNT_ID")),
+	}
+	if c.communityAdminAccountID != "" && !validUUID(c.communityAdminAccountID) {
+		return c, errors.New("NM_COMMUNITY_ADMIN_ACCOUNT_ID must be an account UUID")
 	}
 	if c.serverID == "" {
 		return c, errors.New("SERVER_ID must be a stable, nonempty identifier")
@@ -390,6 +395,9 @@ func main() {
 		log.Fatal(err)
 	}
 	handler := newService(db, cfg, directory, !insecure)
+	if err := handler.resumeCommunityMapIndexes(context.Background()); err != nil {
+		log.Fatal("could not resume community map indexing")
+	}
 	server := &http.Server{
 		Addr: address, Handler: handler, ReadHeaderTimeout: idleTimeout,
 		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024,

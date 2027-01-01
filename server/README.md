@@ -63,9 +63,9 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.3.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.3.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.4.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.4.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v032/`. Le script `rollback-production` rétablit l’image V0.3.1 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v040/`. Le script `rollback-production` rétablit l’image V0.3.2 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
 
 ## Essai de développement sur le NUC
 
@@ -158,3 +158,19 @@ Dans le conteneur en lecture seule, SQLite peut écrire ses fichiers temporaires
 ## Présentation des zones V0.3.2
 
 La carte demande une résolution trois niveaux au-dessus du zoom courant, ce qui donne des mailles de 32 pixels CSS lorsque le serveur peut conserver cette résolution. Le thème sombre renforce le remplissage et la bordure des zones. La sélection garde sa bordure distincte.
+## Carte communautaire V0.4.0
+
+Tous les comptes restent privés après migration. L’accord explicite concerne les mesures admissibles déjà sur le serveur et leurs futurs ajouts. Il faut au moins un trajet avec des observations géolocalisées provenant d’un appareil identifié pour accéder à la carte. Retirer l’accord retire l’accès et les mesures des réponses suivantes. Effacer le dernier trajet admissible retire également l’accès. Les archives et la synchronisation privées suivent leur cycle habituel.
+
+- `GET /api/v1/community/settings` renvoie l’état de participation, l’admissibilité, l’accès, le rôle et les quatre seuils configurés. `PUT` sur la même route enregistre `{"enabled":true}` ou `{"enabled":false}` depuis une session Web.
+- `GET /api/v1/community/map` utilise `resolution`, `bbox`, `operator`, `fromMs` inclusif et `toMs` exclusif. Les bornes explicites sont des minuits UTC. À défaut, la carte mesure les 90 jours UTC jusqu’à la fin du jour courant. Une zone sans observation récente peut afficher ses mesures historiques avec la mention correspondante. Le cadre sélectionne des cellules entières, indépendamment de la position des bords du cadre dans la grille.
+- `GET /api/v1/community/map/filters` liste les catégories d’opérateurs publiables en considérant leurs contributions admissibles à l’échelle de la carte. Les filtres restent soumis aux seuils de chaque zone. Les libellés viennent de codes réseau publics ou de la catégorie « Opérateur inconnu ».
+- `PUT /api/v1/community/thresholds` requiert la session Web de l’administrateur et attend les quatre valeurs entières `unfiltered`, `operator`, `period` et `operatorPeriod`, de 1 à 1000. Le filtre croisé applique au minimum les deux seuils individuels concernés. L’administrateur est désigné par l’UUID de son compte existant dans `NM_COMMUNITY_ADMIN_ACCOUNT_ID`, laissé vide lorsqu’aucune administration Web de ces seuils n’est prévue.
+
+Le taux est la moyenne des taux d’interruption par appareil identifié, calculés sur sa seule durée observée. Une revisite compte pour un seul trajet dans la récurrence de la zone. Les seuils comptent les comptes distincts après application des filtres. Les cellules de moins de trois comptes ou de trois trajets portent un indicateur de faible fiabilité. Un seuil de publication à un compte autorise des agrégats issus d’une seule personne et facilite les inférences sur des zones peu fréquentées.
+
+La carte et ses facettes requièrent un accès communautaire actif y compris avec un jeton personnel. Le serveur renvoie des cellules agrégées sans tracés, identifiants, profils ni événements individuels et interdit la mise en cache de ces réponses. La migration SQLite ajoute seulement les tables d’accord et de seuils. Un retour à V0.3.2 garde la base active, les comptes et les nouveaux trajets.
+
+### Essai V0.4.0 sur le NUC
+
+La copie isolée se trouve dans `/home/chaxiraxi/network-mapper-dev-v040`. Lancez la suite avec `docker compose -f compose.dev.yml run --rm --no-deps tests`. Le port NUC `127.0.0.1:21443` est lié à la boucle locale. Le tunnel PC `127.0.0.1:31443` et le relais local `http://localhost:31080/` utilisent le certificat d’essai. Les comptes, certificats de test et exports de sauvegarde restent hors Git.

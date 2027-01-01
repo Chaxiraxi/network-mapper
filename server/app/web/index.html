@@ -8,11 +8,12 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.3.0">
+  <link rel="stylesheet" href="./assets/app.css?v=0.4.0">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
-  <script defer src="./assets/personal-map.js?v=0.3.2"></script>
-  <script defer src="./assets/app.js?v=0.3.0"></script>
+  <script defer src="./assets/personal-map.js?v=0.4.0"></script>
+  <script defer src="./assets/community.js?v=0.4.0"></script>
+  <script defer src="./assets/app.js?v=0.4.0"></script>
 </head>
 <body>
   <header class="masthead">
@@ -48,10 +49,14 @@
       <section class="map-panel" aria-labelledby="map-title">
         <div class="map-head">
           <div><h1 id="map-title">Carte personnelle</h1><p id="trip-caption" class="muted">Tous vos trajets</p></div>
+          <div id="map-modes" class="map-modes" role="group" aria-label="Choix de la carte" hidden>
+            <button id="map-mode-personal" class="secondary" type="button" aria-pressed="true">Personnelle</button>
+            <button id="map-mode-community" class="secondary" type="button" aria-pressed="false">Communauté</button>
+          </div>
           <button id="back-to-map" class="secondary" type="button" hidden>Retour à la carte personnelle</button>
         </div>
         <form id="map-filters" class="map-filters" aria-label="Filtres de la carte">
-          <label>Appareil
+          <label id="map-device-field">Appareil
             <select id="map-device"><option value="">Tous les appareils</option></select>
           </label>
           <label>Opérateur
@@ -81,7 +86,9 @@
           <span><i class="zone-swatch zone-high"></i>&gt; 15–30 %</span>
           <span><i class="zone-swatch zone-severe"></i>&gt; 30 %</span>
           <span><i class="zone-swatch zone-unknown"></i>Taux indisponible</span>
-          <span><i class="legend-line overview-route"></i>Tracés GPS</span>
+          <span id="personal-route-legend"><i class="legend-line overview-route"></i>Tracés GPS</span>
+          <span id="community-history-legend" hidden><i class="zone-swatch zone-historical"></i>Historique</span>
+          <span id="community-confidence-legend" hidden><i class="zone-swatch zone-unreliable"></i>Données insuffisantes</span>
         </div>
         <div id="trip-legend" class="map-legend" aria-label="Légende du trajet" hidden>
           <span><i class="legend-line"></i>Connectivité observée</span>
@@ -102,9 +109,11 @@
           </div>
           <div id="zone-details" hidden>
             <dl class="metrics zone-metrics">
-              <div><dt>Temps sans Internet</dt><dd id="zone-rate"></dd></div>
+              <div><dt>Part sans Internet</dt><dd id="zone-rate"></dd></div>
               <div><dt>Durée observée</dt><dd id="zone-observed"></dd></div>
+              <div><dt>Durée sans Internet</dt><dd id="zone-outage"></dd></div>
               <div><dt>Trajets touchés</dt><dd id="zone-recurrence"></dd></div>
+              <div id="zone-community-accounts" hidden><dt>Comptes dans la zone</dt><dd id="zone-accounts"></dd></div>
             </dl>
             <p id="zone-status" class="muted" role="status"></p>
             <ul id="zone-devices" class="zone-devices" aria-label="Détail par appareil"></ul>
@@ -145,6 +154,29 @@
           <label><input id="theme-system" name="theme" type="radio" value="system" checked><span>Système</span></label>
         </div>
       </fieldset>
+      <section class="panel community-settings" aria-labelledby="community-title">
+        <div class="panel-head">
+          <h2 id="community-title">Participation communautaire</h2>
+          <button id="community-membership" class="secondary" type="button" hidden></button>
+        </div>
+        <p id="community-participation" class="muted" role="status">Chargement des paramètres…</p>
+        <p id="community-settings-message" class="form-message" role="status" hidden></p>
+        <button id="community-settings-retry" class="secondary" type="button" hidden>Actualiser la participation</button>
+        <section id="community-thresholds-panel" class="community-thresholds" aria-labelledby="community-thresholds-title" hidden>
+          <h3 id="community-thresholds-title">Seuils de confidentialité</h3>
+          <p class="muted">Nombre minimal de comptes distincts pour publier un agrégat.</p>
+          <p class="muted">Avec un opérateur et une période, le seuil appliqué est le plus élevé des trois seuils concernés.</p>
+          <dl id="community-thresholds" class="community-threshold-list"></dl>
+          <form id="community-threshold-form" class="community-threshold-form" hidden>
+            <label>Sans filtre <input name="unfiltered" type="number" min="1" step="1" required></label>
+            <label>Opérateur <input name="operator" type="number" min="1" step="1" required></label>
+            <label>Période <input name="period" type="number" min="1" step="1" required></label>
+            <label>Opérateur et période <input name="operatorPeriod" type="number" min="1" step="1" required></label>
+            <button class="primary" type="submit">Enregistrer les seuils</button>
+            <span id="community-threshold-message" class="form-message" role="status"></span>
+          </form>
+        </section>
+      </section>
     </section>
   </main>
 
@@ -165,6 +197,19 @@
       <ul id="token-list" class="token-list"></ul>
     </section>
     <div class="dialog-foot"><button id="logout" class="secondary" type="button">Se déconnecter</button></div>
+  </dialog>
+
+  <dialog id="community-consent" aria-labelledby="community-consent-title">
+    <h2 id="community-consent-title">Participer à la communauté ?</h2>
+    <p>Toutes les mesures présentes et futures de votre compte sur le serveur contribueront aux statistiques communautaires, y compris vos trajets, modèles d’appareil et opérateurs.</p>
+    <p>Un agrégat peut refléter les mesures d’une seule personne et révéler ses habitudes. Les seuils peuvent être modifiés jusqu’à un compte, sans notification.</p>
+    <p>Ce choix ne déclenche aucun envoi depuis votre téléphone et ne modifie pas la synchronisation Android. Vous pouvez vous retirer à tout moment et garder votre historique privé.</p>
+    <label class="consent-check"><input id="community-consent-ack" type="checkbox"> Je comprends et j’accepte cette utilisation de mes mesures.</label>
+    <p id="community-consent-message" class="form-message" role="status" hidden></p>
+    <div class="dialog-foot">
+      <form method="dialog"><button class="secondary" type="submit" autofocus>Annuler</button></form>
+      <button id="community-consent-confirm" class="primary" type="button" disabled>Activer ma participation</button>
+    </div>
   </dialog>
 
   <dialog id="delete-dialog" aria-labelledby="delete-title">

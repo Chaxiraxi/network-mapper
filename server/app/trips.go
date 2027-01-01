@@ -73,6 +73,9 @@ func (s *service) uploadTrip(w http.ResponseWriter, r *http.Request, auth creden
 		s.storageError(w, err)
 		return
 	}
+	if status == http.StatusCreated {
+		s.requestMapIndex(auth.ID)
+	}
 	writeJSON(w, status, result)
 }
 

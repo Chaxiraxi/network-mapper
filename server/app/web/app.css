@@ -259,6 +259,31 @@ dialog label { margin: 10px 0 5px; }
 .zone-devices { list-style: none; margin: 0; padding: 0; }
 .zone-devices li { display: flex; flex-wrap: wrap; gap: .2rem .6rem; padding: .45rem 0; border-bottom: 1px solid var(--line); font-size: .84rem; }
 .zone-devices span { color: var(--muted); }
+.map-modes { display: inline-flex; gap: .25rem; align-items: center; }
+.map-modes button[aria-pressed="true"] { border-color: var(--selected-border); background: var(--selected); color: var(--accent); }
+.map-filters.community-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.zone-historical { border: 1px dashed var(--muted); background: transparent; }
+.zone-unreliable { border: 2px dotted var(--muted); background: transparent; }
+.zone-metrics { grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); }
+.community-settings { margin-top: 1rem; padding: clamp(12px, 2.8vw, 22px); }
+.community-settings .panel-head { flex-wrap: wrap; }
+.community-settings > p { margin-top: .65rem; }
+.community-settings > button:not([hidden]) { margin-top: .65rem; }
+.community-thresholds { border-top: 1px solid var(--line); margin-top: .85rem; padding-top: .85rem; }
+.community-thresholds > p { margin-top: .35rem; }
+.community-threshold-list { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .45rem .9rem; margin-top: .65rem; }
+.community-threshold-list dd { text-align: end; font-weight: 700; }
+.community-threshold-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem .8rem; margin-top: .65rem; align-items: end; }
+.community-threshold-form label { min-width: 0; }
+.community-threshold-form input { width: 100%; }
+.community-threshold-form .form-message { align-self: center; }
+.community-threshold-form .threshold-success { color: var(--accent); }
+.consent-check { display: flex; gap: .55rem; align-items: flex-start; color: var(--ink); padding: .55rem 0; }
+.consent-check input[type='checkbox'] {
+  flex: 0 0 18px; width: 18px; height: 18px; min-height: 0; padding: 0; margin: .12rem 0 0;
+  accent-color: var(--accent);
+}
+#community-consent .dialog-foot { gap: .6rem; flex-wrap: wrap; }
 @media (max-width: 740px) {
   .map-filters { padding-inline: 12px; }
   .zone-panel { padding-inline: 12px; }
@@ -266,7 +291,8 @@ dialog label { margin: 10px 0 5px; }
 }
 @media (max-width: 450px) {
   .map-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .map-filters label:has(#map-period) { grid-column: 1 / -1; }
+  .map-filters:not(.community-filters) label:has(#map-period) { grid-column: 1 / -1; }
+  .community-threshold-form button,.community-threshold-form .form-message { grid-column: 1 / -1; }
 }
 @media (max-width: 410px) {
   .metrics { gap: 4px; }

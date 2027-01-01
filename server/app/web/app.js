@@ -12,10 +12,11 @@ const dates = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium', timeStyle: 
 const apiRoot = './api/v1/';
 const outagePercent = new Intl.NumberFormat('fr-FR', {style: 'percent', maximumFractionDigits: 1});
 const defaultCenter = [46.8, 8.2];
-let map, tiles, detachRoute, locationMarkers, highlight, personalMap;
+let map, tiles, detachRoute, locationMarkers, highlight, personalMap, membership;
 let currentAccount, currentTrip, nextOffset, detailRequest;
 let historyRequest = 0;
 let savedMapView;
+let mapMode = 'personal', communityAccess = false, communityViewRequest = 0;
 const themedMarkers = new Map();
 
 async function api(path, options = {}) {
@@ -99,6 +100,7 @@ function selectWorkspaceTab(tab, focus = false) {
   const showingTrips = tab.id === 'tab-trips';
   if (!showingTrips && !element('workspace').hidden && map) {
     savedMapView = {center: map.getCenter(), zoom: map.getZoom(), size: map.getSize()};
+    suspendCommunity();
   }
   for (const candidate of workspaceTabs) {
     const selected = candidate === tab;
@@ -118,6 +120,7 @@ function selectWorkspaceTab(tab, focus = false) {
     }
   }
   personalMap?.setVisible(showingTrips);
+  membership?.refresh();
   if (focus) tab.focus();
 }
 
@@ -140,6 +143,12 @@ for (const [index, tab] of workspaceTabs.entries()) {
 function showLogin(message = '') {
   currentAccount = null;
   historyRequest++;
+  communityViewRequest++;
+  membership?.dispose();
+  membership = null;
+  communityAccess = false;
+  mapMode = 'personal';
+  updateMapModeUI();
   personalMap?.dispose();
   personalMap = null;
   clearTrip();
@@ -173,7 +182,15 @@ function showAccount(account) {
   map.setView(defaultCenter, 7, {animate: false});
   showTiles();
   personalMap?.dispose();
-  personalMap = personalMaps.create({map, api, onError: showError, formatDuration: duration});
+  personalMap = personalMaps.create({map, api, onError: showError, onCommunityDenied: denyCommunity, formatDuration: duration});
+  membership?.dispose();
+  membership = communitySettings.create({
+    api,
+    onSettings: applyCommunitySettings,
+    onInvalidate: suspendCommunity,
+    onUnauthorized: error => showError(error, mapStatus),
+  });
+  membership.refresh();
   personalMap.setVisible(true);
   showOverview();
   loadHistory(false);
@@ -183,6 +200,71 @@ function showError(error, target) {
   if (error.status === 401) showLogin('Votre session a expiré.');
   else target.textContent = error.message;
 }
+
+function updateMapModeUI() {
+  const shared = mapMode === 'community';
+  element('map-modes').hidden = !communityAccess || Boolean(currentTrip);
+  element('map-mode-personal').setAttribute('aria-pressed', String(!shared));
+  element('map-mode-community').setAttribute('aria-pressed', String(shared));
+  if (!currentTrip) {
+    element('map-title').textContent = shared ? 'Carte Communauté' : 'Carte personnelle';
+    element('map').setAttribute('aria-label', shared ? 'Carte communautaire interactive' : 'Carte personnelle interactive');
+  }
+}
+
+function useMapMode(next) {
+  if (mapMode !== next) {
+    mapMode = next;
+    personalMap?.setMode(next);
+  }
+  updateMapModeUI();
+}
+
+function suspendCommunity() {
+  communityViewRequest++;
+  personalMap?.pauseCommunity(true);
+}
+
+function applyCommunitySettings(settings) {
+  communityAccess = Boolean(settings?.access);
+  if (!communityAccess) useMapMode('personal');
+  else if (!document.hidden && !element('workspace').hidden) personalMap?.pauseCommunity(false);
+  updateMapModeUI();
+}
+
+function denyCommunity() {
+  suspendCommunity();
+  applyCommunitySettings(null);
+  membership?.refresh();
+}
+
+element('map-mode-personal').addEventListener('click', () => {
+  communityViewRequest++;
+  useMapMode('personal');
+});
+element('map-mode-community').addEventListener('click', async event => {
+  if (!membership || !communityAccess || currentTrip || mapMode === 'community') return;
+  const button = event.currentTarget;
+  const request = ++communityViewRequest;
+  button.disabled = true;
+  try {
+    const settings = await membership.refresh();
+    if (request === communityViewRequest && settings?.access && !document.hidden && !element('workspace').hidden) {
+      useMapMode('community');
+    }
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) suspendCommunity();
+  else membership?.refresh();
+});
+window.addEventListener('pagehide', suspendCommunity);
+window.addEventListener('pageshow', event => {
+  if (event.persisted) membership?.refresh();
+});
 
 async function loadHistory(append) {
   const request = ++historyRequest;
@@ -220,14 +302,13 @@ function showOverview(focus = false) {
   clearTrip();
   for (const button of historyList.querySelectorAll('[aria-current]')) button.removeAttribute('aria-current');
   const title = element('map-title');
-  title.textContent = 'Carte personnelle';
   element('trip-caption').textContent = 'Tous vos trajets';
-  element('map').setAttribute('aria-label', 'Carte personnelle interactive');
   element('map-filters').hidden = false;
   element('zone-legend').hidden = false;
   element('trip-legend').hidden = true;
   element('back-to-map').hidden = true;
   personalMap?.leaveDetail();
+  updateMapModeUI();
   if (focus) {
     title.tabIndex = -1;
     title.focus({preventScroll: true});
@@ -238,6 +319,8 @@ async function loadTrip(id) {
   personalMap?.enterDetail();
   clearTrip();
   currentTrip = id;
+  communityViewRequest++;
+  useMapMode('personal');
   element('map-title').textContent = 'Détail du trajet';
   element('trip-caption').textContent = '';
   element('map').setAttribute('aria-label', 'Carte interactive du trajet');
@@ -394,6 +477,7 @@ element('confirm-delete-trip').addEventListener('click', async event => {
     await api('trips/' + encodeURIComponent(trip), {method: 'DELETE', body: JSON.stringify({confirm: true})});
     if (currentAccount !== owner) return;
     personalMap?.invalidate();
+    membership?.refresh();
     if (currentTrip === trip) showOverview();
     await loadHistory(false);
   } catch (error) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -40,39 +41,59 @@ func initializeMap(db *sql.DB) error {
 }
 
 func (s *service) requestMapIndex(accountID string) {
-	select {
-	case s.mapIndex <- struct{}{}:
-	default:
+	s.mapIndexMu.Lock()
+	defer s.mapIndexMu.Unlock()
+	if !slices.Contains(s.mapIndexQueue, accountID) {
+		s.mapIndexQueue = append(s.mapIndexQueue, accountID)
+	}
+	if s.mapIndexRunning {
 		return
 	}
-	go func() {
-		defer func() { <-s.mapIndex }()
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-		defer cancel()
-		for ctx.Err() == nil {
-			var uuid, deviceID string
-			err := s.db.QueryRowContext(ctx, `SELECT t.uuid,coalesce(json_extract(t.summary,'$.deviceId'),'')
-				FROM trips t LEFT JOIN map_projections p ON p.account_id=t.account_id AND p.uuid=t.uuid
-				WHERE t.account_id=? AND p.uuid IS NULL ORDER BY t.started_ms DESC LIMIT 1`, accountID).Scan(&uuid, &deviceID)
-			if errors.Is(err, sql.ErrNoRows) {
-				return
-			}
-			if err == nil {
-				err = s.indexMapTrip(ctx, accountID, uuid, deviceID)
-			}
-			if err != nil {
-				if ctx.Err() == nil {
-					var sqliteError interface{ Code() int }
-					if errors.As(err, &sqliteError) {
-						log.Printf("map projection: sqlite code %d", sqliteError.Code())
-					} else {
-						log.Printf("map projection: %T", err)
-					}
-				}
-				return
-			}
+	s.mapIndexRunning = true
+	go s.runMapIndexQueue()
+}
+
+func (s *service) runMapIndexQueue() {
+	for {
+		s.mapIndexMu.Lock()
+		if len(s.mapIndexQueue) == 0 {
+			s.mapIndexRunning = false
+			s.mapIndexMu.Unlock()
+			return
 		}
-	}()
+		accountID := s.mapIndexQueue[0]
+		s.mapIndexQueue = slices.Delete(s.mapIndexQueue, 0, 1)
+		s.mapIndexMu.Unlock()
+		s.indexPendingMapTrips(accountID)
+	}
+}
+
+func (s *service) indexPendingMapTrips(accountID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	for ctx.Err() == nil {
+		var uuid, deviceID string
+		err := s.db.QueryRowContext(ctx, `SELECT t.uuid,coalesce(json_extract(t.summary,'$.deviceId'),'')
+			FROM trips t LEFT JOIN map_projections p ON p.account_id=t.account_id AND p.uuid=t.uuid
+			WHERE t.account_id=? AND p.uuid IS NULL ORDER BY t.started_ms DESC LIMIT 1`, accountID).Scan(&uuid, &deviceID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return
+		}
+		if err == nil {
+			err = s.indexMapTrip(ctx, accountID, uuid, deviceID)
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				var sqliteError interface{ Code() int }
+				if errors.As(err, &sqliteError) {
+					log.Printf("map projection: sqlite code %d", sqliteError.Code())
+				} else {
+					log.Printf("map projection: %T", err)
+				}
+			}
+			return
+		}
+	}
 }
 
 func (s *service) indexMapTrip(ctx context.Context, accountID, uuid, deviceID string) error {

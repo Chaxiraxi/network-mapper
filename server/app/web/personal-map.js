@@ -26,6 +26,10 @@ const personalMaps = (() => {
     return formatCount.format(cell.affectedTrips) + ' sur ' + formatCount.format(cell.trips);
   }
 
+  function publicCell({id, bounds, observedMs, outageMs, rate, trips, affectedTrips, accounts, historical, lowReliability}) {
+    return {id, bounds, observedMs, outageMs, rate, trips, affectedTrips, accounts, historical, lowReliability};
+  }
+
   function overlaps(a, b) {
     return a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
   }
@@ -88,7 +92,7 @@ const personalMaps = (() => {
     return result;
   }
 
-  function create({map, api, onError, formatDuration}) {
+  function create({map, api, onError, onCommunityDenied, formatDuration}) {
     const element = id => document.getElementById(id);
     const filterForm = element('map-filters');
     const device = element('map-device');
@@ -109,28 +113,54 @@ const personalMaps = (() => {
     let active = false, shown = false, destroyed = false, moving = false, initialFit = true;
     let timer, catalogue, filterRequest, measureRequest, cellRequest, viewBeforeDetail;
     let revision, current, renderer, shapes, detachRoutes, selected, drawnWorld;
+    let mode = 'personal', savedPersonal, personalCatalogue, communityPaused = false, pendingOperator = '';
     const zones = new Map();
 
-    function visible() { return active && shown && !destroyed; }
+    function community() { return mode === 'community'; }
+    function visible() { return active && shown && !destroyed && !(community() && communityPaused); }
+
+    function loadError(error, target) {
+      if (community() && error.status === 403) onCommunityDenied();
+      else onError(error, target);
+    }
+
+    function cellSummary(cell) {
+      const labels = [rateText(cell.rate), 'trajets touchés ' + recurrence(cell)];
+      if (community() && cell.historical) labels.push('Historique');
+      if (community() && cell.lowReliability) labels.push('Données insuffisantes');
+      return labels.join(' · ');
+    }
+
+    function caption() {
+      if (community()) return 'Agrégats des contributeurs, vous compris';
+      return filters()?.size ? 'Trajets filtrés' : 'Tous vos trajets';
+    }
 
     function filters() {
       const params = new URLSearchParams();
-      if (device.value) params.set('deviceId', device.value);
-      if (operator.value) params.set('operator', operator.value);
+      if (!community() && device.value) params.set('deviceId', device.value);
+      const chosenOperator = operator.value || (community() ? pendingOperator : '');
+      if (chosenOperator) params.set('operator', chosenOperator);
       if (period.value === 'custom') {
-        const asDate = input => input.value ? new Date(input.value + 'T00:00:00') : null;
+        const asDate = input => input.value ? new Date(input.value + 'T00:00:00' + (community() ? 'Z' : '')) : null;
         const first = asDate(from);
         const last = asDate(to);
         if (first && last && first > last) return null;
         if (first) params.set('fromMs', first.getTime());
         if (last) {
-          last.setDate(last.getDate() + 1);
+          if (community()) last.setUTCDate(last.getUTCDate() + 1);
+          else last.setDate(last.getDate() + 1);
           params.set('toMs', last.getTime());
         }
       } else if (period.value) {
         const first = new Date();
-        first.setHours(0, 0, 0, 0);
-        first.setDate(first.getDate() - Number(period.value) + 1);
+        if (community()) {
+          first.setUTCHours(0, 0, 0, 0);
+          first.setUTCDate(first.getUTCDate() - Number(period.value) + 1);
+        } else {
+          first.setHours(0, 0, 0, 0);
+          first.setDate(first.getDate() - Number(period.value) + 1);
+        }
         params.set('fromMs', first.getTime());
       }
       return params;
@@ -158,6 +188,8 @@ const personalMaps = (() => {
       selector.value = '';
       details.hidden = true;
       deviceList.replaceChildren();
+      zoneStatus.textContent = '';
+      for (const id of ['zone-rate', 'zone-observed', 'zone-outage', 'zone-recurrence', 'zone-accounts']) element(id).textContent = '';
     }
 
     function clearLayers() {
@@ -170,6 +202,7 @@ const personalMaps = (() => {
       renderer = null;
       current = null;
       zones.clear();
+      selector.replaceChildren(new Option('Sélectionner une zone', ''));
       zonePanel.hidden = true;
     }
 
@@ -184,17 +217,21 @@ const personalMaps = (() => {
       const request = new AbortController();
       filterRequest = request;
       try {
-        const data = await api('map/filters', {signal: request.signal});
+        const data = await api((community() ? 'community/' : '') + 'map/filters', {signal: request.signal});
         if (!visible() || filterRequest !== request) return;
         const previous = filters()?.toString();
         if (!data.indexing) catalogue = data;
-        setOptions(device, data.devices, 'Tous les appareils');
+        if (!community()) setOptions(device, data.devices, 'Tous les appareils');
         setOptions(operator, data.operators, 'Tous les opérateurs');
+        if (community() && pendingOperator) {
+          if (data.operators.some(option => option.id === pendingOperator)) operator.value = pendingOperator;
+          pendingOperator = '';
+        }
         if (filters()?.toString() !== previous) changeFilters();
       } catch (error) {
         if (filterRequest === request && error.name !== 'AbortError') {
           filterStatus.hidden = false;
-          onError(error, filterStatus);
+          loadError(error, filterStatus);
         }
       } finally {
         if (filterRequest === request) filterRequest = null;
@@ -208,7 +245,7 @@ const personalMaps = (() => {
       cancelMeasure();
       clearLayers();
       const selectedFilters = filters();
-      element('trip-caption').textContent = selectedFilters?.size ? 'Trajets filtrés' : 'Tous vos trajets';
+      element('trip-caption').textContent = caption();
       if (!selectedFilters) {
         filterStatus.textContent = 'La date de fin doit être égale ou postérieure à la date de début.';
         filterStatus.hidden = false;
@@ -238,7 +275,8 @@ const personalMaps = (() => {
       const key = params.toString();
       const view = viewport(map);
       const resolution = Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 3));
-      const hit = cached(view, resolution, key);
+      const shared = community();
+      const hit = shared ? null : cached(view, resolution, key);
       if (hit) {
         paint(hit);
         return;
@@ -250,28 +288,31 @@ const personalMaps = (() => {
       const bounds = queryBounds(map, view, resolution);
       params.set('resolution', resolution);
       params.set('bbox', bounds.join(','));
-      params.set('paths', '1');
+      if (!shared) params.set('paths', '1');
       status.textContent = current ? 'Actualisation des zones…' : 'Chargement de la carte…';
       try {
-        const data = await api('map?' + params, {signal: request.signal});
+        const response = await api((shared ? 'community/' : '') + 'map?' + params, {signal: request.signal});
         if (!visible() || moving || measureRequest !== request) return;
         measureRequest = null;
-        if (data.version !== 1 || !Array.isArray(data.cells) || !Array.isArray(data.paths)) {
+        if (!Array.isArray(response?.cells) || (!shared && (response.version !== 1 || !Array.isArray(response.paths)))) {
           throw new Error('Les données cartographiques sont indisponibles.');
         }
-        if (revision !== undefined && data.revision !== revision) cache.clear();
-        revision = data.revision;
+        const data = shared ? {cells: response.cells.map(publicCell)} : response;
+        if (!shared) {
+          if (revision !== undefined && data.revision !== revision) cache.clear();
+          revision = data.revision;
+        }
         const entry = {data, resolution, filterKey: key, bounds};
-        if (!data.indexing) {
+        if (!shared && !data.indexing) {
           cache.set(params.toString(), entry);
           if (cache.size > cacheLimit) cache.delete(cache.keys().next().value);
         }
         paint(entry);
-        if (data.indexing) {
+        if (!shared && data.indexing) {
           status.textContent = 'Préparation de la carte…'
             + (data.pendingTrips > 0 ? ' Trajets restants · ' + formatCount.format(data.pendingTrips) : '');
           timer = setTimeout(requestViewport, 1000);
-        } else if (initialFit) {
+        } else if (!shared && initialFit) {
           initialFit = false;
           if (data.extent) {
             map.fitBounds([[data.extent[1], data.extent[0]], [data.extent[3], data.extent[2]]],
@@ -281,7 +322,7 @@ const personalMaps = (() => {
         if (!data.indexing) loadFilters();
       } catch (error) {
         if (visible() && !moving && !request.signal.aborted && (!measureRequest || measureRequest === request)
-            && error.name !== 'AbortError') onError(error, status);
+            && error.name !== 'AbortError') loadError(error, status);
       } finally {
         if (measureRequest === request) measureRequest = null;
       }
@@ -327,11 +368,13 @@ const personalMaps = (() => {
             selectCell(cell.id);
           });
           const caption = document.createElement('span');
-          caption.textContent = rateText(cell.rate) + ' · trajets touchés ' + recurrence(cell);
+          caption.textContent = cellSummary(cell);
           shape.bindTooltip(caption, {sticky: true});
           zones.set(cell.id, {cell, shape});
         }
-        if (entry.data.paths.length) detachRoutes = routeLayers.draw(map, geometry(entry.data.paths, reference), true);
+        if (!community() && entry.data.paths.length) {
+          detachRoutes = routeLayers.draw(map, geometry(entry.data.paths, reference), true);
+        }
       }
       const view = viewport(map);
       const center = (view[0] + view[2]) / 2;
@@ -339,12 +382,13 @@ const personalMaps = (() => {
         .filter(cell => overlaps(shiftBounds(cell.bounds, center), view));
       const visibleSelection = selected;
       selector.replaceChildren(new Option('Sélectionner une zone', ''), ...inView.map((cell, index) =>
-        new Option('Zone ' + (index + 1) + ' · ' + rateText(cell.rate) + ' · ' + recurrence(cell), cell.id)));
+        new Option('Zone ' + (index + 1) + ' · ' + cellSummary(cell), cell.id)));
       if (visibleSelection) selector.value = visibleSelection;
       selector.disabled = Boolean(entry.data.indexing);
       zonePanel.hidden = !inView.length;
       if (!inView.length) {
-        status.textContent = entry.data.extent ? 'Aucune zone mesurée dans cette vue.' : 'Aucune mesure géolocalisée pour ces filtres.';
+        status.textContent = community() ? 'Aucune zone publiée dans cette vue pour ces filtres.'
+          : entry.data.extent ? 'Aucune zone mesurée dans cette vue.' : 'Aucune mesure géolocalisée pour ces filtres.';
       } else {
         const [west, south, east, north] = inView[0].bounds;
         const middle = (south + north) / 2;
@@ -352,7 +396,8 @@ const personalMaps = (() => {
         const distance = width >= 1000 ? formatCount.format(Math.round(width / 1000)) + ' km'
           : formatCount.format(Math.round(width)) + ' m';
         status.textContent = formatCount.format(inView.length) + (inView.length === 1 ? ' zone visible' : ' zones visibles')
-          + ' · Maille d’environ ' + distance + (entry.data.pathsTruncated ? ' · Tracés partiellement affichés' : '');
+          + ' · Maille d’environ ' + distance + (!community() && entry.data.pathsTruncated ? ' · Tracés partiellement affichés' : '')
+          + (community() && inView.some(cell => cell.historical) ? ' · Certaines zones affichent des données historiques' : '');
       }
     }
 
@@ -362,7 +407,11 @@ const personalMaps = (() => {
       const style = focused
         ? {weight: dark ? 3.2 : 3, opacity: 1, fillOpacity: dark ? .74 : .65}
         : {weight: dark ? 1.25 : 1, opacity: dark ? .9 : .8, fillOpacity: dark ? .58 : .41};
-      return {...style, color: focused ? theme.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill};
+      const dashes = [];
+      if (community() && cell.historical) dashes.push(5, 4);
+      if (community() && cell.lowReliability) dashes.push(2, 3);
+      return {...style, color: focused ? theme.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill,
+        dashArray: dashes.length ? dashes.join(' ') : null};
     }
 
     function recolor() {
@@ -382,7 +431,16 @@ const personalMaps = (() => {
       details.hidden = false;
       element('zone-rate').textContent = rateText(zone.cell.rate);
       element('zone-observed').textContent = formatDuration(zone.cell.observedMs);
+      element('zone-outage').textContent = formatDuration(zone.cell.outageMs);
       element('zone-recurrence').textContent = recurrence(zone.cell);
+      if (community()) {
+        element('zone-accounts').textContent = formatCount.format(zone.cell.accounts);
+        zoneStatus.textContent = [
+          zone.cell.historical ? 'Données historiques. Pas de résultat récent publiable dans cette zone.' : '',
+          zone.cell.lowReliability ? 'Données insuffisantes. Le volume d’observations est trop faible pour tirer une conclusion fiable.' : '',
+        ].filter(Boolean).join(' ');
+        return;
+      }
       zoneStatus.textContent = 'Chargement du détail par appareil…';
       const params = filters();
       params.set('cell', id);
@@ -426,6 +484,7 @@ const personalMaps = (() => {
       shown = next;
       if (!visible()) {
         suspendRequests();
+        if (community()) clearLayers();
       } else {
         loadFilters();
         requestViewport();
@@ -439,7 +498,7 @@ const personalMaps = (() => {
         viewBeforeDetail = null;
       }
       active = true;
-      element('trip-caption').textContent = filters()?.size ? 'Trajets filtrés' : 'Tous vos trajets';
+      element('trip-caption').textContent = caption();
       if (visible()) {
         loadFilters();
         requestViewport();
@@ -458,9 +517,66 @@ const personalMaps = (() => {
       cache.clear();
       revision = undefined;
       catalogue = null;
+      personalCatalogue = null;
       suspendRequests();
       clearLayers();
       if (visible()) {
+        loadFilters();
+        requestViewport();
+      }
+    }
+
+    function setMode(next) {
+      if (mode === next) return;
+      const fields = [device, operator, period, from, to];
+      if (!community()) {
+        savedPersonal = fields.map(input => input.value);
+        personalCatalogue = catalogue;
+      }
+      suspendRequests();
+      clearLayers();
+      mode = next;
+      communityPaused = false;
+      pendingOperator = '';
+      initialFit = false;
+      const shared = community();
+      catalogue = shared ? null : personalCatalogue;
+      setOptions(device, catalogue?.devices || [], 'Tous les appareils');
+      setOptions(operator, catalogue?.operators || [], 'Tous les opérateurs');
+      for (const [i, field] of fields.entries()) field.value = shared ? '' : savedPersonal?.[i] || '';
+      element('map-device-field').hidden = shared;
+      filterForm.classList.toggle('community-filters', shared);
+      element('map-date-range').hidden = period.value !== 'custom';
+      element('personal-route-legend').hidden = shared;
+      element('community-history-legend').hidden = !shared;
+      element('community-confidence-legend').hidden = !shared;
+      element('zone-community-accounts').hidden = !shared;
+      period.options[0].textContent = shared ? '90 derniers jours · repli historique' : 'Tout l’historique';
+      element('trip-caption').textContent = caption();
+      feedbackReset();
+      if (visible()) {
+        loadFilters();
+        requestViewport();
+      }
+    }
+
+    function feedbackReset() {
+      filterStatus.textContent = '';
+      filterStatus.hidden = true;
+      status.textContent = '';
+    }
+
+    function pauseCommunity(paused) {
+      if (!community() || paused === communityPaused) return;
+      communityPaused = paused;
+      suspendRequests();
+      clearLayers();
+      catalogue = null;
+      if (paused) {
+        pendingOperator = operator.value || pendingOperator;
+        setOptions(operator, [], 'Tous les opérateurs');
+        status.textContent = '';
+      } else if (visible()) {
         loadFilters();
         requestViewport();
       }
@@ -481,6 +597,13 @@ const personalMaps = (() => {
       clearLayers();
       cache.clear();
       filterForm.reset();
+      element('map-device-field').hidden = false;
+      filterForm.classList.remove('community-filters');
+      element('personal-route-legend').hidden = false;
+      element('community-history-legend').hidden = true;
+      element('community-confidence-legend').hidden = true;
+      element('zone-community-accounts').hidden = true;
+      period.options[0].textContent = 'Tout l’historique';
       setOptions(device, [], 'Tous les appareils');
       setOptions(operator, [], 'Tous les opérateurs');
       element('map-date-range').hidden = true;
@@ -493,7 +616,7 @@ const personalMaps = (() => {
       map.off('moveend zoomend resize', onMoveEnd);
     }
 
-    return {setVisible, enterDetail, leaveDetail, invalidate, dispose};
+    return {setVisible, enterDetail, leaveDetail, invalidate, setMode, pauseCommunity, dispose};
   }
 
   return {create};

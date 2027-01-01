@@ -29,26 +29,31 @@ const webHeader = "X-Network-Mapper-Web"
 const sessionCookie = "nm_session"
 
 type service struct {
-	db              *sql.DB
-	mux             *http.ServeMux
-	directory       string
-	basePath        string
-	secureCookies   bool
-	uploadSlots     chan struct{}
-	archiveSlots    chan struct{}
-	projectionSlots chan struct{}
-	mapIndex        chan struct{}
-	loginSlots      chan struct{}
-	loginMu         sync.Mutex
-	loginAttempts   map[string]uint
-	loginMinute     int64
+	db                      *sql.DB
+	mux                     *http.ServeMux
+	directory               string
+	basePath                string
+	secureCookies           bool
+	uploadSlots             chan struct{}
+	archiveSlots            chan struct{}
+	projectionSlots         chan struct{}
+	mapIndexMu              sync.Mutex
+	mapIndexQueue           []string
+	mapIndexRunning         bool
+	loginSlots              chan struct{}
+	loginMu                 sync.Mutex
+	loginAttempts           map[string]uint
+	loginMinute             int64
+	communityAdminAccountID string
+	communitySlots          chan struct{}
 }
 
 func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *service {
 	s := &service{
 		db: db, mux: http.NewServeMux(), directory: directory, basePath: cfg.basePath,
-		secureCookies: secureCookies, uploadSlots: make(chan struct{}, 1), archiveSlots: make(chan struct{}, 2), projectionSlots: make(chan struct{}, 1), mapIndex: make(chan struct{}, 1), loginSlots: make(chan struct{}, 2),
-		loginAttempts: make(map[string]uint),
+		secureCookies: secureCookies, uploadSlots: make(chan struct{}, 1), archiveSlots: make(chan struct{}, 2), projectionSlots: make(chan struct{}, 1), loginSlots: make(chan struct{}, 2),
+		loginAttempts:           make(map[string]uint),
+		communityAdminAccountID: cfg.communityAdminAccountID, communitySlots: make(chan struct{}, 4),
 	}
 	speed := newAPI(cfg)
 	speed.accountAuth = func(r *http.Request, token string) bool {
@@ -76,6 +81,11 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map", s.authorized(s.personalMap))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/filters", s.authorized(s.personalMapFilters))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/cell", s.authorized(s.personalMapCell))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/settings", s.authorized(s.communitySettings))
+	s.mux.HandleFunc("PUT "+cfg.basePath+"/api/v1/community/settings", s.authorized(s.setCommunityConsent))
+	s.mux.HandleFunc("PUT "+cfg.basePath+"/api/v1/community/thresholds", s.authorized(s.setCommunityThresholds))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/map", s.authorized(s.communityMap))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/map/filters", s.authorized(s.communityMapFilters))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/trips/{uuid}/archive", s.authorized(s.downloadTrip))
 	s.mux.HandleFunc("DELETE "+cfg.basePath+"/api/v1/trips/{uuid}", s.authorized(s.deleteTrip))
 	static, err := fs.Sub(webFiles, "web")

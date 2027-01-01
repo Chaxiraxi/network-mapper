@@ -1,0 +1,206 @@
+'use strict';
+
+const communitySettings = (() => {
+  const thresholdFields = [
+    ['unfiltered', 'Sans filtre'], ['operator', 'Opérateur'], ['period', 'Période'],
+    ['operatorPeriod', 'Opérateur et période'],
+  ];
+
+  function create({api, onSettings, onInvalidate, onUnauthorized}) {
+    const element = id => document.getElementById(id);
+    const button = element('community-membership');
+    const dialog = element('community-consent');
+    const confirmation = element('community-consent-confirm');
+    const acknowledgement = element('community-consent-ack');
+    const form = element('community-threshold-form');
+    const list = element('community-thresholds');
+    const participation = element('community-participation');
+    const status = element('community-settings-message');
+    const retry = element('community-settings-retry');
+    const consentStatus = element('community-consent-message');
+    const thresholdStatus = element('community-threshold-message');
+    const events = new AbortController();
+    const listener = {signal: events.signal};
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('networkmapper-community-settings') : null;
+    const storageKey = 'networkmapper-community-settings-event';
+    let data, request, write, disposed = false;
+
+    function feedback(target, message = '') {
+      target.textContent = message;
+      target.hidden = !message;
+    }
+
+    function render(updateThresholds = true) {
+      button.hidden = !data;
+      button.disabled = Boolean(write);
+      retry.hidden = Boolean(data) || Boolean(request || write);
+      confirmation.disabled = !acknowledgement.checked || Boolean(write);
+      acknowledgement.disabled = Boolean(write);
+      form.querySelector('button').disabled = Boolean(write);
+      participation.textContent = !data ? 'Chargement des paramètres…'
+        : !data.enabled ? 'Participation désactivée. Vos mesures restent privées.'
+        : data.access ? 'Participation active. La carte Communauté inclut vos contributions.'
+        : 'Participation activée. La carte Communauté sera disponible dès votre premier trajet admissible.';
+      if (data) button.textContent = data.enabled ? 'Se retirer de la communauté' : 'Participer';
+      element('community-thresholds-panel').hidden = !data;
+      form.hidden = !data?.admin;
+      list.hidden = Boolean(data?.admin);
+      if (data && updateThresholds) {
+        list.replaceChildren();
+        for (const [key, label] of thresholdFields) {
+          form.elements.namedItem(key).value = data.thresholds[key];
+          const term = document.createElement('dt');
+          term.textContent = label;
+          const value = document.createElement('dd');
+          value.textContent = data.thresholds[key];
+          list.append(term, value);
+        }
+      }
+    }
+
+    function accept(next) {
+      if (!next || typeof next.enabled !== 'boolean' || typeof next.eligible !== 'boolean'
+          || typeof next.access !== 'boolean' || !thresholdFields.every(([key]) =>
+            Number.isSafeInteger(next.thresholds?.[key]) && next.thresholds[key] >= 1)) {
+        throw new Error('Les paramètres communautaires sont indisponibles.');
+      }
+      data = {...next, access: next.enabled && next.eligible && next.access};
+      render();
+      onSettings(data);
+      return data;
+    }
+
+    function fail(error, target) {
+      if (error.status === 401) onUnauthorized(error);
+      else feedback(target, error.message);
+    }
+
+    function refresh() {
+      if (disposed) return Promise.resolve(null);
+      if (write) return write.promise;
+      if (request) return request.promise;
+      const controller = new AbortController();
+      request = controller;
+      feedback(status);
+      render(false);
+      controller.promise = api('community/settings', {signal: controller.signal})
+        .then(next => !disposed && request === controller ? accept(next) : null)
+        .catch(error => {
+          if (disposed || request !== controller || error.name === 'AbortError') return null;
+          data = null;
+          onSettings(null);
+          render(false);
+          participation.textContent = 'Impossible de charger les paramètres de participation.';
+          fail(error, status);
+          return null;
+        }).finally(() => {
+          if (request === controller) {
+            request = null;
+            retry.hidden = Boolean(data);
+          }
+        });
+      return controller.promise;
+    }
+
+    function broadcast() {
+      if (channel) channel.postMessage('changed');
+      else {
+        try { localStorage.setItem(storageKey, crypto.randomUUID()); } catch { /* Storage can be unavailable. */ }
+      }
+    }
+
+    function update(path, payload, target) {
+      if (write || disposed) return;
+      request?.abort();
+      request = null;
+      onInvalidate();
+      const controller = new AbortController();
+      write = controller;
+      feedback(target);
+      render(false);
+      controller.promise = api(path, {method: 'PUT', signal: controller.signal, body: JSON.stringify(payload)})
+        .then(next => {
+          if (disposed || write !== controller) return null;
+          accept(next);
+          if (dialog.open) dialog.close();
+          if (target === thresholdStatus) {
+            thresholdStatus.classList.add('threshold-success');
+            feedback(target, 'Seuils enregistrés.');
+          }
+          broadcast();
+          return data;
+        }).catch(error => {
+          if (disposed || write !== controller || error.name === 'AbortError') return null;
+          if (payload.enabled === false) onSettings(null);
+          fail(error, target);
+          return null;
+        }).finally(() => {
+          if (write === controller) {
+            write = null;
+            render(false);
+          }
+        });
+      return controller.promise;
+    }
+
+    function changed() {
+      onInvalidate();
+      request?.abort();
+      request = null;
+      refresh();
+    }
+
+    if (channel) channel.addEventListener('message', changed, listener);
+    else window.addEventListener('storage', event => {
+      if (event.key === storageKey) changed();
+    }, listener);
+    retry.addEventListener('click', refresh, listener);
+    button.addEventListener('click', () => {
+      if (!data || write) return;
+      if (data.enabled) {
+        onSettings({...data, access: false});
+        update('community/settings', {enabled: false}, status);
+      } else {
+        acknowledgement.checked = false;
+        feedback(consentStatus);
+        render(false);
+        dialog.showModal();
+      }
+    }, listener);
+    acknowledgement.addEventListener('change', () => render(false), listener);
+    confirmation.addEventListener('click', () => {
+      if (!dialog.open || !acknowledgement.checked || write) return;
+      update('community/settings', {enabled: true}, consentStatus);
+    }, listener);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!data?.admin || write || !form.reportValidity()) return;
+      const thresholds = Object.fromEntries(thresholdFields.map(([key]) =>
+        [key, form.elements.namedItem(key).valueAsNumber]));
+      thresholdStatus.classList.remove('threshold-success');
+      update('community/thresholds', thresholds, thresholdStatus);
+    }, listener);
+    feedback(status);
+    feedback(thresholdStatus);
+    render();
+
+    return {
+      refresh,
+      dispose() {
+        disposed = true;
+        request?.abort();
+        write?.abort();
+        events.abort();
+        channel?.close();
+        if (dialog.open) dialog.close();
+        acknowledgement.checked = false;
+        for (const [key] of thresholdFields) form.elements.namedItem(key).value = '';
+        list.replaceChildren();
+        data = null;
+        render();
+      },
+    };
+  }
+
+  return {create};
+})();
