@@ -117,6 +117,37 @@ public final class Store {
     }
     @Nullable public Session session(long sessionId) { return database.dao().session(sessionId); }
     @Nullable Session sessionByUuid(String uuid) { return database.dao().sessionByUuid(uuid); }
+    List<Session> syncSessions() { return database.dao().sessions(); }
+
+    synchronized TripHead syncHead(String uuid) {
+        Session session = sessionByUuid(uuid);
+        return session == null ? new TripHead(null, 0) : tripHead(session.id);
+    }
+
+    synchronized TripHead syncRestore(SessionArchiveReader.Candidate candidate, TripHead expected) {
+        TripHead current = syncHead(candidate.session.uuid);
+        if (activeSessionId() != 0 || !sameSyncHead(expected, current)) {
+            throw new IllegalStateException("Le trajet local a changé pendant la synchronisation.");
+        }
+        return tripHead(importSession(candidate.session, candidate.events, current.session != null));
+    }
+
+    synchronized boolean syncDelete(String uuid, long localId, long localRevision) {
+        TripHead current = syncHead(uuid);
+        return activeSessionId() == 0 && SessionArchiveWriter.isExportable(current.session)
+                && current.session.id == localId && current.revision == localRevision
+                && deleteSessions(List.of(current.session.id)) == 1;
+    }
+
+    static boolean sameSyncHead(TripHead expected, TripHead current) {
+        if (expected.session == null || current.session == null) return expected.session == current.session;
+        return expected.revision == current.revision && expected.session.id == current.session.id
+                && expected.session.uuid.equals(current.session.uuid)
+                && expected.session.status.equals(current.session.status)
+                && expected.session.startedUtc == current.session.startedUtc
+                && expected.session.endedUtc == current.session.endedUtc
+                && expected.session.profile.equals(current.session.profile);
+    }
     public List<Event> events(long sessionId) { return database.dao().events(sessionId); }
     int eventCount(long sessionId) { return database.dao().eventCount(sessionId); }
     long tripRevision(long sessionId) { return database.dao().tripRevision(sessionId); }

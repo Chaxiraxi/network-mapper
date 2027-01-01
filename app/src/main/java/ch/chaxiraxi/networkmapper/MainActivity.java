@@ -95,6 +95,8 @@ public final class MainActivity extends AppCompatActivity {
     private NucCheck verification;
     private long[] exportSessionIds = new long[0];
     private TripImportModel imports;
+    private AccountModel account;
+    private LinearLayout accountSettings;
     private AlertDialog importDialog;
     private final ActivityResultLauncher<String[]> importDocuments = registerForActivityResult(
             new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
@@ -180,12 +182,15 @@ public final class MainActivity extends AppCompatActivity {
         setContentView(root);
         imports = new ViewModelProvider(this).get(TripImportModel.class);
         imports.state.observe(this, this::renderImport);
+        account = AccountModel.get(getApplication());
+        account.state.observe(this, ignored -> renderAccountState());
         int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
         WindowInsetsController controller = getWindow().getInsetsController();
         if (controller != null) controller.setSystemBarsAppearance(AppTheme.isDark(this) ? 0 : lightBars, lightBars);
         if (getSupportActionBar() != null) getSupportActionBar().hide();
         io.execute(() -> {
             if (!RecordingService.isRunning()) store.recoverInterrupted();
+            SyncJob.configure(getApplication(), account.automatic());
             ready = true;
             postUi(() -> {
                 if (restoredPage.equals("map-download")) mapTransferPage();
@@ -249,6 +254,7 @@ public final class MainActivity extends AppCompatActivity {
             tripDetails = null;
         }
         selectedObservation = null;
+        accountSettings = null;
         page = next;
         recordingButton = null;
         if (map != null) { map.destroy(); map = null; }
@@ -374,7 +380,7 @@ public final class MainActivity extends AppCompatActivity {
             if (probe != null) value.append("\nDernière sonde ").append(probe.optString("target")).append(" · ").append(probe.optBoolean("success") ? SessionAnalytics.ms(probe.optDouble("durationMs")) : probe.optString("error", "échec"));
             if (speed != null) value.append("\nDernier débit ").append(speed.optString("direction").equals("download") ? "↓ " : "↑ ").append(SessionAnalytics.rate(speed.optDouble("mbps", Double.NaN))).append(speed.optBoolean("complete") ? "" : " · partiel");
             value.append("\n\n").append(RecordingService.statusText == null ? "" : RecordingService.statusText);
-            if (settings.baseUrl().isEmpty()) value.append("\nNUC à configurer dans Réglages");
+            if (settings.account() == null && !settings.legacyNuc()) value.append("\nConnecte un compte dans Réglages pour les tests de débit");
             else if (nuc != null) value.append("\nNUC · ").append(nuc.optString("state")).append(" ").append(nuc.optString("detail"));
             String cadence = (active == 0 ? "Prochaine session" : "Profil de cette session") + " · GPS et contexte radio chaque seconde. Sondes HTTPS toutes les "
                     + probeInterval / 1000 + " s. Tests de débit toutes les " + speedInterval / 1000 + " s lorsque le NUC est prêt.";
@@ -432,6 +438,10 @@ public final class MainActivity extends AppCompatActivity {
         if (code == PERMISSIONS) beginRecording();
     }
     private void beginRecording() {
+        if (account.busy()) {
+            message("Compte en cours d’opération", "Attends la fin de l’opération ou de la synchronisation avant d’enregistrer.");
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
                 && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             message("Localisation requise", "Autorise la localisation dans les réglages de l’application pour démarrer le service de trajet.");
@@ -597,6 +607,7 @@ public final class MainActivity extends AppCompatActivity {
         final long generation = pageGeneration.get();
         final long openedAt = android.os.SystemClock.elapsedRealtime();
         final LinearLayout actions = detailSection();
+        final LinearLayout upload = new LinearLayout(MainActivity.this);
         final LinearLayout summaries = detailSection();
         final LinearLayout route = detailSection();
         final LinearLayout fullReports = detailSection();
@@ -615,6 +626,7 @@ public final class MainActivity extends AppCompatActivity {
 
         TripDetails(long[] ids) {
             this.ids = ids;
+            upload.setOrientation(LinearLayout.VERTICAL);
             loading(summaries, "Calcul des statistiques du trajet…");
             loading(route, "Préparation du tracé…");
             loading(charts, "Préparation de la chronologie…");
@@ -887,6 +899,30 @@ public final class MainActivity extends AppCompatActivity {
         if (trips.stream().allMatch(trip -> exportable(trip.session))) {
             section.addView(createButton("Exporter au format ZIP", () -> chooseExport(ids)));
         }
+        section.addView(detail.upload);
+        renderTripUpload(detail, trips.size() == 1 ? trips.get(0).session : null);
+    }
+
+    private void renderTripUpload(TripDetails detail, Store.Session session) {
+        LinearLayout section = detail.upload;
+        section.removeAllViews();
+        if (!exportable(session)) return;
+        AccountApi.Identity identity = settings.account();
+        if (identity == null) {
+            section.addView(createButton("Connecter un compte pour envoyer le trajet", this::settingsPage));
+            return;
+        }
+        section.addView(text("Compte Web · " + identity.username, 14));
+        String status = account.uploadStatus(session.uuid);
+        if (!status.isEmpty()) section.addView(text(status, 14));
+        Button send = createButton("Envoyer ce trajet", () -> new AlertDialog.Builder(this)
+                .setTitle("Envoyer ce trajet ?")
+                .setMessage("Le tracé GPS et les mesures du trajet seront enregistrés dans l’espace Web privé de "
+                        + identity.username + ".")
+                .setPositiveButton("Envoyer", (dialog, which) -> account.upload(session))
+                .setNegativeButton("Annuler", null).show());
+        send.setEnabled(!account.busy() && !RecordingService.isRunning());
+        section.addView(send);
     }
 
     private static String detailChoice(Spinner picker) {
@@ -999,20 +1035,11 @@ public final class MainActivity extends AppCompatActivity {
             @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
         body.addView(appearance);
-        heading("Serveur de mesure");
-        paragraph("Le NUC sera testé depuis la connexion mobile. Les sondes Internet fonctionnent aussi avant sa configuration.");
-        EditText address = input();
-        address.setHint("https://mesures.exemple.ch");
-        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        address.setSingleLine(true);
-        address.setText(settings.baseUrl());
-        body.addView(address);
-        EditText token = input();
-        token.setHint("Jeton Bearer");
-        token.setSingleLine(true);
-        token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        try { token.setText(settings.token()); } catch (Exception error) { paragraph(error.getMessage()); }
-        body.addView(token);
+        heading("Compte et serveur de mesure");
+        accountSettings = new LinearLayout(this);
+        accountSettings.setOrientation(LinearLayout.VERTICAL);
+        body.addView(accountSettings);
+        renderAccountState();
         heading("Fréquence des mesures");
         paragraph("Sondes légères · intervalle en secondes");
         EditText probeInterval = input();
@@ -1028,8 +1055,6 @@ public final class MainActivity extends AppCompatActivity {
         body.addView(speedInterval);
         paragraph("Les valeurs enregistrées s’appliquent à la prochaine session. Les tests de débit se succèdent sans se chevaucher. Un créneau pendant un test en cours est consigné comme ignoré.");
         button("Enregistrer les réglages", () -> {
-            String nextAddress = address.getText().toString();
-            String nextToken = token.getText().toString();
             final long probeMs;
             final long speedMs;
             try {
@@ -1038,13 +1063,12 @@ public final class MainActivity extends AppCompatActivity {
             } catch (IllegalArgumentException error) { message("Intervalle invalide", error.getMessage()); return; }
             io.execute(() -> {
                 try {
-                    settings.saveConfiguration(nextAddress, nextToken, probeMs, speedMs);
+                    settings.saveIntervals(probeMs, speedMs);
                     postUi(() -> message("Réglages enregistrés", "La configuration sera utilisée pour la prochaine session."));
                 }
                 catch (Exception error) { error(error); }
             });
         });
-        button("Vérifier le NUC sur données mobiles", this::verifyNuc);
         heading("Carte suisse hors ligne");
         paragraph(settings.mapFile().isFile() ? "Carte installée · " + settings.mapFile().length() / 1048576 + " Mio" : "Prévoir environ 320 Mio pour le fond suisse.");
         paragraph("La carte est conservée sur le téléphone. Sa préparation est disponible hors session d’enregistrement.");
@@ -1062,6 +1086,113 @@ public final class MainActivity extends AppCompatActivity {
         button("Autorisations et batterie", () -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))));
         resetScroll();
     }
+
+    private void renderAccountState() {
+        if (tripDetails != null && tripDetails.shown != null) {
+            List<PendingTrip> trips = tripDetails.shown.trips;
+            renderTripUpload(tripDetails, trips.size() == 1 ? trips.get(0).session : null);
+        }
+        if (accountSettings == null) return;
+        accountSettings.removeAllViews();
+        AccountApi.Identity identity = settings.account();
+        String baseUrl = settings.baseUrl();
+        if (identity != null) {
+            accountSettings.addView(text("Compte connecté · " + identity.username, 16));
+            accountSettings.addView(text(baseUrl, 14));
+            accountSettings.addView(text("Tests de débit sur le NUC et envoi manuel depuis un trajet clôturé.", 14));
+            addAccountButton("Vérifier le NUC sur données mobiles", this::verifyNuc);
+            addAccountButton("Synchroniser tout", () -> {
+                if (RecordingService.isRunning()) {
+                    message("Trajet en cours", "Clôture le trajet avant de synchroniser.");
+                    return;
+                }
+                new AlertDialog.Builder(this).setTitle("Synchroniser tout l’historique ?")
+                        .setMessage("Envoie les trajets clôturés absents du serveur et restaure les copies de cet appareil, y compris les trajets supprimés uniquement de ce téléphone.")
+                        .setPositiveButton("Synchroniser", (dialog, which) -> account.fullSync())
+                        .setNegativeButton("Annuler", null).show();
+            });
+            boolean automatic = account.automatic();
+            addAccountButton(automatic ? "Désactiver la synchronisation automatique" : "Activer la synchronisation automatique", () -> {
+                if (RecordingService.isRunning()) {
+                    message("Trajet en cours", "Clôture le trajet avant de modifier la synchronisation.");
+                    return;
+                }
+                if (automatic) account.setAutomatic(false);
+                else new AlertDialog.Builder(this).setTitle("Activer la synchronisation automatique ?")
+                        .setMessage("Envoie les nouveaux trajets après leur clôture sur le Wi-Fi ou le réseau mobile, et applique les changements du serveur. Les suppressions uniquement sur ce téléphone restent en place.")
+                        .setPositiveButton("Activer", (dialog, which) -> account.setAutomatic(true))
+                        .setNegativeButton("Annuler", null).show();
+            });
+            addAccountButton("Se déconnecter", () -> {
+                if (RecordingService.isRunning()) {
+                    message("Trajet en cours", "Clôture le trajet pour changer la connexion du NUC.");
+                    return;
+                }
+                cancelVerification();
+                account.disconnect();
+            });
+        } else {
+            accountSettings.addView(text("Tu peux enregistrer et consulter tes trajets sur ce téléphone sans compte.", 14));
+            addAccountButton("Se connecter avec un identifiant", () -> connectDialog(false));
+            addAccountButton("Se connecter avec un jeton personnel", () -> connectDialog(true));
+            if (settings.legacyNuc()) {
+                addAccountButton("Vérifier l’ancienne configuration NUC", this::verifyNuc);
+                addAccountButton("Oublier l’ancien jeton NUC", () -> {
+                    if (RecordingService.isRunning()) {
+                        message("Trajet en cours", "Clôture le trajet pour modifier la configuration du NUC.");
+                        return;
+                    }
+                    cancelVerification();
+                    account.disconnect();
+                });
+            }
+        }
+        AccountModel.State state = account.state.getValue();
+        if (state != null && state.receipt == null && !state.message.isEmpty()) {
+            TextView status = text(state.message, 14);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            accountSettings.addView(status);
+        }
+    }
+
+    private void addAccountButton(String label, Runnable click) {
+        Button action = createButton(label, click);
+        action.setEnabled(!account.busy());
+        accountSettings.addView(action);
+    }
+
+    private void connectDialog(boolean personalToken) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(8), dp(20), dp(8));
+        EditText address = input();
+        address.setHint("Adresse HTTPS du serveur");
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        address.setSingleLine(true);
+        address.setText(settings.baseUrl().isEmpty() ? "https://netmap.chaxiraxi.ch" : settings.baseUrl());
+        form.addView(address);
+        EditText username = input();
+        if (!personalToken) {
+            username.setHint("Identifiant");
+            username.setSingleLine(true);
+            form.addView(username);
+        }
+        EditText secret = input();
+        secret.setHint(personalToken ? "Jeton personnel" : "Mot de passe");
+        secret.setSingleLine(true);
+        secret.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        secret.setSaveEnabled(false);
+        secret.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        secret.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        form.addView(secret);
+        new AlertDialog.Builder(this).setTitle(personalToken ? "Connexion par jeton" : "Connexion au compte")
+                .setView(form).setPositiveButton("Se connecter", (dialog, which) -> {
+                    String value = secret.getText().toString();
+                    secret.getText().clear();
+                    account.connect(address.getText().toString(), username.getText().toString(), value, personalToken);
+                }).setNegativeButton("Annuler", null)
+                .setOnDismissListener(dialog -> secret.getText().clear()).show();
+    }
     static long parseIntervalMillis(String seconds) {
         try {
             long value = Long.parseLong(seconds.trim());
@@ -1075,7 +1206,12 @@ public final class MainActivity extends AppCompatActivity {
     private void verifyNuc() {
         if (settings.baseUrl().isEmpty()) { message("Adresse manquante", "Enregistre d’abord l’adresse HTTPS du NUC."); return; }
         cancelVerification();
-        verification = new NucCheck(settings.baseUrl());
+        try {
+            verification = new NucCheck(settings.credentials());
+        } catch (IllegalStateException invalidCredential) {
+            message("Vérification impossible", invalidCredential.getMessage());
+            return;
+        }
         verification.start();
     }
     private void cancelVerification() {
@@ -1085,7 +1221,7 @@ public final class MainActivity extends AppCompatActivity {
         final ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
         final AtomicBoolean cancelled = new AtomicBoolean();
         final AtomicBoolean started = new AtomicBoolean();
-        final String baseUrl;
+        final ch.chaxiraxi.networkmapper.Settings.Credentials credentials;
         volatile Call call;
         boolean registered;
         final Runnable timeout = () -> finish("Vérification interrompue", "Le NUC ou le réseau mobile n’a pas répondu dans le délai de vérification.");
@@ -1096,7 +1232,7 @@ public final class MainActivity extends AppCompatActivity {
             }
             @Override public void onUnavailable() { finish("Réseau mobile indisponible", "Aucune connexion cellulaire ne permet de joindre le NUC."); }
         };
-        NucCheck(String baseUrl) { this.baseUrl = baseUrl; }
+        NucCheck(ch.chaxiraxi.networkmapper.Settings.Credentials credentials) { this.credentials = credentials; }
         void start() {
             NetworkRequest.Builder request = new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
@@ -1116,8 +1252,10 @@ public final class MainActivity extends AppCompatActivity {
                     .dns(new CellularDns(network, 3000)).proxy(java.net.Proxy.NO_PROXY).callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
                     .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build();
             try {
-                call = client.newCall(new Request.Builder().url(baseUrl + "/v1/capabilities")
-                        .header("Authorization", "Bearer " + settings.token()).header("Cache-Control", "no-cache").build());
+                Request.Builder request = new Request.Builder().url(credentials.baseUrl + "/v1/capabilities")
+                        .header("Cache-Control", "no-cache");
+                if (!credentials.token.isEmpty()) request.header("Authorization", "Bearer " + credentials.token);
+                call = client.newCall(request.build());
                 if (cancelled.get()) { call.cancel(); return; }
                 try (Response response = call.execute()) {
                     if (response.code() != 200 || response.body() == null) throw new java.io.IOException("Le NUC répond HTTP " + response.code() + ". Vérifie le jeton et le service.");

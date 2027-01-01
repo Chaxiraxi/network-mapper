@@ -653,6 +653,7 @@ public class RecordingService extends Service {
         currentSessionId = 0;
         starting = latestStartId > stopStartId;
         statusText = "completed".equals(status) ? "Enregistrement terminé" : "Enregistrement interrompu";
+        if (AccountModel.get(getApplication()).automatic()) SyncJob.scheduleSoon(this);
         stopForeground(STOP_FOREGROUND_REMOVE);
         // A subsequent START intent may already be queued while cancellation is finishing.
         // That newer command must be allowed to start its own session on this service instance.

@@ -1,0 +1,9 @@
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.android.buildTypes.named('debug') {
+                applicationIdSuffix = '.v01test'
+            }
+        }
+    }
+}

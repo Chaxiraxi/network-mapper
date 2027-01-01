@@ -85,10 +85,17 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         this.store = store;
         this.sessionId = sessionId;
         Settings settings = new Settings(applicationContext);
-        String address = settings.baseUrl().trim();
+        String address = "";
         String credential = "";
         String error = "";
-        try { credential = settings.token(); }
+        try {
+            Settings.Credentials credentials = settings.credentials();
+            credential = credentials.token;
+            // Preserve the old NUC configuration while requiring a credential after account logout.
+            if (!credential.isEmpty() || credentials.account == null && settings.legacyNuc()) {
+                address = credentials.baseUrl;
+            }
+        }
         catch (IllegalStateException invalidCredential) {
             address = "";
             error = invalidCredential.getMessage();

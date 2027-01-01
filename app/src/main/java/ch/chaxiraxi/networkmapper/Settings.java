@@ -8,6 +8,8 @@ import android.util.Base64;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.Map;
+import java.util.UUID;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -16,6 +18,7 @@ import javax.crypto.spec.GCMParameterSpec;
 /** NUC settings with an Android Keystore protected bearer credential. */
 public final class Settings {
     private static final String KEY_ALIAS = "network-mapper-nuc";
+    private static final Object CREDENTIAL_LOCK = new Object();
     private final SharedPreferences preferences;
     private final Context context;
     public Settings(Context context) {
@@ -23,6 +26,11 @@ public final class Settings {
         preferences = this.context.getSharedPreferences("settings", Context.MODE_PRIVATE);
     }
     public String baseUrl() { return preferences.getString("nuc_url", ""); }
+    boolean legacyNuc() {
+        synchronized (CREDENTIAL_LOCK) {
+            return account() == null && preferences.contains("nuc_token") && !baseUrl().isEmpty();
+        }
+    }
     boolean applyToAllDuplicates() { return preferences.getBoolean("import_apply_to_all", false); }
     void saveApplyToAllDuplicates(boolean checked) {
         preferences.edit().putBoolean("import_apply_to_all", checked).apply();
@@ -55,8 +63,8 @@ public final class Settings {
             throw new IllegalArgumentException("Les intervalles doivent être des secondes entières positives, jusqu’à 2 147 483 secondes.");
         }
     }
-    public synchronized String token() {
-        String encoded = preferences.getString("nuc_token", "");
+    public String token() { return credentials().token; }
+    private static String decrypt(String encoded) {
         if (encoded.isEmpty()) return "";
         try {
             String[] parts = encoded.split(":", 2);
@@ -67,34 +75,93 @@ public final class Settings {
             throw new IllegalStateException("Le jeton ne peut plus être déchiffré. Enregistre à nouveau les réglages NUC.", error);
         }
     }
-    public synchronized void saveNuc(String baseUrl, String token) {
+    public void saveNuc(String baseUrl, String token) {
         long[] intervals = intervals();
         saveConfiguration(baseUrl, token, intervals[0], intervals[1]);
     }
-    public synchronized void saveConfiguration(String baseUrl, String token, long probeMs, long speedMs) {
+    public void saveConfiguration(String baseUrl, String token, long probeMs, long speedMs) {
         validateIntervals(probeMs, speedMs);
-        String address = baseUrl.trim().replaceAll("/+$", "");
-        if (!address.isEmpty()) {
-            okhttp3.HttpUrl parsed = okhttp3.HttpUrl.parse(address);
-            if (parsed == null || !parsed.isHttps() || !parsed.username().isEmpty() || !parsed.password().isEmpty()
-                    || parsed.query() != null || parsed.fragment() != null) {
-                throw new IllegalArgumentException("Saisis une adresse HTTPS sans identifiants, paramètres ou fragment.");
-            }
+        String address = baseUrl.isBlank() ? "" : AccountApi.baseAddress(baseUrl);
+        synchronized (CREDENTIAL_LOCK) {
+            commit(credentialsEditor(address, token).remove("account_id").remove("account_username")
+                    .remove("account_session").putLong("probe_interval_ms", probeMs).putLong("speed_interval_ms", speedMs));
         }
+    }
+
+    void saveIntervals(long probeMs, long speedMs) {
+        validateIntervals(probeMs, speedMs);
+        commit(preferences.edit().putLong("probe_interval_ms", probeMs).putLong("speed_interval_ms", speedMs));
+    }
+
+    AccountApi.Identity account() {
+        Map<String, ?> snapshot = preferences.getAll();
+        String id = (String) snapshot.get("account_id");
+        return id == null ? null : new AccountApi.Identity(id, (String) snapshot.get("account_username"));
+    }
+
+    Credentials credentials() {
+        synchronized (CREDENTIAL_LOCK) {
+            return new Credentials(baseUrl(), decrypt(preferences.getString("nuc_token", "")), account(),
+                    preferences.getBoolean("account_session", false));
+        }
+    }
+
+    void saveAccount(String baseUrl, AccountApi.Login login, boolean sessionToken) {
+        synchronized (CREDENTIAL_LOCK) {
+            commit(credentialsEditor(baseUrl, login.token).putString("account_id", login.identity.id)
+                    .putString("account_username", login.identity.username).putBoolean("account_session", sessionToken));
+        }
+    }
+
+    void clearAccount() {
+        synchronized (CREDENTIAL_LOCK) {
+            SharedPreferences.Editor edit = preferences.edit().remove("nuc_token").remove("account_id")
+                    .remove("account_username").remove("account_session");
+            if (account() == null) edit.remove("nuc_url");
+            commit(edit);
+        }
+    }
+
+    String installationId() {
+        synchronized (CREDENTIAL_LOCK) {
+            String id = preferences.getString("installation_id", "");
+            if (id.isEmpty()) {
+                id = UUID.randomUUID().toString();
+                commit(preferences.edit().putString("installation_id", id));
+            }
+            return id;
+        }
+    }
+
+    private SharedPreferences.Editor credentialsEditor(String address, String token) {
+        String encoded = "";
         try {
-            String encoded = "";
             if (!token.isEmpty()) {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                 cipher.init(Cipher.ENCRYPT_MODE, key());
                 encoded = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + ":"
                         + Base64.encodeToString(cipher.doFinal(token.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
             }
-            if (!preferences.edit().putString("nuc_url", address).putString("nuc_token", encoded)
-                    .putLong("probe_interval_ms", probeMs).putLong("speed_interval_ms", speedMs).commit()) {
-                throw new IllegalStateException("Impossible d’enregistrer les réglages.");
-            }
-        } catch (IllegalStateException error) { throw error; }
-        catch (Exception error) { throw new IllegalStateException("Impossible de protéger le jeton.", error); }
+        } catch (Exception error) { throw new IllegalStateException("Impossible de protéger le jeton.", error); }
+        return preferences.edit().putString("nuc_url", address).putString("nuc_token", encoded);
+    }
+
+    private static void commit(SharedPreferences.Editor edit) {
+        if (!edit.commit()) throw new IllegalStateException("Impossible d’enregistrer les réglages.");
+    }
+
+    static final class Credentials {
+        final String baseUrl;
+        final String token;
+        final AccountApi.Identity account;
+        final boolean sessionToken;
+
+        Credentials(String baseUrl, String token, AccountApi.Identity account, boolean sessionToken) {
+            this.baseUrl = baseUrl;
+            this.token = token;
+            this.account = account;
+            this.sessionToken = sessionToken;
+        }
     }
     private static synchronized SecretKey key() throws Exception {
         KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
