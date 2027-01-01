@@ -20,6 +20,12 @@ let historyRequest = 0;
 let savedMapView;
 let mapMode = 'personal', communityAccess = false, communityViewRequest = 0;
 const themedMarkers = new Map();
+const registration = registrationViews.create({api, onError: showError});
+
+function syncRegistrationAdmin() {
+  registration.setAdminVisible(Boolean(currentAccount) && !element('settings').hidden &&
+    !element('tab-settings-admin').hidden && !element('settings-admin').hidden);
+}
 
 async function api(path, {zip = false, ...options} = {}) {
   const headers = {'X-Network-Mapper-Web': '1'};
@@ -129,6 +135,7 @@ function selectWorkspaceTab(tab, focus = false) {
   comparison?.setVisible(showingTrips && mapMode === 'compare');
   itineraries?.setVisible(tab.id === 'tab-itineraries');
   membership?.refresh();
+  syncRegistrationAdmin();
   if (focus) tab.focus();
 }
 
@@ -149,6 +156,7 @@ for (const [index, tab] of workspaceTabs.entries()) {
 }
 
 function showLogin(message = '') {
+  registration.setAccount(null);
   portability?.dispose();
   portability = null;
   contributes = false;
@@ -182,10 +190,12 @@ function showLogin(message = '') {
   if (accountDialog.open) accountDialog.close();
   element('access').hidden = false;
   element('login-error').textContent = message;
+  registration.showPublic();
 }
 
 function showAccount(account) {
   currentAccount = account;
+  registration.setAccount(account);
   portability?.dispose();
   portability = portabilityViews.create({api, onError: showError, formatDate: ms => dates.format(ms),
     contributes: () => contributes, onChange: () => {
@@ -219,6 +229,7 @@ function showAccount(account) {
   membership = communitySettings.create({
     api,
     onSettings: applyCommunitySettings,
+    onTabChange: syncRegistrationAdmin,
     onInvalidate: suspendCommunity,
     onUnauthorized: error => showError(error, mapStatus),
   });
@@ -277,6 +288,7 @@ function suspendCommunity() {
 
 function applyCommunitySettings(settings) {
   contributes = Boolean(settings?.enabled);
+  syncRegistrationAdmin();
   communityAccess = Boolean(settings?.access);
   comparison?.setCommunityAccess(communityAccess);
   if (!communityAccess && mapMode === 'community') useMapMode('personal');

@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.8.3 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.8.3`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.9.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.9.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -240,3 +240,13 @@ L’export Web renseigne `installationId` en dehors du profil, donc en dehors de
 Modifier le rattachement avance la révision de synchronisation et invalide les projections calculées pour l’ancien appareil. Le serveur les reconstruit après validation du nouveau rattachement. Le digest, les observations, l’archive source et les corrections d’itinéraire sont conservés. Le changement ne supprime aucune copie Android et n’émet aucune tombstone : une copie existante peut rester sur l’ancien téléphone, tandis que la restauration serveur suit le nouveau rattachement.
 
 Le service Network Mapper accorde jusqu’à cinq minutes aux en-têtes de réponse du proxy pour les opérations de portabilité. Le contrôle `bash nuc-release.sh proxy-check 0.8.3 5m` vérifie le Compose candidat avant la bascule. Pour la première bascule de ce réglage, ajouter `5m` à la commande `deploy`. Le Compose de retour conserve le délai précédent avec son image.
+
+## Inscription Web V0.9.0
+
+L’inscription est fermée par défaut sur une nouvelle base et après migration. Le réglage est conservé en base. Le compte administrateur déjà configuré dans `NM_COMMUNITY_ADMIN_ACCOUNT_ID` peut choisir le mode fermé, sur invitation ou ouvert depuis une session Web. Un jeton d’API ne donne pas accès à ces réglages.
+
+- `GET /api/v1/auth/registration` annonce le mode public. `POST /api/v1/auth/register` reçoit `username`, `password` et éventuellement `invitation`, avec l’en-tête Web habituel. Une inscription réussie crée un compte privé et renvoie son identifiant. L’utilisateur se connecte ensuite. Les nouveaux comptes ne reçoivent aucun droit administratif, jeton ou accord communautaire.
+- `GET /api/v1/admin/registration` et `PUT /api/v1/admin/registration` lisent ou modifient `{mode}`, avec `closed`, `invite` ou `open`.
+- `POST /api/v1/admin/invitations` reçoit `expiresInHours` entre 1 et 720 et renvoie le code une seule fois. `GET /api/v1/admin/invitations` liste les dates de création, expiration, utilisation et révocation, avec pagination. `DELETE /api/v1/admin/invitations/{id}` révoque un code inutilisé. L’empreinte seule est enregistrée. Les codes ne sont consommés qu’en mode sur invitation.
+
+La politique de nom et de mot de passe est celle de la CLI existante. Le nom comporte de 3 à 48 caractères ASCII parmi lettres, chiffres, points, tirets et soulignés. Le mot de passe comporte de 12 à 1 024 octets. La création du compte et la consommation du code partagent une transaction. Un nom indisponible, un échec d’inscription ou un code expiré ne consomment rien. L’inscription dispose d’un quota séparé de la connexion et partage le plafond de calcul des mots de passe. La commande administrative `create-user` et les comptes existants restent disponibles.

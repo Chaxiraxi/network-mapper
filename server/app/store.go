@@ -109,6 +109,10 @@ func openStore(directory string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := initializeRegistration(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 
@@ -120,8 +124,12 @@ func derivePassword(password string, salt []byte) []byte {
 	return key
 }
 
+func validAccountCredentials(username, password string) bool {
+	return validUsername.MatchString(username) && len(password) >= 12 && len(password) <= 1024
+}
+
 func createAccount(ctx context.Context, db *sql.DB, username, password string) error {
-	if !validUsername.MatchString(username) || len(password) < 12 || len(password) > 1024 {
+	if !validAccountCredentials(username, password) {
 		return errors.New("identifiant de 3 à 48 caractères ASCII et mot de passe de 12 à 1024 octets requis")
 	}
 	salt := make([]byte, 16)

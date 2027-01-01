@@ -131,6 +131,11 @@ for _ in range(15):
             private_paths.append("/api/v1/itineraries/00000000-0000-4000-8000-000000000000/comparison")
         if tuple(map(int,version.split("."))) >= (0,8,3):
             private_paths.append("/api/v1/portability/devices")
+        if tuple(map(int,version.split("."))) >= (0,9,0):
+            code, payload, headers = fetch("/api/v1/auth/registration")
+            assert code == 200 and json.loads(payload)["mode"] in ("closed","invite","open")
+            assert "no-store" in headers.get("Cache-Control","")
+            private_paths.extend(("/api/v1/admin/registration","/api/v1/admin/invitations"))
         for path in private_paths:
             assert fetch(path)[0] == 401 and fetch(path,token)[0] == 401
         print("HTTPS, production assets, private routes and legacy capabilities verified")

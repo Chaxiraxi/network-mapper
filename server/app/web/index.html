@@ -8,16 +8,17 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.8.3">
+  <link rel="stylesheet" href="./assets/app.css?v=0.9.0">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
   <script defer src="./assets/itineraries.js?v=0.8.2"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
   <script defer src="./assets/personal-map.js?v=0.6.0"></script>
   <script defer src="./assets/compare-map.js?v=0.7.2"></script>
-  <script defer src="./assets/community.js?v=0.4.1"></script>
+  <script defer src="./assets/community.js?v=0.9.0"></script>
   <script defer src="./assets/portability.js?v=0.8.3"></script>
-  <script defer src="./assets/app.js?v=0.8.3"></script>
+  <script defer src="./assets/registration.js?v=0.9.0"></script>
+  <script defer src="./assets/app.js?v=0.9.0"></script>
 </head>
 <body>
   <header class="masthead">
@@ -45,6 +46,23 @@
         <input required id="login-pass" name="password" type="password" autocomplete="current-password" maxlength="1024">
         <button class="primary" type="submit">Se connecter</button>
         <p class="form-message" id="login-error" role="status"></p>
+      </form>
+      <button id="registration-open" class="secondary" type="button" hidden>Créer un compte</button>
+      <form id="registration-form" hidden>
+        <h2 id="registration-title" tabindex="-1">Créer un compte</h2>
+        <p>Choisissez un identifiant sans adresse e-mail pour vous connecter.</p>
+        <label for="registration-username">Identifiant</label>
+        <input id="registration-username" name="username" autocomplete="username" pattern="[a-zA-Z0-9_.\-]{3,48}" minlength="3" maxlength="48" aria-describedby="registration-username-hint" required>
+        <small id="registration-username-hint">3 à 48 caractères. Lettres A–Z, chiffres, points, tirets et tirets bas.</small>
+        <label for="registration-password">Mot de passe</label>
+        <input id="registration-password" name="password" autocomplete="new-password" type="password" minlength="12" maxlength="1024" aria-describedby="registration-password-hint" required>
+        <small id="registration-password-hint">Au moins 12 caractères.</small>
+        <div id="registration-invitation-field" hidden>
+          <label for="registration-invitation">Code d’invitation</label>
+          <input id="registration-invitation" name="invitation" type="text" autocomplete="off" spellcheck="false" autocapitalize="off">
+        </div>
+        <div class="registration-actions"><button id="registration-submit" class="primary" type="submit">Créer mon compte</button><button id="registration-cancel" class="secondary" type="button">Retour à la connexion</button></div>
+        <p id="registration-status" class="form-message" role="status"></p>
       </form>
     </section>
   </main>
@@ -327,6 +345,28 @@
         </section>
       </div>
       <div id="settings-admin" role="tabpanel" aria-labelledby="tab-settings-admin" tabindex="0" hidden>
+        <section class="panel community-settings settings-admin-panel" id="registration-admin" aria-labelledby="registration-admin-title" hidden>
+          <h2 id="registration-admin-title">Inscriptions</h2>
+          <form id="registration-policy-form" class="registration-admin-form">
+            <label for="registration-policy">Création de comptes</label>
+            <select id="registration-policy"><option value="closed">Fermée</option><option value="invite">Sur invitation</option><option value="open">Ouverte</option></select>
+            <p id="registration-policy-description" class="muted"></p>
+            <button id="registration-policy-save" class="primary" type="submit">Enregistrer la politique</button>
+          </form>
+          <p id="registration-admin-status" class="form-message" role="status"></p>
+          <button id="registration-admin-retry" class="secondary" type="button" hidden>Actualiser les inscriptions</button>
+          <section id="registration-invitations" aria-labelledby="registration-invitations-title" hidden>
+            <h3 id="registration-invitations-title">Invitations à usage unique</h3>
+            <form id="registration-create-invite" class="registration-admin-form">
+              <label for="registration-expiry">Durée de validité</label>
+              <input id="registration-expiry" type="number" min="1" max="720" step="1" value="24" aria-describedby="registration-expiry-hint" required>
+              <small id="registration-expiry-hint">En heures, de 1 à 720.</small>
+              <button class="secondary" type="submit">Créer une invitation</button>
+            </form>
+            <ul id="registration-invitation-list" class="registration-invitation-list"></ul>
+            <button id="registration-invitations-more" class="secondary" type="button" hidden>Afficher plus d’invitations</button>
+          </section>
+        </section>
         <section class="panel community-settings settings-admin-panel" aria-labelledby="community-admin-title">
           <h2 id="community-admin-title">Seuils de confidentialité</h2>
           <p class="muted">Ces seuils de publication s’appliquent à tous les comptes sur la carte communautaire.</p>
@@ -343,6 +383,22 @@
       </div>
     </section>
   </main>
+
+  <dialog id="registration-code-dialog" aria-labelledby="registration-code-title">
+    <h2 id="registration-code-title">Code d’invitation</h2>
+    <p id="registration-code-reference" class="muted"></p>
+    <p>Ce code ne pourra plus être affiché après sa copie ou la fermeture de cette fenêtre.</p>
+    <label for="registration-code">Code à usage unique</label>
+    <input id="registration-code" readonly autocomplete="off" spellcheck="false">
+    <p id="registration-copy-status" role="status" class="form-message"></p>
+    <div class="dialog-foot"><button id="registration-copy-code" class="primary" type="button">Copier le code</button><form method="dialog"><button class="secondary" type="submit">Fermer</button></form></div>
+  </dialog>
+  <dialog id="registration-revoke-dialog" aria-labelledby="registration-revoke-title">
+    <h2 id="registration-revoke-title">Révoquer cette invitation ?</h2>
+    <p id="registration-revoke-reference" class="muted"></p>
+    <p>Le code ne pourra plus servir à créer un compte.</p>
+    <div class="dialog-foot"><form method="dialog"><button class="secondary" type="submit" autofocus>Annuler</button></form><button id="registration-confirm-revoke" class="secondary danger" type="button">Révoquer l’invitation</button></div>
+  </dialog>
 
   <dialog id="portability-dialog" aria-labelledby="portability-title">
     <div class="panel-head"><h2 id="portability-title"></h2><form method="dialog"><button id="portability-close" class="icon-button close-button" aria-label="Fermer" type="submit">&times;</button></form></div>

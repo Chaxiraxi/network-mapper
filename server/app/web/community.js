@@ -6,7 +6,7 @@ const communitySettings = (() => {
     ['operatorPeriod', 'Opérateur et période'],
   ];
 
-  function create({api, onSettings, onInvalidate, onUnauthorized}) {
+  function create({api, onSettings, onInvalidate, onUnauthorized, onTabChange}) {
     const element = id => document.getElementById(id);
     const button = element('community-membership');
     const dialog = element('community-consent');
@@ -41,6 +41,7 @@ const communitySettings = (() => {
         element(candidate.getAttribute('aria-controls')).hidden = !selected;
       }
       if (focus) tab.focus();
+      onTabChange();
     }
 
     for (const tab of [personalTab, adminTab]) {

@@ -481,3 +481,17 @@ dialog label { margin: 10px 0 5px; }
 .portability-list li > span { color: var(--muted); }
 #portability-export-list label { display: flex; align-items: center; gap: .6rem; min-height: 34px; margin: 0; }
 #portability-export-list input { width: 1rem; height: 1rem; flex: 0 0 auto; margin: 0; }
+
+#registration-open { margin-top: .65rem; }
+#registration-form { margin-top: .75rem; }
+#registration-form h2 { margin-bottom: .3rem; }
+#registration-form small, #registration-expiry-hint { color: var(--muted); display: block; margin: .25rem 0 .45rem; }
+.registration-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .65rem; }
+.registration-admin-form { display: grid; gap: .35rem; justify-items: start; }
+.registration-admin-form :is(input, select) { width: min(100%, 18rem); min-height: 42px; }
+#registration-invitations { margin-top: .85rem; border-top: 1px solid var(--line); padding-top: .75rem; }
+.registration-invitation-list { list-style: none; padding: 0; margin: .55rem 0 0; }
+.registration-invitation-list li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; padding: .55rem 0; border-bottom: 1px solid var(--line); }
+.registration-invitation-list li span { font-size: .9rem; color: var(--muted); }
+#registration-code { width: 100%; }
+#registration-code-dialog .dialog-foot, #registration-revoke-dialog .dialog-foot { gap: .5rem; flex-wrap: wrap; }

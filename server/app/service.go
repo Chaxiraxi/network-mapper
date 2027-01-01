@@ -47,6 +47,7 @@ type service struct {
 	loginMu                 sync.Mutex
 	loginAttempts           map[string]uint
 	loginMinute             int64
+	registrationLimits      signupLimits
 	communityAdminAccountID string
 	communitySlots          chan struct{}
 }
@@ -74,6 +75,13 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 	}
 	s.mux.Handle(cfg.basePath+"/v1/", speed)
 	s.mux.HandleFunc("POST "+cfg.basePath+"/api/v1/auth/login", s.login)
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/auth/registration", s.publicRegistration)
+	s.mux.HandleFunc("POST "+cfg.basePath+"/api/v1/auth/register", s.register)
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/admin/registration", s.authorized(s.adminRegistration))
+	s.mux.HandleFunc("PUT "+cfg.basePath+"/api/v1/admin/registration", s.authorized(s.changeRegistration))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/admin/invitations", s.authorized(s.adminInvitations))
+	s.mux.HandleFunc("POST "+cfg.basePath+"/api/v1/admin/invitations", s.authorized(s.createInvitation))
+	s.mux.HandleFunc("DELETE "+cfg.basePath+"/api/v1/admin/invitations/{id}", s.authorized(s.revokeInvitation))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/auth/me", s.authorized(s.me))
 	s.mux.HandleFunc("POST "+cfg.basePath+"/api/v1/auth/logout", s.logout)
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/auth/tokens", s.authorized(s.tokens))
