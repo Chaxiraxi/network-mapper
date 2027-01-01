@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
-import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.ContextThemeWrapper;
 import android.view.View;
@@ -27,7 +26,6 @@ import androidx.test.runner.lifecycle.Stage;
 import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import java.io.FileInputStream;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -78,13 +76,19 @@ public class ThemeInstrumentedTest {
 
     @Test public void settingsSelectorRecreatesAppearanceWhileTheRecordingContinues() throws Exception {
         Context app = context();
+        RecordingServiceTest.requireIsolatedSettings(app);
         Assume.assumeFalse("Un enregistrement utilisateur est déjà en cours", RecordingService.isRunning());
+        requireNoActiveRoomSession(Store.get(app));
         String original = AppTheme.mode(app);
         AtomicReference<Activity> activity = new AtomicReference<>();
+        String[] permissions = {Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.READ_PHONE_STATE, Manifest.permission.POST_NOTIFICATIONS};
+        for (String permission : permissions) {
+            assertEquals("The isolated test launcher must temporarily grant its permissions",
+                    PackageManager.PERMISSION_GRANTED, app.checkSelfPermission(permission));
+        }
         long fixture = 0;
         try {
-            for (String permission : new String[]{Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.READ_PHONE_STATE, Manifest.permission.POST_NOTIFICATIONS}) grant(app, permission);
             main(() -> AppTheme.setMode(app, "light"));
             activity.set(InstrumentationRegistry.getInstrumentation().startActivitySync(new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
             await(() -> hasButton(activity.get(), "Démarrer l’enregistrement"));
@@ -193,7 +197,38 @@ public class ThemeInstrumentedTest {
         }
     }
 
-    private static Context context() { return InstrumentationRegistry.getInstrumentation().getTargetContext(); }
+    @Test public void activeRoomSessionGuardRejectsAnOrphanWithoutOpeningUi() {
+        Context app = context();
+        RecordingServiceTest.requireIsolatedSettings(app);
+        Assume.assumeFalse("Le service doit être arrêté", RecordingService.isRunning());
+        Store store = Store.get(app);
+        requireNoActiveRoomSession(store);
+        long fixture = store.startSession();
+        try {
+            try {
+                requireNoActiveRoomSession(store);
+                fail("An active Room session must block the recording UI test");
+            } catch (AssertionError expected) {
+                assertEquals("Ne jamais adopter une session Room déjà active expected:<0> but was:<" + fixture + ">",
+                        expected.getMessage());
+            }
+        } finally {
+            store.finishSession(fixture, "completed");
+            assertEquals(1, store.deleteSessions(java.util.Collections.singletonList(fixture)));
+        }
+        requireNoActiveRoomSession(store);
+    }
+
+    private static void requireNoActiveRoomSession(Store store) {
+        assertEquals("Ne jamais adopter une session Room déjà active", 0, store.activeSessionId());
+    }
+
+    private static Context context() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Assume.assumeTrue("Only the isolated package may run this test",
+                "ch.chaxiraxi.networkmapper.v01test".equals(context.getPackageName()));
+        return context;
+    }
     private static void main(Runnable task) { InstrumentationRegistry.getInstrumentation().runOnMainSync(task); }
     private static Context configuredContext(Context app, int mode) {
         Configuration configuration = new Configuration(app.getResources().getConfiguration());
@@ -282,14 +317,5 @@ public class ThemeInstrumentedTest {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) assertInputsReadable(group.getChildAt(i), surface);
         }
-    }
-    private static void grant(Context context, String permission) throws Exception {
-        try (ParcelFileDescriptor command = InstrumentationRegistry.getInstrumentation().getUiAutomation()
-                .executeShellCommand("pm grant " + context.getPackageName() + " " + permission);
-             FileInputStream output = new FileInputStream(command.getFileDescriptor())) {
-            byte[] buffer = new byte[1024];
-            while (output.read(buffer) != -1) { }
-        }
-        assertEquals(PackageManager.PERMISSION_GRANTED, context.checkSelfPermission(permission));
     }
 }

@@ -86,7 +86,8 @@ public class ActiveTripNavigationUiTest {
                 waitFor(scenario, activity -> detailCount(activity) >= 3, "initial observations");
                 scenario.onActivity(activity -> assertTrue(((Button) ((List<?>) field(activity, "navigationTabs")).get(1)).isSelected()));
                 selectFirstEvent(scenario);
-                onView(withText("Fermer")).perform(click());
+                waitForEventDialog();
+                onView(withText("Fermer")).inRoot(androidx.test.espresso.matcher.RootMatchers.isDialog()).perform(click());
                 AtomicLong selection = new AtomicLong();
                 scenario.onActivity(activity -> selection.set(((TripPresentation.Selection) field(activity, "selectedObservation")).eventId));
                 store.add(active, "probe", new JSONObject().put("target", "nuc").put("success", true).put("durationMs", 37));
@@ -168,6 +169,20 @@ public class ActiveTripNavigationUiTest {
         java.util.regex.Matcher match = java.util.regex.Pattern.compile("(\\d+) mesures").matcher(value);
         return match.find() ? Integer.parseInt(match.group(1)) : 0;
     }
+    private static void waitForEventDialog() throws Exception {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            try {
+                onView(withText("Fermer")).inRoot(androidx.test.espresso.matcher.RootMatchers.isDialog()).check(androidx.test.espresso.assertion.ViewAssertions.matches(
+                        androidx.test.espresso.matcher.ViewMatchers.isDisplayed()));
+                return;
+            } catch (androidx.test.espresso.NoMatchingViewException | AssertionError notReady) {
+                Thread.sleep(50);
+            }
+        }
+        throw new AssertionError("Event details dialog did not open");
+    }
+
     private static void selectFirstEvent(ActivityScenario<MainActivity> scenario) throws Exception {
         waitFor(scenario, activity -> {
             Object details = field(activity, "tripDetails");

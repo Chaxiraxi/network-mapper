@@ -11,17 +11,23 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 const maxViewportTiles = 64
+const maxPrivatePathBoxes = 4
 
 type mapTransportQuery struct {
 	includeExtent bool
 	compute       bool
 	known         map[mapCellID]string
+	pathVersion   string
+	pathBoxes     [][4]float64
+	pathView      []mercatorBox
+	emptyProof    bool
 }
 
 type mapTransportTile struct {
@@ -45,6 +51,9 @@ func parseMapTransport(r *http.Request, q *mapQuery, personal, allowCompute bool
 	if !values.Has("transport") {
 		if values.Has("compute") {
 			return errors.New("calcul local indisponible sans le transport par tuiles")
+		}
+		if values.Has("pathVersion") || values.Has("pathBox") || values.Has("emptyProof") {
+			return errors.New("bandes de tracés indisponibles sans le transport par tuiles")
 		}
 		return nil
 	}
@@ -72,8 +81,81 @@ func parseMapTransport(r *http.Request, q *mapQuery, personal, allowCompute bool
 	if err != nil {
 		return err
 	}
+	if values.Has("pathVersion") || values.Has("pathBox") {
+		if !personal || !q.paths || q.bbox == nil {
+			return errors.New("bandes de tracés réservées à la carte personnelle")
+		}
+		if err := transport.parsePathBoxes(values, *q.bbox); err != nil {
+			return err
+		}
+	}
+	if values.Has("emptyProof") {
+		if !personal || q.bbox == nil || len(values["emptyProof"]) != 1 || values.Get("emptyProof") != "1" {
+			return errors.New("preuve d’emprise vide réservée à la carte personnelle")
+		}
+		transport.emptyProof = true
+	}
 	q.transport = transport
 	return nil
+}
+
+func (transport *mapTransportQuery) parsePathBoxes(values url.Values, viewport mapBox) error {
+	version := values.Get("pathVersion")
+	boxes := values["pathBox"]
+	if len(values["pathVersion"]) != 1 || len(version) != 43 || len(boxes) == 0 || len(boxes) > maxPrivatePathBoxes {
+		return errors.New("version ou nombre de bandes de tracés invalide")
+	}
+	if _, err := base64.RawURLEncoding.Strict().DecodeString(version); err != nil {
+		return errors.New("version de bandes de tracés invalide")
+	}
+	var projected []mercatorBox
+	bounds := viewport.project()
+	const epsilon = 1e-12
+	for _, raw := range boxes {
+		box, ok := parseMapBounds(raw)
+		if !ok {
+			return errors.New("bande de tracés invalide")
+		}
+		pathBox := (mapBox{box[0], box[1], box[2], box[3]}).project()
+		for _, part := range pathBox {
+			if part.minX >= part.maxX || part.minY >= part.maxY ||
+				!slices.ContainsFunc(bounds, func(view mercatorBox) bool {
+					return part.minX >= view.minX-epsilon && part.maxX <= view.maxX+epsilon &&
+						part.minY >= view.minY-epsilon && part.maxY <= view.maxY+epsilon
+				}) {
+				return errors.New("bande de tracés hors emprise")
+			}
+			if slices.ContainsFunc(projected, func(other mercatorBox) bool {
+				return min(part.maxX, other.maxX)-max(part.minX, other.minX) > epsilon &&
+					min(part.maxY, other.maxY)-max(part.minY, other.minY) > epsilon
+			}) {
+				return errors.New("bandes de tracés superposées")
+			}
+			projected = append(projected, part)
+		}
+		transport.pathBoxes = append(transport.pathBoxes, box)
+	}
+	transport.pathVersion = version
+	transport.pathView = projected
+	return nil
+}
+
+func (s *service) selectPrivatePathCoverage(q mapQuery, accountID string, state mapIndexResponse) (string, [][4]float64) {
+	if q.transport == nil || !q.paths {
+		return "", nil
+	}
+	blob, _ := json.Marshal(struct {
+		Scope mapTransportScope
+		State mapIndexResponse
+	}{transportScope(q, "", 0, accountID, "private-path-bands-v1", ""), state})
+	mac := hmac.New(sha256.New, s.tileSecret[:])
+	mac.Write(blob)
+	version := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if state.Indexing || !hmac.Equal([]byte(version), []byte(q.transport.pathVersion)) {
+		q.transport.pathView = nil
+		return version, nil
+	}
+	return version, q.transport.pathBoxes
 }
 
 func parseKnownMapTiles(values []string) (map[mapCellID]string, error) {

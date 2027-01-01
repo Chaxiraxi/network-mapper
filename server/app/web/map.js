@@ -2,6 +2,34 @@
 
 const routeLayers = (() => {
   const ManagedCanvas = L.Canvas.extend({
+    getEvents() {
+      const events = L.Canvas.prototype.getEvents.call(this);
+      if (this.options.followViewport) events.move = this._scheduleViewport;
+      return events;
+    },
+    onRemove() {
+      cancelAnimationFrame(this._viewportFrame);
+      this._viewportFrame = 0;
+      L.Canvas.prototype.onRemove.call(this);
+    },
+    _scheduleViewport() {
+      if (this._viewportFrame) return;
+      this._viewportFrame = requestAnimationFrame(() => {
+        this._viewportFrame = 0;
+        this.ensureViewport();
+      });
+    },
+    ensureViewport() {
+      if (!this._map || !this._bounds || !this._ctx) return;
+      const topLeft = this._map.containerPointToLayerPoint(L.point(0, 0));
+      const bottomRight = topLeft.add(this._map.getSize());
+      if (!this._bounds.contains(L.bounds(topLeft, bottomRight).pad(.03))) this._update();
+    },
+    flush() {
+      if (!this._redrawRequest) return;
+      L.Util.cancelAnimFrame(this._redrawRequest);
+      this._redraw();
+    },
     _fillStroke(ctx, layer) {
       const options = layer.options;
       const fill = options.fillColor;
@@ -248,7 +276,7 @@ const routeLayers = (() => {
   }
 
   function canvasRoute(map, geometry, overview) {
-    const renderer = canvasRenderer({padding: .25, pane: routePane});
+    const renderer = canvasRenderer({padding: .25, pane: routePane, followViewport:true});
     const palette = readPalette(map, overview);
     const weights = overview ? [1.4, 2.1, 2.4] : widths;
     const lines = (casing) => geometry.segments.map((segments, i) => L.polyline(segments, {
@@ -264,11 +292,19 @@ const routeLayers = (() => {
       strokes.forEach((line, i) => line.setStyle({color: next.colors[i]}));
     }
     window.addEventListener('networkmapper-themechange', recolor);
-    return () => {
+    const detach = () => {
       window.removeEventListener('networkmapper-themechange', recolor);
       layer.remove();
       removeCanvas(renderer);
     };
+    detach.update = next => {
+      next.segments.forEach((segments, index) => {
+        casings[index].setLatLngs(segments);
+        strokes[index].setLatLngs(segments);
+      });
+      renderer.flush();
+    };
+    return detach;
   }
 
   function draw(map, geometry, overview = false) {
@@ -281,7 +317,8 @@ const routeLayers = (() => {
     let program;
     try { program = glProgram(gl); } catch { return canvasRoute(map, geometry, overview); }
 
-    const projected = geometry.segments.map(segments => segments.map(segment => segment.map(position => map.project(position, 0))));
+    const project = source => source.segments.map(segments => segments.map(segment => segment.map(position => map.project(position, 0))));
+    let projected = project(geometry);
     const buffer = gl.createBuffer();
     const point = gl.getAttribLocation(program, 'point');
     const color = gl.getUniformLocation(program, 'color');
@@ -364,7 +401,7 @@ const routeLayers = (() => {
     window.addEventListener('networkmapper-themechange', recolor);
     canvas.addEventListener('webglcontextlost', fallbackOnLoss, {once: true});
     schedule();
-    return () => {
+    const detach = () => {
       stopRendering();
       canvas.removeEventListener('webglcontextlost', fallbackOnLoss);
       gl.deleteBuffer(buffer);
@@ -373,6 +410,16 @@ const routeLayers = (() => {
       detachFallback?.();
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     };
+    detach.update = next => {
+      geometry = next;
+      if (detachFallback) detachFallback.update(next);
+      else {
+        projected = project(next);
+        cancelAnimationFrame(animation);
+        frame();
+      }
+    };
+    return detach;
   }
 
   return {draw, routeGeometry, canvasRenderer, removeCanvas, missingStyle, cellShape, cellVisible, heatTile};

@@ -63,14 +63,23 @@ public class LocalScheduledSyncInteropTest {
             waitIdle(model);
             assertTrue(model.automatic());
             assertNotNull(jobs.getPendingJob(301));
+            Bundle scheduled = new Bundle();
+            scheduled.putString("jobScheduled", "301 present");
+            InstrumentationRegistry.getInstrumentation().sendStatus(0, scheduled);
             Store.Event event = new Store.Event();
             event.utc = fixture.startedUtc;
             event.elapsedNanos = 1000000L;
             event.kind = "sample";
             event.json = "{\"synthetic\":1}";
             store.importSession(fixture, List.of(event), false);
-            uploaded = waitForTrip(api, credentials, installation, fixture.uuid, 15000);
+            long spontaneousWaitMs = "true".equals(args.getString("extendedJobObservation")) ? 120_000L : 15_000L;
+            uploaded = waitForTrip(api, credentials, installation, fixture.uuid, spontaneousWaitMs);
             boolean spontaneous = uploaded;
+            Bundle observation = new Bundle();
+            observation.putString("jobObservation", "waitMs=" + spontaneousWaitMs + ",uploaded=" + spontaneous
+                    + ",pending=" + (jobs.getPendingJob(301) != null)
+                    + ",pendingReason=" + jobs.getPendingJobReason(301));
+            InstrumentationRegistry.getInstrumentation().sendStatus(0, observation);
             if (!uploaded) {
                 try (android.os.ParcelFileDescriptor ignored = InstrumentationRegistry.getInstrumentation()
                         .getUiAutomation().executeShellCommand("cmd jobscheduler run -f ch.chaxiraxi.networkmapper.v01test 301")) {

@@ -26,7 +26,14 @@ async function until(predicate, label) {
 let revision = 1;
 let sources = [];
 const queries = [], images = [];
+const diagonal = process.env.NM_PATHBOX_ROUNDING === '1'
+  ? require('./map-path-bands-rounding.cjs')()
+  : process.env.NM_PAN_DIAGONAL === '1' && require('./map-pan-diagonal.cjs')();
 function payload(params) {
+  if (diagonal) {
+    const answer = diagonal.response(params);
+    if (answer) return answer;
+  }
   const grid = params.get('grid');
   const resolution = Number(params.get('resolution'));
   const [west, south, east, north] = params.get('bbox').split(',').map(Number);
@@ -60,7 +67,12 @@ const server = http.createServer(async (req,res) => {
       return send({enabled:false,access:false,thresholds:{operator:1,operatorPeriod:1,unfiltered:1,period:1}});
     case '/api/v1/map/filters': return send({devices:[],operators:[],indexing:false});
     case '/api/v1/map/version': return send({revision,indexing:false});
-    case '/api/v1/map': return send(payload(url.searchParams));
+    case '/api/v1/map': {
+      const answer=payload(url.searchParams);
+      if (diagonal) await diagonal.allowReply();
+      if (answer.fixtureStatus) return res.writeHead(answer.fixtureStatus,{'Content-Type':'application/json'}).end(JSON.stringify({error:answer.error}));
+      return send(answer);
+    }
   }
   const file = url.pathname === '/' ? 'index.html' : url.pathname.startsWith('/assets/') ? url.pathname.slice(8) : '';
   if (!/^[A-Za-z0-9._-]+\.(js|css|html)$/.test(file)) return res.writeHead(404).end();
@@ -74,7 +86,9 @@ const server = http.createServer(async (req,res) => {
 (async () => {
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   const profile = await fs.mkdtemp(path.join(os.tmpdir(),'nm-pan-'));
-  const proc = spawn(browser,['--headless=new','--disable-webgl','--no-first-run','--disable-background-networking',
+  const rendering = diagonal && process.env.NM_PAN_WEBGL === '1'
+    ? ['--use-angle=swiftshader','--enable-unsafe-swiftshader'] : ['--disable-webgl'];
+  const proc = spawn(browser,['--headless=new',...rendering,'--no-first-run','--disable-background-networking',
     '--remote-debugging-port=0','--user-data-dir=' + profile,'about:blank'],{stdio:'ignore',windowsHide:true});
   let socket;
   try {
@@ -128,6 +142,7 @@ const server = http.createServer(async (req,res) => {
     };
     await until(() => queries.length,'first viewport');
     await settle();
+    if (diagonal) return await diagonal.run({cdp,ev,pause,until,settle,images,errors});
     const width = await ev('map.getSize().x');
     assert.ok(width >= 800, 'fixture expects the desktop map');
     // Both A and B contain the central cell. C, halfway back, needs the

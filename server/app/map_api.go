@@ -85,18 +85,8 @@ func parseMapQuery(q url.Values) (mapQuery, error) {
 		return query, errors.New("période invalide")
 	}
 	if value := q.Get("bbox"); value != "" {
-		parts := strings.Split(value, ",")
-		if len(parts) != 4 {
-			return query, errors.New("emprise invalide")
-		}
-		box := [4]float64{}
-		for i, part := range parts {
-			box[i], err = strconv.ParseFloat(part, 64)
-			if err != nil || math.IsNaN(box[i]) || math.IsInf(box[i], 0) {
-				return query, errors.New("emprise invalide")
-			}
-		}
-		if box[1] < -90 || box[3] > 90 || box[1] >= box[3] || math.Abs(box[0]) > 1800 || math.Abs(box[2]) > 1800 || box[0] == box[2] || (box[0] > box[2] && (box[0] < 0 || box[2] > 0)) {
+		box, ok := parseMapBounds(value)
+		if !ok {
 			return query, errors.New("emprise invalide")
 		}
 		query.bbox = &mapBox{box[0], box[1], box[2], box[3]}
@@ -116,6 +106,23 @@ func parseMapQuery(q url.Values) (mapQuery, error) {
 		return query, errors.New("indicateur de qualité invalide")
 	}
 	return query, nil
+}
+
+func parseMapBounds(value string) ([4]float64, bool) {
+	parts := strings.Split(value, ",")
+	var box [4]float64
+	if len(parts) != len(box) {
+		return box, false
+	}
+	for i, part := range parts {
+		value, err := strconv.ParseFloat(part, 64)
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+			return box, false
+		}
+		box[i] = value
+	}
+	return box, box[1] >= -90 && box[3] <= 90 && box[1] < box[3] && math.Abs(box[0]) <= 1800 &&
+		math.Abs(box[2]) <= 1800 && box[0] != box[2] && !(box[0] > box[2] && (box[0] < 0 || box[2] > 0))
 }
 
 func parsePersonalMapQuery(r *http.Request) (mapQuery, error) {
@@ -724,6 +731,7 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 			return
 		}
 	}
+	pathVersion, pathCoverage := s.selectPrivatePathCoverage(query, auth.ID, state)
 	if query.quality || buildWorker {
 		index, err = newQualityAreas(ctx, tx, auth.ID, query)
 		if err != nil {
@@ -768,6 +776,14 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 			return
 		}
 	}
+	var emptyCoverage [][4]float64
+	if query.transport != nil && query.transport.emptyProof && !state.Indexing && state.IndexFailures == 0 {
+		emptyCoverage, err = privateEmptyCoverage(ctx, tx, query, auth.ID, grid)
+		if err != nil {
+			s.storageError(w, err)
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		s.storageError(w, err)
 		return
@@ -788,8 +804,11 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 		Cells          *[]mapCellSummary `json:"cells,omitempty"`
 		Paths          []mapPath         `json:"paths"`
 		PathsTruncated bool              `json:"pathsTruncated"`
+		PathVersion    string            `json:"pathVersion,omitempty"`
+		PathCoverage   [][4]float64      `json:"pathCoverage,omitempty"`
+		EmptyCoverage  [][4]float64      `json:"emptyCoverage,omitempty"`
 	}{mapIndexResponse: state, Version: 1, Grid: grid.name(), Resolution: grid.z, Extent: extent,
-		Paths: paths.paths, PathsTruncated: paths.truncated}
+		Paths: paths.paths, PathsTruncated: paths.truncated, PathVersion: pathVersion, PathCoverage: pathCoverage, EmptyCoverage: emptyCoverage}
 	if worker != nil && !worker.rejected {
 		scope := transportScope(query, grid.name(), grid.z, auth.ID, "personal-map-input-v1", "")
 		response.mapTileTransport, err = buildBudgetedMapTiles(s.tileSecret, scope, query.transport,
@@ -872,6 +891,10 @@ func collectPersonalMap(ctx context.Context, tx *sql.Tx, query mapQuery, account
 			if !query.paths {
 				return
 			}
+			if query.transport != nil && len(query.transport.pathView) > 0 {
+				addPrivatePathBands(&paths, piece, query.transport.pathView)
+				return
+			}
 			if len(grid.view) == 0 {
 				paths.add(piece)
 				return
@@ -889,6 +912,38 @@ func collectPersonalMap(ctx context.Context, tx *sql.Tx, query mapQuery, account
 		}
 	}
 	return cells, paths, nil
+}
+
+func addPrivatePathBands(paths *pathsAccumulator, piece mapTripFragment, boxes []mercatorBox) {
+	var storage [2 * maxPrivatePathBoxes]mapFragment
+	clips := storage[:0]
+	for _, box := range boxes {
+		if clipped, ok := piece.clip(box, piece.start, piece.end); ok {
+			clips = append(clips, clipped)
+		}
+	}
+	if len(clips) == 0 {
+		return
+	}
+	if len(clips) > 1 {
+		sort.Slice(clips, func(i, j int) bool { return clips[i].start < clips[j].start })
+	}
+	part := clips[0]
+	for _, next := range clips[1:] {
+		if next.start <= part.end {
+			// A trace on a shared edge belongs to both bands geometrically.
+			// Take its union so it is represented only once.
+			if next.end > part.end {
+				part.end, part.b = next.end, next.b
+			}
+			continue
+		}
+		piece.mapFragment = part
+		paths.add(piece)
+		part = next
+	}
+	piece.mapFragment = part
+	paths.add(piece)
 }
 
 func (s *service) personalMapCell(w http.ResponseWriter, r *http.Request, auth credential) {

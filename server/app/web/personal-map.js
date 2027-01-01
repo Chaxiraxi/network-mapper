@@ -2,13 +2,17 @@
 
 const personalMaps = (() => {
   const idleDelay = 180;
-  const cacheLimit = 18;
+  const cacheLimit = 32;
   const paletteNames = ['--zone-clear', '--zone-low', '--zone-medium', '--zone-high', '--zone-severe', '--zone-unknown'];
   const qualityPalette = ['--quality-poor', '--quality-fair', '--quality-good', '--quality-high', '--quality-none'];
   const formatCount = new Intl.NumberFormat('fr-CH');
   const formatMeasurement = new Intl.NumberFormat('fr-CH', {maximumFractionDigits: 1});
   const percent = new Intl.NumberFormat('fr-CH', {style: 'percent', maximumFractionDigits: 1});
   const maxLatitude = 85.05112878;
+  const pathBandErrors = new Set([
+    'bande de tracés hors emprise', 'bande de tracés invalide', 'bandes de tracés superposées',
+    'version ou nombre de bandes de tracés invalide', 'version de bandes de tracés invalide',
+  ]);
 
   function category(rate) {
     if (!Number.isFinite(rate)) return 5;
@@ -122,11 +126,52 @@ const personalMaps = (() => {
             [cut[0], bottom, cut[2], cut[1]], [cut[0], cut[3], cut[2], top]]
             .filter(part => part[0] < part[2] && part[1] < part[3]);
         });
-        if (!missing.length) return parts;
-        if (parts.length + missing.length > 128) return null;
+        if (!missing.length) return {parts, missing};
+        if (parts.length + missing.length > 128) return {parts, missing, limited:true};
       }
     }
-    return null;
+    return {parts, missing};
+  }
+
+  function emptyParts(candidates) {
+    return candidates.flatMap(({key, entry}) => {
+      const bounds = entry.data.emptyCoverage;
+      if (!Array.isArray(bounds) || bounds.length > 16) return [];
+      const {cacheScope, revision, resolution, pathVersion} = entry.data;
+      const empty = {cacheScope, revision, resolution, pathVersion, paths:[], cells:[], pathsTruncated:false};
+      return bounds.filter(box => Array.isArray(box) && box.length === 4 && box.every(Number.isFinite)
+        && box[1] >= -90 && box[3] <= 90 && box[1] < box[3] && box[0] < box[2] && box[2] - box[0] <= 360)
+        .map(box => ({key, entry:{bounds:box, data:empty}, empty:true}));
+    });
+  }
+
+  function mergeAdjacentBounds(boxes) {
+    const result = boxes.slice();
+    for (let i = 0; i < result.length; i++) {
+      const [west, south, east, north] = result[i];
+      for (let j = i + 1; j < result.length; j++) {
+        const [w, s, e, n] = result[j];
+        const horizontal = south === s && north === n && (east === w || e === west);
+        const vertical = west === w && east === e && (north === s || n === south);
+        if (!horizontal && !vertical) continue;
+        result[i] = [Math.min(west, w), Math.min(south, s), Math.max(east, e), Math.max(north, n)];
+        result.splice(j, 1);
+        i = -1;
+        break;
+      }
+    }
+    return result;
+  }
+
+  function projectablePathBand([west, south, east, north], map) {
+    const a = map.project([south, west], 0), b = map.project([north, east], 0);
+    // The server validates each Mercator box, including both sides of the antimeridian.
+    const precision = 1e-12;
+    const width = (b.x - a.x) / 256;
+    if (width <= precision || (a.y - b.y) / 256 <= precision) return false;
+    const start = a.x / 256 - Math.floor(a.x / 256);
+    const overflow = start + width - 1;
+    return overflow <= 0 || (overflow > precision && 1 - start > precision);
   }
 
   function budgetResolution(view, requested, hex, map) {
@@ -172,7 +217,8 @@ const personalMaps = (() => {
       const nw = map.project([north, west], 0), se = map.project([south, east], 0);
       const box = [nw.x, nw.y, se.x, se.y];
       if (!sources.has(entry)) {
-        sources.set(entry, geometry(entry.data.paths, reference).segments.map(group => group.map(line => line.map(point => map.project(point, 0)))));
+        const source = entry.pathGeometry || geometry(entry.data.paths, reference);
+        sources.set(entry, source.segments.map(group => group.map(line => line.map(point => map.project(point, 0)))));
       }
       for (const [state, lines] of sources.get(entry).entries()) {
         for (const [a, b] of lines) {
@@ -254,6 +300,7 @@ const personalMaps = (() => {
     pane.style.zIndex = '340';
     const cache = mapTransport.cache(cacheLimit, 16 * 1024 * 1024);
     let versionRequest, versionState, cacheScope;
+    let previewFrame = 0;
     let active = false, shown = false, destroyed = false, moving = false, initialFit = true;
     let timer, catalogue, filterRequest, measureRequest, cellRequest, viewBeforeDetail;
     let revision, current, renderer, shapes, detachRoutes, selected, drawnWorld;
@@ -382,6 +429,7 @@ const personalMaps = (() => {
 
     function clearLayers() {
       heatSamples.clear();
+      delete status.dataset.preview;
       selector.disabled = true;
       clearSelection();
       detachRoutes?.();
@@ -476,24 +524,31 @@ const personalMaps = (() => {
         }
         if (entry.data.transportVersion === 1 && entry.data.resolution === effective) candidates.push({key, entry});
       }
+      const cover = coveredParts(view, candidates);
+      if (!cover || cover.missing.length) return null;
+      return assembleCached(view, privateViewport(map, 32), resolution, filterKey, cover.parts, true);
+    }
+
+    function coveredParts(view, candidates) {
       candidates.sort((a, b) => Number(Boolean(a.entry.data.pathsTruncated)) - Number(Boolean(b.entry.data.pathsTruncated)));
-      const parts = coverage(view, candidates);
-      if (!parts) return null;
+      return coverage(view, [...candidates, ...emptyParts(candidates)]);
+    }
+
+    function assembleCached(view, drawingBounds, resolution, filterKey, parts, touch) {
       const sources = new Set();
       const cells = new Map();
-      const drawingBounds = privateViewport(map, 32);
       for (const {key, entry} of parts) {
         if (sources.has(entry)) continue;
         sources.add(entry);
-        cache.touch(key);
+        if (touch) cache.touch(key);
         for (const cell of entry.data.cells) {
           if (!cells.has(cell.id) && routeLayers.cellVisible(cell, drawingBounds)) cells.set(cell.id, cell);
         }
       }
-      const first = parts[0].entry;
-      return {filterKey, resolution, zoom, size, bounds:view, checkedExtent:false,
+      const first = parts.find(part => !part.empty)?.entry || parts[0].entry;
+      return {filterKey, resolution, zoom:map.getZoom(), size:map.getSize(), bounds:view, checkedExtent:false,
         pathGeometry: wantsPaths() ? combinedPaths(parts, map) : null,
-        data:{...first.data, cells:Array.from(cells.values()), paths:[],
+        data:{...first.data, extent:first.data.extent || null, transportVersion:1, cells:Array.from(cells.values()), paths:[],
           pathsTruncated:Array.from(sources).some(entry => entry.data.pathsTruncated)}};
     }
 
@@ -531,29 +586,52 @@ const personalMaps = (() => {
           const padded = privateViewport(map, padding);
           if (budgetResolution(padded, resolution, hex, map) === target) { bounds = padded; break; }
         }
+        bounds = widenTowardsPrevious(bounds, view, resolution, hex, key);
       }
       params.set('resolution', resolution);
       params.set('bbox', bounds.join(','));
       const checkedExtent = !shared && initialFit;
       if (checkedExtent) params.set('includeExtent', '1');
+      if (!shared) params.set('emptyProof', '1');
+      let paths = !shared && wantsPaths()
+        ? pathPlan(bounds, key, zoom, budgetResolution(view, resolution, representation.value === 'hex', map)) : null;
+      if (paths) {
+        params.set('pathVersion', paths.version);
+        for (const band of paths.missing) params.append('pathBox', band.join(','));
+      }
       status.textContent = current ? 'Actualisation des zones…' : 'Chargement de la carte…';
       try {
         if (!shared) params.set('compute','client');
         let response;
-        try {
-          response = await (shared ? communityTiles : personalTiles).read((shared ? 'community/' : '') + 'map',
-            params, request.signal, key + '|' + resolution, shared ? publicCell : undefined, shared ? undefined : computeZones);
-        } catch (error) {
-          if (!error.localComputation || request.signal.aborted) throw error;
-          params.delete('compute');
-          response = await personalTiles.read('map', params, request.signal, key + '|fallback|' + resolution);
+        const discardPathPlan = () => {
+          paths = null;
+          params.delete('pathBox');
+          params.delete('pathVersion');
+        };
+        for (;;) {
+          try {
+            const compute = params.has('compute');
+            response = await (shared ? communityTiles : personalTiles).read((shared ? 'community/' : '') + 'map',
+              params, request.signal, key + (!shared && !compute ? '|fallback|' : '|') + resolution,
+              shared ? publicCell : undefined, compute ? computeZones : undefined);
+          } catch (error) {
+            if (request.signal.aborted) throw error;
+            if (paths && error.status === 400 && pathBandErrors.has(error.message)) discardPathPlan();
+            else if (params.has('compute') && error.localComputation) params.delete('compute');
+            else throw error;
+            continue;
+          }
+          if (response?.pathCoverage === undefined) break;
+          if (!paths) throw new Error('Couverture des tracés invalide.');
+          if (response.pathVersion === paths.version && JSON.stringify(response.pathCoverage) === JSON.stringify(paths.missing)) break;
+          discardPathPlan();
         }
         if (!visible() || moving || measureRequest !== request) return;
         measureRequest = null;
         if (!Array.isArray(response?.cells) || (!shared && (response.version !== 1 || !Array.isArray(response.paths)))) {
           throw new Error('Les données cartographiques sont indisponibles.');
         }
-        const data = shared ? {cells: response.cells.map(publicCell)} : response;
+        const data = shared ? {cells: response.cells.map(publicCell)} : {...response};
         if (!shared) {
           if (changedScope(data)) return;
           if (revision !== undefined && data.revision !== revision) cache.clear();
@@ -561,6 +639,12 @@ const personalMaps = (() => {
           versionState = !data.indexing ? versionKey(data) : null;
         }
         const entry = {data, resolution, zoom, size, filterKey: key, bounds, checkedExtent};
+        if (paths && Array.isArray(data.pathCoverage) && data.pathVersion === paths.version
+            && JSON.stringify(data.pathCoverage) === JSON.stringify(paths.missing)) {
+          const networkPaths = {data:{paths:data.paths}};
+          entry.pathGeometry = combinedPaths([...paths.parts, ...paths.missing.map(band => ({entry:networkPaths, bounds:band}))], map);
+          data.paths = [];
+        }
         if (!shared && !data.indexing) {
           cache.store(params.toString(), entry);
         }
@@ -599,6 +683,57 @@ const personalMaps = (() => {
       } finally {
         if (measureRequest === request) measureRequest = null;
       }
+    }
+
+    function widenTowardsPrevious(bounds, view, resolution, hex, key) {
+      const previous = cache.newest().map(([, entry]) => entry)
+        .find(entry => entry.zoom === map.getZoom() && entry.filterKey === key && entry.view
+          && entry.data.transportVersion === 1 && entry.data.revision === revision);
+      if (!previous) return bounds;
+      const [w, s, e, n] = shiftBounds(previous.view, (view[0] + view[2]) / 2);
+      const [west, south, east, north] = view;
+      if (!overlaps([w, s, e, n], view)) return bounds;
+      const zoom = map.getZoom();
+      const movement = map.project([south, west], zoom).subtract(map.project([s, w], zoom));
+      if (Math.abs(movement.x) < 8 || Math.abs(movement.y) < 8) return bounds;
+      const dim = box => {
+        const a = map.project([box[1], box[0]], 0), b = map.project([box[3], box[2]], 0);
+        return [b.x - a.x, a.y - b.y];
+      };
+      const [viewWidth, viewHeight] = dim(view);
+      const target = budgetResolution(view, resolution, hex, map);
+      for (const fraction of [1, .6, .3]) {
+        const result = [Math.min(bounds[0], west + (w - west) * fraction),
+          Math.min(bounds[1], south + (s - south) * fraction),
+          Math.max(bounds[2], east + (e - east) * fraction),
+          Math.max(bounds[3], north + (n - north) * fraction)];
+        const [width, height] = dim(result);
+        if (width <= 256 && width * height <= 1.8 * viewWidth * viewHeight
+            && budgetResolution(result, resolution, hex, map) === target) return result;
+      }
+      return bounds;
+    }
+
+    function pathPlan(bounds, filterKey, zoom, effective) {
+      const candidates = cache.newest().flatMap(([key, entry]) =>
+        entry.filterKey === filterKey && entry.zoom === zoom && entry.data.revision === revision
+          && entry.data.cacheScope === cacheScope && entry.data.resolution === effective && !entry.data.pathsTruncated
+          && /^[A-Za-z0-9_-]{43}$/.test(entry.data.pathVersion || '') ? [{key, entry}] : []);
+      if (!candidates.length) return null;
+      const version = candidates[0].entry.data.pathVersion;
+      const compatible = candidates.filter(({entry}) => entry.data.pathVersion === version);
+      const proofs = emptyParts(compatible);
+      for (const sources of proofs.length ? [[...compatible, ...proofs], compatible] : [compatible]) {
+        const covered = coverage(bounds, sources);
+        if (covered.limited || !covered.parts.length) continue;
+        const missing = mergeAdjacentBounds(covered.missing);
+        // A positive geographic width can vanish when projected near a shared edge.
+        // Reject the whole candidate rather than treating an unproven sliver as empty.
+        if (missing.length > 0 && missing.length <= 4 && missing.every(band => projectablePathBand(band, map))) {
+          return {version, parts:covered.parts, missing};
+        }
+      }
+      return null;
     }
 
     function versionKey(value) {
@@ -675,27 +810,82 @@ const personalMaps = (() => {
       selector.disabled = true;
       cancelMeasure();
       clearSelection();
-      if (current) status.textContent = 'Aperçu des dernières zones chargées.';
+      if (current && !community()) {
+        status.textContent = 'Mesures en mémoire';
+        status.dataset.preview = 'true';
+      } else if (current) status.textContent = 'Aperçu des dernières zones chargées.';
+      schedulePreview();
     }
 
     function onMoveEnd() {
       if (!visible()) return;
       moving = false;
+      schedulePreview();
       queue();
+    }
+
+    function schedulePreview() {
+      if (!visible() || community() || versionRequest || previewFrame) return;
+      previewFrame = requestAnimationFrame(updatePreview);
+    }
+
+    function updatePreview() {
+      previewFrame = 0;
+      if (!visible() || community() || versionRequest) return;
+      renderer?.ensureViewport();
+      const params = filters();
+      if (!params) return;
+      if (wantsPaths()) params.set('paths', '1');
+      const key = params.toString();
+      const zoom = map.getZoom();
+      const resolution = Math.max(2, Math.min(22, Math.floor(zoom) + 3));
+      const view = privateViewport(map);
+      const hex = representation.value === 'hex';
+      const effective = budgetResolution(view, resolution, hex, map);
+      if (current?.filterKey === key && current.zoom === zoom && current.data.resolution === effective
+          && current.bounds[0] <= view[0] && current.bounds[1] <= view[1]
+          && current.bounds[2] >= view[2] && current.bounds[3] >= view[3]) return;
+      const area = privateViewport(map, 96);
+      const candidates = cache.newest().flatMap(([keyOfEntry, entry]) =>
+        entry.filterKey === key && entry.zoom === zoom && entry.resolution === resolution
+          && entry.data.revision === revision && entry.data.cacheScope === cacheScope
+          && entry.data.transportVersion === 1 && entry.data.resolution === effective ? [{key:keyOfEntry, entry}] : []);
+      const cover = coveredParts(area, candidates);
+      if (!cover?.parts.length) {
+        if (current) {
+          clearLayers();
+          status.textContent = '';
+        }
+        return;
+      }
+      const preview = assembleCached(area, area, resolution, key, cover.parts, false);
+      paint(preview, false);
     }
 
     function paint(entry, stable = true) {
       const reference = map.getCenter().lng;
       const world = Math.floor((reference + 180) / 360);
       if (current !== entry || drawnWorld !== world) {
-        clearLayers();
+        const reuse = !community() && current?.filterKey === entry.filterKey && drawnWorld === world
+          && current.data.revision === entry.data.revision && current.data.cacheScope === entry.data.cacheScope
+          && current.data.resolution === entry.data.resolution;
+        if (!reuse) clearLayers();
         current = entry;
         drawnWorld = world;
-        renderer = routeLayers.canvasRenderer({pane: 'personalZones', padding: .2});
-        shapes = L.layerGroup().addTo(map);
+        if (!renderer) renderer = routeLayers.canvasRenderer({pane: 'personalZones', padding: .3, followViewport:community()});
+        if (!shapes) shapes = L.layerGroup().addTo(map);
         const theme = getComputedStyle(map.getContainer());
         heatSamples = buildHeat(entry.data.cells, theme);
+        const remaining = new Set(zones.keys());
         for (const cell of representation.value === 'traces' ? [] : entry.data.cells) {
+          remaining.delete(cell.id);
+          const existing = zones.get(cell.id);
+          if (existing) {
+            if (existing.cell !== cell || representation.value === 'heat') existing.shape.setStyle(zoneStyle(cell, false, theme));
+            existing.cell = cell;
+            existing.shape.getTooltip().getContent().textContent = cellSummary(cell);
+            continue;
+          }
           const shape = routeLayers.cellShape(cell, reference, {
             ...zoneStyle(cell, false, theme), pane: 'personalZones', renderer, bubblingMouseEvents: false,
           });
@@ -709,10 +899,24 @@ const personalMaps = (() => {
           shape.bindTooltip(caption, {sticky: true, direction: 'top', className: 'zone-tooltip'});
           zones.set(cell.id, {cell, shape});
         }
-        if (wantsPaths() && (entry.pathGeometry || entry.data.paths.length)) {
-          detachRoutes = routeLayers.draw(map, entry.pathGeometry || geometry(entry.data.paths, reference), true);
+        for (const id of remaining) {
+          shapes.removeLayer(zones.get(id).shape);
+          zones.delete(id);
         }
+        if (wantsPaths()) {
+          const paths = entry.pathGeometry || geometry(entry.data.paths, reference);
+          if (detachRoutes) detachRoutes.update(paths);
+          else if (paths.segments.some(lines => lines.length)) detachRoutes = routeLayers.draw(map, paths, true);
+        }
+        if (!community()) renderer.flush();
       }
+      if (!stable) {
+        selector.disabled = true;
+        status.textContent = 'Mesures en mémoire';
+        status.dataset.preview = 'true';
+        return;
+      }
+      delete status.dataset.preview;
       const view = viewport(map);
       const inView = Array.from(zones.values(), zone => zone.cell)
         .filter(cell => routeLayers.cellVisible(cell, view));
@@ -726,8 +930,6 @@ const personalMaps = (() => {
       if (representation.value === 'traces' && stable) {
         status.textContent = entry.data.paths.length || entry.pathGeometry?.segments.some(lines => lines.length)
           ? 'Tracés personnels' + (entry.data.pathsTruncated ? ' · Tracés partiellement affichés' : '') : 'Aucun tracé dans cette vue.';
-      } else if (!stable) {
-        status.textContent = 'Aperçu · actualisation des zones…';
       } else if (!inView.length) {
         status.textContent = community() ? 'Aucune zone publiée dans cette vue pour ces filtres.'
           : !entry.data.extent && (entry.checkedExtent || entry.data.transportVersion === undefined)
@@ -977,6 +1179,8 @@ const personalMaps = (() => {
 
     function suspendRequests() {
       moving = false;
+      cancelAnimationFrame(previewFrame);
+      previewFrame = 0;
       versionRequest?.abort();
       versionRequest = null;
       cancelMeasure();
@@ -1135,6 +1339,7 @@ const personalMaps = (() => {
     window.addEventListener('networkmapper-themechange', recolor);
     map.on('movestart zoomstart', onMoveStart);
     map.on('moveend zoomend resize', onMoveEnd);
+    map.on('move', schedulePreview);
 
     function dispose() {
       personalTiles.clear();
@@ -1174,6 +1379,7 @@ const personalMaps = (() => {
       window.removeEventListener('networkmapper-themechange', recolor);
       map.off('movestart zoomstart', onMoveStart);
       map.off('moveend zoomend resize', onMoveEnd);
+      map.off('move', schedulePreview);
     }
 
     return {setVisible, enterDetail, leaveDetail, invalidate, setMode, pauseCommunity, revalidate, dispose,

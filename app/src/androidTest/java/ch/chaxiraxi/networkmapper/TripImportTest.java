@@ -30,6 +30,8 @@ public class TripImportTest {
 
     @Test public void twoArchivesCancelThenReplaceWithAnInvalidFile() throws Exception {
         Application app = (Application) InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
+        org.junit.Assume.assumeTrue("Only the isolated package may run this test",
+                "ch.chaxiraxi.networkmapper.v01test".equals(app.getPackageName()));
         Store store = Store.get(app);
         AtomicReference<TripImportModel> ref = new AtomicReference<>();
         main(() -> ref.set(new TripImportModel(app)));

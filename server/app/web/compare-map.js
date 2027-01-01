@@ -379,7 +379,7 @@ const comparisonMaps = (() => {
       const palette = getComputedStyle(map.getContainer());
       heatSamples = buildHeat(cells, palette);
       layer = L.layerGroup().addTo(map);
-      renderer = routeLayers.canvasRenderer({pane: 'comparisonZones', padding: .15});
+      renderer = routeLayers.canvasRenderer({pane: 'comparisonZones', padding: .15, followViewport:true});
       const options = [new Option('Sélectionner une zone', '')];
       for (const cell of cells) {
         if (!routeLayers.cellVisible(cell, view)) continue;

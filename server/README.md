@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.11.7 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.11.7`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.12.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.12.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -741,3 +741,17 @@ Le calcul conserve les portions par trajet, état et opérateur et fusionne leur
 Le banc Linux opt-in `NM_RUN_MAP_WORKLOAD=1 NM_MAP_COMMUNITY_QUALITY=1 NM_MAP_TRANSPORT=tiles` exécute `go test -run '^TestMapLongHistoryWorkload$' -v` sur une base temporaire de 124 800 intervalles. Il compare les réponses avec et sans note, à froid puis à chaud, en carrés et en hexagones, et vérifie une cellule unique dense.
 
 Relevé NUC sur ce jeu synthétique, en tuiles. Les carrés passent de 586 ms (taux seul) à 688 ms (qualité) à froid. Les hexagones passent de 1 145 à 1 370 ms. Les médianes à chaud restent inférieures à 1 ms. La cellule dense regroupant les 124 800 intervalles répond en 473 ms à froid et 0,19 ms à chaud. Le pic RSS du processus est de 34 784 Kio sur ce passage.
+
+## Recette intégrée V0.12.0
+
+Le serveur annonce `serverVersion: "0.12.0"` dans les capacités de débit et conserve `apiVersion: 1`. Le manifeste de synchronisation conserve son format version 1 et ses curseurs. La recette vérifie ces réponses sur une copie SQLite cohérente hors réseau, avant et après redémarrage du candidat. Les compteurs, les archives et leur taille annoncée restent identiques. L’identifiant opaque de cache privé change au redémarrage pour invalider une vue ouverte.
+
+Le contrôle de la carte compare la synthèse privée sur tout l’historique à `tests/diagnostic-oracle.py --compare`. Les charges de 124 800 et 330 000 intervalles s’exécutent séparément dans des bases temporaires fictives. La vérification de la synchronisation mobile et de la participation réciproque se fait avec des comptes synthétiques dédiés à l’instance DEV TLS.
+
+Dans le transport par tuiles de la carte personnelle, une réponse `paths=1` fournit un `pathVersion` opaque pour la consultation courante. Le navigateur peut joindre cette valeur à un maximum de quatre `pathBox` pour compléter des portions de tracés déjà reçues. Les rectangles doivent être disjoints et inclus dans l’emprise demandée, y compris au passage du méridien. `pathCoverage` confirme les bandes traitées. Si la version a changé, ou si l’indexation est en cours, la réponse renvoie les chemins de toute l’emprise et omet `pathCoverage`. Les cellules et la résolution adaptative continuent d’être calculées pour l’emprise complète. Les routes partagées n’acceptent pas ce mode.
+
+Les différences d’arrondi à la frontière de deux emprises peuvent produire des bandes trop minces pour être représentées en Mercator. Le navigateur écarte ces bandes avant d’envoyer un plan partiel. Si le serveur rejette tout de même ce plan, le navigateur redemande une seule fois les tracés complets.
+
+L’option privée `emptyProof=1` peut ajouter jusqu’à 16 rectangles `emptyCoverage` autour de l’emprise à partir de la résolution 12. Ils attestent une absence de segments correspondant aux filtres du compte dans une bande de neuf mailles, en incluant un halo d’une maille carrée ou deux hexagonales. Le navigateur réutilise cette preuve uniquement dans le contexte du même compte, des mêmes filtres et de la même résolution effective. La réponse normale reste disponible si la preuve est omise, notamment pendant le cadrage initial, en présence d’une indexation incomplète ou au-delà de 131 072 segments du compte. Les contours suivent les longitudes continues de l’emprise au passage du méridien.
+
+Sur le NUC, le banc de 124 800 intervalles donne une médiane de 76 à 106 ms en carré avec le passage de zéro à six preuves et de 153 à 175 ms en hexagone avec dix preuves. Les réponses augmentent respectivement de 162 et 193 octets. À 131 073 segments d’un compte, le contrôle de plafond omet les preuves en 19 ms. Le test de qualité communautaire, avec 330 000 segments dans une cellule, retrouve le score attendu de 48,40579710 sur les deux grilles.

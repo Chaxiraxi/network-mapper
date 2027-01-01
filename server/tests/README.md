@@ -129,6 +129,33 @@ Il intercepte les demandes externes et renvoie des images fictives sans cache HT
 Il contrôle les trois représentations, la continuité du tracé, les zones vides, les
 bandes manquantes et le changement de révision du compte.
 
+Pour reproduire les retours en diagonale, définir `NM_PAN_DIAGONAL=1` avant de relancer
+le même script. Les huit positions relatives du pointeur reprennent un parcours observé.
+La ligne, les mesures et les fonds de carte sont fictifs. Le navigateur vérifie les pixels
+des cellules et du tracé pendant les 18 mouvements de chaque retour, puis pendant une
+pause de 260 ms avec le bouton enfoncé. Une réponse du serveur est retenue après le
+relâchement. Vérifier que les parties connues restent visibles et que le déplacement
+ne déclenche aucun appel de mesures ni calcul de zone en arrière-plan.
+
+Avec cette option active, `NM_PAN_NO_PROOFS=1` rejoue la même navigation sans
+confirmation des bandes vides. La carte doit demander les régions dont la couverture
+est incertaine. Pour contrôler le tracé WebGL sur les pixels de la carte composée, ajouter
+`NM_PAN_WEBGL=1`. Ce dernier essai utilise SwiftShader dans le navigateur de test local.
+La capture des images ralentit volontairement les mouvements et ne mesure pas la cadence.
+
+Pour la régression des bandes de tracés, depuis la racine du dépôt sous PowerShell :
+
+```powershell
+$env:NM_PATHBOX_ROUNDING = '1'; node server/tests/map-pan-cache.cjs
+$env:NM_PATHBOX_PROOFS = '1'; node server/tests/map-pan-cache.cjs
+```
+
+La fixture locale reproduit le cadrage 1280 × 900 et les déplacements en diagonale.
+Elle rejette les bandes qui s'aplatissent à la projection, conserve une bande réellement
+plus fine qu'un pixel et vérifie un unique repli sans bandes après une erreur 400 ciblée.
+La deuxième commande active les preuves de zones vides et contrôle leurs bords en diagonale.
+Les données et les tuiles sont fictives ; aucune requête n'atteint OpenStreetMap.
+
 ## Hexagones
 
 Depuis le dépôt serveur, sur une copie SQLite cohérente et arrêtée ne contenant qu’un compte et un téléphone identifié, lancer
@@ -164,3 +191,7 @@ Sur Linux hors du NUC, depuis le module Go, la commande équivalente est `NM_RUN
 Les routes HTTP du serveur traitent des archives ZIP fictives dans une base SQLite temporaire. Le compte étudié possède 25 trajets de 4 800 secondes et un autre téléphone fournit le trajet de référence. Le test contrôle les 124 800 intervalles, les durées de la vue générale et la présence de portions comparables. Il relève le premier accès à chaque scénario puis la médiane de trois requêtes identiques. La charge est identique entre mesures à la date des trajets près, recalée dans les 90 derniers jours UTC.
 
 Les temps serveur incluent l’accès à la base, les calculs et la sérialisation du corps HTTP. Les mesures n’incluent ni le réseau, ni TLS, ni le navigateur. `body_B` et `json_B` sont les tailles du corps transmis et décompressé. `cpu_ms` mesure le temps processeur du processus Go, `allocated_MiB` ses allocations cumulées pendant la requête et `process_peak_KiB` le maximum de mémoire résidente atteint depuis le démarrage du processus. Ce maximum inclut la constitution de la base de test. L’expérience de navigation et le transfert de tuiles sont évalués séparément.
+
+Le cas dense de la carte communautaire place 330 000 segments fictifs issus de 30 trajets et de trois comptes dans une même cellule. Il vérifie les durées, les taux et la moyenne des notes par téléphone en carrés et en hexagones. Depuis le module Go sous Linux, lancer `NM_RUN_MAP_WORKLOAD=1 go test -count=1 -run '^TestWholeCommunityDenseCell$' -v .`. Sur le NUC, utiliser le même conteneur de compilation que ci-dessus avec le filtre `-run '^TestWholeCommunityDenseCell$'`.
+
+Pour mesurer les bandes vides de la carte personnelle, sélectionner le transport `tiles`, ajouter `-e NM_MAP_EMPTY_PROOF=1` et garder le scénario `TestMapLongHistoryWorkload`. Le test compare le même cadrage avec et sans preuve, pour les carrés et les hexagones. Le filtre `-run '^TestPrivateEmptyCoverageScanBudget$'` mesure séparément l’abandon de la preuve à 131 073 segments d’un seul compte.

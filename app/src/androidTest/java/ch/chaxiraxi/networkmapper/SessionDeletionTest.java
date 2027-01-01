@@ -29,6 +29,8 @@ import java.util.function.BooleanSupplier;
 public class SessionDeletionTest {
     @Test public void singleBulkAndSelectAllRespectConfirmationAndTheActiveSession() throws Exception {
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Assume.assumeTrue("Only the isolated package may run this test",
+                "ch.chaxiraxi.networkmapper.v01test".equals(app.getPackageName()));
         Store store = Store.get(app);
         Assume.assumeFalse(RecordingService.isRunning());
         Assume.assumeTrue(store.activeSessionId() == 0);

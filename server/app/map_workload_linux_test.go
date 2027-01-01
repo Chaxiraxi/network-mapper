@@ -144,6 +144,7 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 	const view = "resolution=17&bbox=6.18,46.79,6.22,46.81"
 	const hex = "&grid=hex&adaptive=1"
 	communityQualityWorkload := os.Getenv("NM_MAP_COMMUNITY_QUALITY") == "1"
+	emptyProofWorkload := os.Getenv("NM_MAP_EMPTY_PROOF") == "1"
 	if communityQualityWorkload {
 		// Seed projected samples only in this temporary synthetic database.
 		// Include genuine zeroes and both accounts, with one sample per
@@ -193,6 +194,17 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 			{"shared_quality_dense", "/api/v1/community/map?resolution=0&bbox=-180,-85,180,85&quality=1"},
 		}
 	}
+	if emptyProofWorkload {
+		if !tiles || communityQualityWorkload {
+			t.Fatal("empty proof measurement needs NM_MAP_TRANSPORT=tiles without the community quality workload")
+		}
+		scenarios = []struct{ label, endpoint string }{
+			{"pan_square", "/api/v1/map?" + view + "&paths=1"},
+			{"proof_square", "/api/v1/map?" + view + "&paths=1&emptyProof=1"},
+			{"pan_hex", "/api/v1/map?" + view + hex + "&paths=1"},
+			{"proof_hex", "/api/v1/map?" + view + hex + "&paths=1&emptyProof=1"},
+		}
+	}
 	for _, scenario := range scenarios {
 		t.Run(scenario.label, func(t *testing.T) {
 			endpoint := scenario.endpoint
@@ -208,7 +220,7 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 			}
 			var wall, cpu, alloc []float64
 			gzipResponse := false
-			n, bytesWire, bytesJSON, peak := 0, 0, 0, int64(0)
+			n, bytesWire, bytesJSON, proofs, peak := 0, 0, 0, 0, int64(0)
 			for run := 0; run < 4; run++ {
 				var pre, post runtime.MemStats
 				runtime.ReadMemStats(&pre)
@@ -244,6 +256,7 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 					Summary          struct{ ComparableMs int64 }
 					Indexing         bool
 					IndexFailures    int
+					EmptyCoverage    [][4]float64
 				}
 				if err := json.Unmarshal(raw, &result); err != nil {
 					t.Fatal(err)
@@ -269,6 +282,12 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 					}
 				}
 				n = len(result.Cells)
+				proofs = len(result.EmptyCoverage)
+				if scenario.label == "proof_square" || scenario.label == "proof_hex" {
+					if proofs < 1 || proofs > 16 {
+						t.Fatalf("unexpected empty coverage size %d", proofs)
+					}
+				}
 				if communityQualityWorkload && scenario.label != "shared" && scenario.label != "shared_hex" {
 					for _, cell := range result.Cells {
 						if cell.Quality == nil || cell.Quality.Score < 0 || cell.Quality.Score > 100 {
@@ -304,7 +323,7 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 			sort.Float64s(wall)
 			sort.Float64s(cpu)
 			sort.Float64s(alloc)
-			t.Logf("median_ms=%.2f cpu_ms=%.2f allocated_MiB=%.2f process_peak_KiB=%d cells=%d gzip=%v body_B=%d json_B=%d", wall[1], cpu[1], alloc[1], peak, n, gzipResponse, bytesWire, bytesJSON)
+			t.Logf("median_ms=%.2f cpu_ms=%.2f allocated_MiB=%.2f process_peak_KiB=%d cells=%d gzip=%v body_B=%d json_B=%d empty_rectangles=%d", wall[1], cpu[1], alloc[1], peak, n, gzipResponse, bytesWire, bytesJSON, proofs)
 		})
 	}
 }
