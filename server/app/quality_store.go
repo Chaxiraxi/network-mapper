@@ -27,7 +27,10 @@ func initializeQuality(db *sql.DB) error {
 		CREATE INDEX IF NOT EXISTS map_quality_samples_account_time ON map_quality_samples(account_id,start_ms);
 		CREATE INDEX IF NOT EXISTS map_quality_samples_trip ON map_quality_samples(account_id,uuid);
 	`)
-	return err
+	if err != nil {
+		return err
+	}
+	return initializeDiagnostic(db)
 }
 
 func storeQualityProjection(ctx context.Context, tx *sql.Tx, accountID string, detail tripDetail) error {

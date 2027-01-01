@@ -89,8 +89,9 @@ func (s *service) indexPendingMapTrips(accountID string) {
 		err := s.db.QueryRowContext(ctx, `SELECT t.uuid,coalesce(json_extract(t.summary,'$.deviceId'),'')
 			FROM trips t LEFT JOIN map_projections p ON p.account_id=t.account_id AND p.uuid=t.uuid
 				LEFT JOIN map_quality_index q ON q.account_id=t.account_id AND q.uuid=t.uuid
+				LEFT JOIN map_diagnostic_index d ON d.account_id=t.account_id AND d.uuid=t.uuid
 				LEFT JOIN itinerary_members i ON i.account_id=t.account_id AND i.uuid=t.uuid
-				WHERE t.account_id=? AND (p.uuid IS NULL OR (p.failed=0 AND (q.uuid IS NULL OR i.uuid IS NULL)))
+				WHERE t.account_id=? AND (p.uuid IS NULL OR (p.failed=0 AND (q.uuid IS NULL OR i.uuid IS NULL OR d.uuid IS NULL)))
 				ORDER BY p.uuid IS NOT NULL,t.started_ms,t.uuid LIMIT 1`, accountID).Scan(&uuid, &deviceID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return
@@ -154,6 +155,11 @@ func (s *service) indexMapTrip(ctx context.Context, accountID, uuid, deviceID st
 		if err != nil {
 			return err
 		}
+		_, err = s.db.ExecContext(ctx, `INSERT INTO map_diagnostic_index(account_id,uuid,failed)
+			SELECT account_id,uuid,1 FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, uuid)
+		if err != nil {
+			return err
+		}
 		_, err = s.db.ExecContext(ctx, `INSERT INTO itinerary_members(account_id,uuid)
 			SELECT account_id,uuid FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, uuid)
 		return err
@@ -184,6 +190,9 @@ func (s *service) storeMapProjection(ctx context.Context, accountID string, deta
 	}
 	count, err := claim.RowsAffected()
 	if err != nil {
+		return err
+	}
+	if err := storeDiagnosticProjection(ctx, tx, accountID, detail); err != nil {
 		return err
 	}
 	if count == 0 {

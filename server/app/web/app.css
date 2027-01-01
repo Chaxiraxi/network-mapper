@@ -348,6 +348,10 @@ dialog label { margin: 10px 0 5px; }
 .hypothesis-evidence h4 { margin: .55rem 0 .2rem; }
 .hypothesis-evidence ul { margin: 0; padding-left: 1.25rem; }
 .compare-metrics,.compare-context { grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr)); margin-top: 7px; }
+.compare-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 700px) {
+  .compare-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .compare-metrics dd,.compare-context dd { font-size: clamp(.95rem, 1.4vw, 1.2rem); line-height: 1.25; }
 #compare-summary-note:not(:empty),#compare-zone-note:not(:empty) { margin-top: 7px; }
 #compare-zone-context:not(:empty) { margin-top: 10px; }

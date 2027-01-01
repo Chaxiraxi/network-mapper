@@ -8,13 +8,13 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.10.3">
+  <link rel="stylesheet" href="./assets/app.css?v=0.10.5">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
   <script defer src="./assets/itineraries.js?v=0.10.2"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
   <script defer src="./assets/personal-map.js?v=0.10.2"></script>
-  <script defer src="./assets/compare-map.js?v=0.10.4"></script>
+  <script defer src="./assets/compare-map.js?v=0.10.5"></script>
   <script defer src="./assets/community.js?v=0.10.3"></script>
   <script defer src="./assets/portability.js?v=0.8.3"></script>
   <script defer src="./assets/registration.js?v=0.9.0"></script>
@@ -122,14 +122,16 @@
           </form>
           <p id="compare-filter-status" class="muted" role="status"></p>
           <section id="compare-summary" class="compare-summary" aria-labelledby="compare-summary-title" hidden>
-            <h2 id="compare-summary-title">Synthèse des zones cartographiées</h2>
+            <h2 id="compare-summary-title">Synthèse des zones visibles</h2>
+            <p class="muted">Les zones traversées par le bord de la carte sont comptées en entier.</p>
             <dl id="compare-summary-metrics" class="metrics compare-metrics"></dl>
             <p id="compare-summary-note" class="muted"></p>
-            <div id="compare-summary-context"></div>
-            <aside id="compare-summary-hypothesis" class="compare-hypothesis" hidden></aside>
           </section>
         </section>
         <div id="map" aria-label="Carte personnelle interactive"></div>
+        <div id="compare-summary-personal-diagnosis"></div>
+        <div id="compare-summary-context"></div>
+        <aside id="compare-summary-hypothesis" class="compare-hypothesis" hidden></aside>
         <div id="compare-legend" class="map-legend zone-legend" aria-label="Écart de temps hors ligne par zone" hidden>
           <strong>Écart de temps hors ligne</strong>
           <span><i class="zone-swatch compare-less"></i>− Moins de temps hors ligne</span>
@@ -194,6 +196,7 @@
           <div id="compare-zone-detail" tabindex="-1" aria-label="Détail de la zone de comparaison" hidden>
             <dl id="compare-zone-metrics" class="metrics compare-metrics"></dl>
             <p id="compare-zone-note" class="muted"></p>
+            <div id="compare-zone-personal-diagnosis"></div>
             <aside id="compare-zone-hypothesis" class="compare-hypothesis" hidden></aside>
             <div id="compare-zone-context"></div>
           </div>

@@ -36,6 +36,7 @@ type qualityArchiveData struct {
 	loads          []qualityLoad
 	ticks          map[string]map[int64][]qualityTick
 	localizedTests map[qualityPhaseKey]bool
+	signals        []diagnosticSignal
 }
 
 func validQualityValue(value float64) bool {
@@ -48,6 +49,8 @@ func validMeasurementSpan(first, last, at int64) bool {
 
 func (q *qualityArchiveData) read(kind string, at int64, values map[string]any) {
 	switch kind {
+	case "sample":
+		q.readRadio(at, values)
 	case "probe":
 		success, _ := values["success"].(bool)
 		cancelled, _ := values["cancelled"].(bool)

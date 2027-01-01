@@ -82,6 +82,9 @@ func attachPortableTrip(ctx context.Context, tx *sql.Tx, account string, record 
 	if _, err = tx.ExecContext(ctx, `DELETE FROM map_projections WHERE account_id=? AND uuid=?`, account, record.UUID); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM map_quality_index WHERE account_id=? AND uuid=?`, account, record.UUID)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM map_quality_index WHERE account_id=? AND uuid=?`, account, record.UUID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM map_diagnostic_index WHERE account_id=? AND uuid=?`, account, record.UUID)
 	return err
 }

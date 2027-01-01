@@ -40,16 +40,17 @@ type tripSummary struct {
 
 type tripDetail struct {
 	tripSummary
-	TimeOriginMs     int64          `json:"timeOriginMs"`
-	Points           [][3]float64   `json:"points"`
-	Observed         []interval     `json:"observed"`
-	Outages          []interval     `json:"outages"`
-	Recoveries       []tripRecovery `json:"recoveries"`
-	operatorWindows  []operatorWindow
-	confirmedService []interval
-	gpsAccuracy      []float64
-	mapTimeOrigin    int64
-	qualityWindows   []qualityWindow
+	TimeOriginMs      int64          `json:"timeOriginMs"`
+	Points            [][3]float64   `json:"points"`
+	Observed          []interval     `json:"observed"`
+	Outages           []interval     `json:"outages"`
+	Recoveries        []tripRecovery `json:"recoveries"`
+	operatorWindows   []operatorWindow
+	confirmedService  []interval
+	gpsAccuracy       []float64
+	mapTimeOrigin     int64
+	qualityWindows    []qualityWindow
+	diagnosticSignals []diagnosticSignal
 }
 
 type tripMetadata struct {
@@ -192,6 +193,7 @@ func parseArchiveOptions(ctx context.Context, source io.ReaderAt, size int64, de
 	detail := analytics.detail(tripSummary{UUID: payload.UUID, Status: payload.Status,
 		DeviceID: deviceID, Device: device, StartedMs: payload.StartedMs, EndedMs: payload.EndedMs})
 	detail.qualityWindows = quality.windows()
+	detail.diagnosticSignals = quality.signals
 	detail.mapTimeOrigin = firstWall
 	if started := number(profile, "startedElapsedNanos", -1); started >= 0 && started/1e6 <= detail.TimeOriginMs {
 		offset := detail.TimeOriginMs - started/1e6

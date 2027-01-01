@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.10.4 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.4`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.10.5 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.5`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -573,3 +573,49 @@ réduit la couverture comparable, particulièrement au zoom 19 dans ces
 cadrages. La base d’essai ne contient aucune référence communautaire réelle
 indépendante. Le contrôle mesure la baisse de couverture et le temps
 de réponse dans ce scénario.
+
+## Détails du diagnostic V0.10.5
+
+Les réponses de comparaison contiennent `quality` et `diagnosticDetails`
+dans la synthèse et chaque cellule. Ces deux objets concernent exclusivement
+l’appareil choisi. Ils couvrent les cellules entières qui intersectent
+l’emprise, dans la période et pour l’opérateur filtrés. La performance
+relative, le temps perdu et la couverture comparable gardent leur sens.
+
+La qualité absolue utilise les mêmes composants, courbes et coefficients
+que la carte de qualité. La synthèse recalcule une note unique à partir des
+durées et des mesures de l’emprise. Les débits mesurés sont pondérés par la
+durée de la fenêtre. Chaque sonde de latence au repos compte une fois,
+indépendamment de son RTT, dans la carte et dans la comparaison. Si aucune
+mesure directe n’est disponible pour un débit, l’estimation peut utiliser des
+cellules compatibles et est indiquée comme telle. Une emprise entièrement
+hors ligne obtient une note de zéro si elle contient du temps observé.
+
+Les coupures sont comptées par épisode distinct et par trajet. Le calcul
+additionne l’union des fractions observées dans les cellules sélectionnées.
+Une coupure qui traverse plusieurs cellules ou revient dans l’une d’elles
+n’est comptée qu’une fois dans la synthèse. La médiane et le P95 portent sur
+ces durées visibles. Le P95 utilise le rang supérieur puis un arrondi à la
+milliseconde. La fréquence est fournie à partir de 60 s observées. La part
+des trajets touchés compte les trajets distincts dont une portion observée
+dans l’emprise est hors ligne.
+
+Une reprise exige une preuve archivée de retour en ligne, une position GPS
+fiable et une portion visible de l’incident correspondant. Les limites de
+la vue ou de la période ne créent aucune reprise. Le signal est la médiane
+des valeurs dBm dont l’âge ne dépasse pas trois secondes. L’indexation exige
+un opérateur stable et des positions GPS de précision connue (0 exclu à
+50 m) au moment de la mesure. Les mesures absentes restent inconnues.
+
+Le nouvel index dérivé reprend les ZIP existants en arrière-plan. Les
+archives, les associations de groupes et les choix de partage restent
+inchangés. Un rattachement invalide les détails dérivés et déclenche leur
+reconstruction. Le contrôle `tests/diagnostic-oracle.py` compare les
+agrégats sur une copie SQLite cohérente hors réseau. Voir
+[les tests du serveur](tests/README.md).
+
+Sur la copie isolée des 25 trajets, la reconstruction a pris 41 s à
+0,75 cœur. La vue monde sans filtre a donné 518 coupures distinctes,
+une médiane de 15,0 s, un P95 de 70,7 s et une latence moyenne au repos
+de 279,17 ms. L’oracle indépendant a retrouvé la note absolue de 42,94/100.
+Les volumes et les index préexistants ont conservé leurs comptages.

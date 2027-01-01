@@ -136,17 +136,20 @@ func (a *qualityAreas) add(id mapCellID, piece mapTripFragment, duration float64
 	}
 	episodes := a.episodes[piece.uuid]
 	i := sort.Search(len(episodes), func(i int) bool { return float64(episodes[i][1]) > piece.start+1e-6 })
-	if i == len(episodes) || float64(episodes[i][0]) >= piece.end {
-		area.incomplete = true
-		return
-	}
 	key := qualityScope{uuid: piece.uuid}
 	dedup := area.episodes[key]
 	if dedup == nil {
 		dedup = make(map[int64]bool)
 		area.episodes[key] = dedup
 	}
-	dedup[episodes[i][0]] = true
+	var classified float64
+	for ; i < len(episodes) && float64(episodes[i][0]) < piece.end; i++ {
+		dedup[episodes[i][0]] = true
+		classified += min(piece.end, float64(episodes[i][1])) - max(piece.start, float64(episodes[i][0]))
+	}
+	if classified < (piece.end-piece.start)-1e-6 {
+		area.incomplete = true
+	}
 }
 
 func qualityCellFor(point mapPoint, z int) mapCellID {
@@ -337,14 +340,22 @@ func scoreQualityDevice(availability float64, download, upload, latency *float64
 	return result
 }
 
+func addQualitySamples(means map[string]qualityMean, samples []qualitySample) {
+	for _, sample := range samples {
+		mean := means[sample.kind]
+		weight := float64(sample.end - sample.start)
+		if sample.kind == qualityLatency {
+			weight = 1
+		}
+		mean.add(&sample.value, weight)
+		means[sample.kind] = mean
+	}
+}
+
 func (a *qualityAreas) summarizeDevice(id mapCellID, device string, area *qualityDeviceArea) mapQualitySummary {
 	availability := max(0, 1-area.outage/area.observed)
 	means := make(map[string]qualityMean)
-	for _, sample := range a.samples[id][device] {
-		mean := means[sample.kind]
-		mean.add(&sample.value, float64(sample.end-sample.start))
-		means[sample.kind] = mean
-	}
+	addQualitySamples(means, a.samples[id][device])
 	metric := func(kind string) (*float64, bool) {
 		if value := means[kind].result(); value != nil {
 			return value, false

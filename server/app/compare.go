@@ -25,6 +25,7 @@ func parseComparisonQuery(r *http.Request, now time.Time) (comparisonQuery, erro
 		return comparisonQuery{}, err
 	}
 	input := comparisonQuery{mapQuery: query, reference: strings.ToLower(values.Get("referenceDeviceId"))}
+	input.unidentifiedOperator = query.operator == "unknown"
 	if !validUUID(query.device) || values.Has("paths") {
 		return input, errors.New("un appareil à comparer est requis")
 	}
@@ -202,6 +203,8 @@ func (g comparisonGroup) percentile() *float64 {
 }
 
 type comparisonMetrics struct {
+	Quality                  *mapQualitySummary       `json:"quality"`
+	DiagnosticDetails        *diagnosticDetails       `json:"diagnosticDetails"`
 	Hypothesis               *comparisonHypothesis    `json:"hypothesis"`
 	ObservedMs               int64                    `json:"observedMs"`
 	OutageMs                 int64                    `json:"outageMs"`
@@ -424,11 +427,15 @@ func readComparisonObservations(ctx context.Context, tx *sql.Tx, q comparisonQue
 		}
 	}
 	args = append(args, q.to, q.from, box.maxX, box.minX, box.maxY, box.minY)
+	order := ""
+	if !reference {
+		order = " ORDER BY m.uuid,m.start_ms,m.id"
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT m.account_id,m.uuid,m.device_id,m.device_label,
 		CASE WHEN `+knownCommunityOperator+` THEN m.operator_id ELSE 'unknown' END,
 		m.start_ms,m.end_ms,m.x0,m.y0,m.x1,m.y1,m.outage
 		FROM map_segments m JOIN map_segment_boxes b ON b.id=m.id WHERE `+condition+`
-		AND m.start_ms<? AND m.end_ms>? AND b.min_x<=? AND b.max_x>=? AND b.min_y<=? AND b.max_y>=?`, args...)
+		AND m.start_ms<? AND m.end_ms>? AND b.min_x<=? AND b.max_x>=? AND b.min_y<=? AND b.max_y>=?`+order, args...)
 	if err != nil {
 		return err
 	}
@@ -463,11 +470,12 @@ type comparisonCellResponse struct {
 }
 
 type comparisonResponse struct {
-	Resolution int                      `json:"resolution"`
-	Summary    comparisonMetrics        `json:"summary"`
-	Cells      []comparisonCellResponse `json:"cells"`
-	Threshold  int                      `json:"threshold"`
-	Diagnostic comparisonDiagnostic     `json:"diagnostic"`
+	Resolution         int                      `json:"resolution"`
+	Summary            comparisonMetrics        `json:"summary"`
+	Cells              []comparisonCellResponse `json:"cells"`
+	Threshold          int                      `json:"threshold"`
+	Diagnostic         comparisonDiagnostic     `json:"diagnostic"`
+	diagnosticsPending bool
 }
 
 type diagnosticZone struct {
@@ -537,6 +545,10 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 	}
 	z := adaptiveResolution(q.resolution, view)
 	result := comparisonResponse{Resolution: z, Threshold: threshold, Cells: make([]comparisonCellResponse, 0)}
+	details, err := newPersonalDiagnostics(ctx, tx, accountID, q.mapQuery)
+	if err != nil {
+		return result, err
+	}
 	cells := make(map[mapCellID]*comparisonCellData)
 	observe := func(f comparisonObservation, reference bool) {
 		comparisonPortions(f, z, func(id mapCellID, portion comparisonObservation, matching hypothesisContext) {
@@ -549,6 +561,7 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 				cells[id] = cell
 			}
 			if !reference {
+				details.add(id, portion)
 				duration := portion.end - portion.start
 				cell.add(duration, portion.outage)
 				cell.trips[portion.uuid] = cell.trips[portion.uuid] || portion.outage
@@ -573,6 +586,12 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 			return result, err
 		}
 	}
+	if err := details.quality.readSamples(ctx, tx, accountID, q.mapQuery, z, boxes); err != nil {
+		return result, err
+	}
+	if err := details.readEvents(ctx, tx, accountID, q.mapQuery, z); err != nil {
+		return result, err
+	}
 	var summary comparisonRollup
 	var hypothesis hypothesisEvidence
 	if len(cells) > 0 && (q.community || q.reference != "") {
@@ -584,10 +603,15 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 			}
 		}
 	}
+	cellQuality := make(map[mapCellID]*mapQualitySummary, len(cells))
 	for id, cell := range cells {
 		totals, other := compareCell(cell, threshold, q.community)
 		summary.merge(totals)
 		entry := comparisonCellResponse{ID: id.String(), Bounds: id.bounds(), comparisonMetrics: totals.metrics(), OtherOperators: other}
+		quality := details.quality.summarizeDevice(id, q.device, details.quality.cells[id][q.device])
+		cellQuality[id] = &quality
+		entry.Quality = &quality
+		entry.DiagnosticDetails = details.cells[id].details(&quality)
 		if q.community {
 			evidence := cell.hypothesis.evidence(threshold)
 			entry.Hypothesis = evidence.response()
@@ -597,6 +621,9 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 	}
 	sort.Slice(result.Cells, func(i, j int) bool { return result.Cells[i].ID < result.Cells[j].ID })
 	result.Summary = summary.metrics()
+	result.Summary.Quality = details.globalQuality(q.device, cellQuality)
+	result.Summary.DiagnosticDetails = details.total.details(result.Summary.Quality)
+	result.diagnosticsPending = details.pending
 	result.Diagnostic = summarizeDiagnostic(result.Summary, result.Cells, cells)
 	if q.community {
 		result.Summary.Hypothesis = hypothesis.response()
@@ -658,6 +685,9 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 	if err != nil {
 		s.storageError(w, err)
 		return
+	}
+	if result.diagnosticsPending {
+		s.requestMapIndex(auth.ID)
 	}
 	s.publishCommunity(w, r, result)
 }

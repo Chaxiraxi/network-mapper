@@ -25,12 +25,13 @@ const (
 type mapBox struct{ west, south, east, north float64 }
 type mercatorBox struct{ minX, minY, maxX, maxY float64 }
 type mapQuery struct {
-	resolution       int
-	bbox             *mapBox
-	device, operator string
-	from, to         int64
-	paths            bool
-	quality          bool
+	resolution           int
+	bbox                 *mapBox
+	device, operator     string
+	from, to             int64
+	paths                bool
+	quality              bool
+	unidentifiedOperator bool
 }
 
 func parseMapQuery(q url.Values) (mapQuery, error) {
@@ -123,7 +124,9 @@ func (query mapQuery) conditions(accountID string) (string, []any) {
 		condition += " AND m.device_id=?"
 		args = append(args, device)
 	}
-	if query.operator != "" {
+	if query.unidentifiedOperator {
+		condition += " AND NOT (" + knownCommunityOperator + ")"
+	} else if query.operator != "" {
 		condition += " AND m.operator_id=?"
 		args = append(args, query.operator)
 	}
@@ -552,7 +555,8 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 	if extent != nil {
 		for _, box := range fetchBounds {
 			err = mapFragments(ctx, tx, query, auth.ID, box, func(piece mapTripFragment) {
-				piece.splitCells(z, func(id mapCellID, duration float64) {
+				piece.visitCellRanges(z, func(id mapCellID, lo, hi float64) {
+					duration := (piece.end - piece.start) * (hi - lo)
 					cell := cells[id]
 					if cell == nil {
 						cell = &mapCellTotals{devices: make(map[string]*mapDeviceTotals)}
@@ -560,7 +564,9 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 					}
 					cell.addPiece(piece, duration)
 					if quality != nil {
-						quality.add(id, piece, duration)
+						cellPiece := piece
+						cellPiece.mapFragment = sliceFragment(piece.mapFragment, lo, hi)
+						quality.add(id, cellPiece, duration)
 					}
 				})
 				if query.paths {

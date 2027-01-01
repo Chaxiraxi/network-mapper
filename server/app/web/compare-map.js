@@ -45,6 +45,7 @@ const comparisonMaps = (() => {
       excessPoints, excessMinutesPerHour, coverage, lowReliability, nonComparableMs, unknownOperatorMs,
       withoutMatchingContextMs, outageOnNonComparableMs, sameModel, otherModels,
       sameModelOtherNetworks, allNetworks, otherOperators, performancePercentile,
+      quality: source.quality, diagnosticDetails: source.diagnosticDetails,
       hypothesis: shared && source.hypothesis?.recentOnly === true ? source.hypothesis : null};
   }
 
@@ -70,6 +71,7 @@ const comparisonMaps = (() => {
     let diagnosis;
 
     function isCommunity() { return reference.value === 'community'; }
+    function hasReference() { return isCommunity() || Boolean(otherDevice.value); }
     function visible() { return active && shown && !(isCommunity() && paused); }
 
     function setOptions(select, options, fallback, value = select.value) {
@@ -174,6 +176,7 @@ const comparisonMaps = (() => {
       element('compare-zone-note').textContent = '';
       renderHypothesis('zone', null);
       element('compare-zone-context').replaceChildren();
+      element('compare-zone-personal-diagnosis').replaceChildren();
     }
 
     function clearMap() {
@@ -190,6 +193,7 @@ const comparisonMaps = (() => {
       element('compare-summary-metrics').replaceChildren();
       element('compare-summary-note').textContent = '';
       element('compare-summary-context').replaceChildren();
+      element('compare-summary-personal-diagnosis').replaceChildren();
       renderHypothesis('summary', null);
       currentKey = null;
       currentSummary = null;
@@ -262,6 +266,9 @@ const comparisonMaps = (() => {
       cancelMap();
       clearSelection();
       element('compare-summary').hidden = true;
+      element('compare-summary-context').replaceChildren();
+      element('compare-summary-personal-diagnosis').replaceChildren();
+      renderHypothesis('summary', null);
       clearDiagnosis();
       if (zones.size) status.textContent = 'Aperçu de la dernière comparaison chargée.';
     }
@@ -330,29 +337,75 @@ const comparisonMaps = (() => {
     function metricBlock(container, values, context) {
       container.replaceChildren();
       const comparable = values.comparableMs > 0;
-      const duration = value => Number.isFinite(value) ? formatDuration(value) : '—';
+      const duration = value => Number.isFinite(value) ? formatDuration(value).replace(/ (?=\S+$)/, '\u00a0') : '—';
+      const quality = values.quality;
+      const qualityScore = Number.isFinite(quality?.score) ? number.format(quality.score) + '/100'
+        + (quality.partial ? ' · Partielle' : '') + (quality.estimated ? ' · Débit estimé' : '') : 'Non calculable';
+      metric(container, 'Qualité absolue', qualityScore, 'compare-' + context + '-quality-score');
+      const score = values.performancePercentile;
+      metric(container, 'Performance relative communautaire', Number.isFinite(score) ? number.format(score) + '/100' : 'Non calculable',
+        'compare-' + context + '-performance-score');
+      metric(container, 'Temps hors ligne · total personnel', values.observedMs > 0 && Number.isFinite(values.outageMs)
+        ? duration(values.outageMs) + ' sur ' + duration(values.observedMs) : 'Indisponible');
+      if (!hasReference()) {
+        const cut = values.diagnosticDetails?.outageCount;
+        metric(container, 'Coupures observées', Number.isFinite(cut) ? number.format(cut) : 'Indisponible');
+        return;
+      }
+      metric(container, 'Temps comparable', values.observedMs > 0
+        ? percent.format(comparable ? values.comparableMs / values.observedMs : 0) + ' · '
+          + duration(comparable ? values.comparableMs : 0) + ' sur ' + duration(values.observedMs) : '—');
+      if (!comparable) return;
       metric(container, 'Écart de temps hors ligne', signed(difference(values), 'points'));
       metric(container, 'Écart par heure comparable', signed(comparable ? values.excessMinutesPerHour : null, 'min/h'));
-      metric(container, 'Temps coupé réel / attendu', comparable
+      metric(container, 'Temps coupé réel / attendu · part comparable', comparable
         ? duration(values.comparableOutageMs) + ' / ' + duration(values.expectedOutageMs) : '—');
       const excess = values.excessOutageMs;
-      metric(container, 'Différence de temps coupé', comparable && Number.isFinite(excess)
-        ? (excess > 0 ? '+ ' : excess < 0 ? '− ' : '') + duration(Math.abs(excess)) : '—');
-      metric(container, 'Temps comparable', values.observedMs > 0 && Number.isFinite(values.coverage)
-        ? percent.format(values.coverage) + ' · ' + duration(values.comparableMs) + ' sur ' + duration(values.observedMs) : '—');
-      if (isCommunity()) {
-        const score = values.performancePercentile;
-        metric(container, 'Performance relative', Number.isFinite(score) ? number.format(score) + '/100' : 'Non calculable',
-          'compare-' + context + '-performance-score');
-      }
+      metric(container, 'Différence de temps coupé · part comparable', comparable && Number.isFinite(excess)
+        ? (excess > 0 ? '+\u00a0' : excess < 0 ? '−\u00a0' : '') + duration(Math.abs(excess)) : '—');
+    }
+
+    function renderPersonalDiagnosis(context, data) {
+      const target = element('compare-' + context + '-personal-diagnosis');
+      const open = target.firstElementChild?.open || false;
+      target.replaceChildren();
+      const panel = document.createElement('details');
+      panel.className = 'score-method';
+      panel.open = open;
+      const label = document.createElement('summary');
+      label.textContent = 'Détails du diagnostic';
+      const note = document.createElement('p');
+      note.className = 'muted';
+      note.textContent = 'Mesures du téléphone sélectionné. ' + (data?.partial ? 'Données partielles. ' : '')
+        + 'Le 95e percentile est la durée sous laquelle se situent environ 95 % des coupures.';
+      const list = document.createElement('dl');
+      list.className = 'metrics compare-context';
+      const measure = (value, unit = '') => Number.isFinite(value) ? number.format(value) + (unit ? '\u00a0' + unit : '') : 'Indisponible';
+      const duration = value => Number.isFinite(value) ? formatDuration(value).replace(/ (?=\S+$)/, '\u00a0') : 'Indisponible';
+      const rate = (value, source) => measure(value, 'Mbit/s') + (Number.isFinite(value) && source === 'estimated' ? ' · Estimé' : '');
+      metric(list, 'Coupures', measure(data?.outageCount));
+      metric(list, 'Fréquence des coupures', measure(data?.outagesPerHour, '/h'));
+      metric(list, 'Durée médiane', duration(data?.medianOutageMs));
+      metric(list, '95e percentile de durée', duration(data?.p95OutageMs));
+      metric(list, 'Trajets touchés', data?.trips > 0 && Number.isFinite(data?.affectedTripRate)
+        ? measure(data.affectedTrips) + ' sur ' + measure(data.trips) + ' · ' + percent.format(data.affectedTripRate) : 'Indisponible');
+      metric(list, 'Reprises confirmées', measure(data?.confirmedRecoveries));
+      metric(list, 'Signal médian', measure(data?.signalDbm, 'dBm'));
+      metric(list, 'Latence moyenne au repos', measure(data?.idleLatencyMs, 'ms'));
+      metric(list, 'Débit descendant', rate(data?.downloadMbps, data?.downloadSource));
+      metric(list, 'Débit montant', rate(data?.uploadMbps, data?.uploadSource));
+      panel.append(label, note, list);
+      target.append(panel);
     }
 
     function contextNote(values) {
+      if (!hasReference()) return otherDevice.options.length > 1
+        ? 'Choisissez un autre appareil pour comparer ces mesures.' : 'Aucun autre appareil personnel disponible pour comparer ces mesures.';
+      if (!(values.observedMs > 0)) return 'Aucune mesure observée pour cette sélection.';
+      if (!(values.comparableMs > 0)) return isCommunity()
+        ? 'Aucune référence communautaire publiable dans les mêmes conditions.'
+        : 'Aucune portion comparable avec l’appareil choisi.';
       const parts = [];
-      if (!(values.observedMs > 0)) parts.push('Aucune mesure observée pour cette sélection.');
-      else if (!(values.comparableMs > 0)) parts.push(isCommunity()
-        ? 'Aucune référence indépendante publiable dans les mêmes zones et chez les mêmes opérateurs.'
-        : 'Aucune portion comparable avec cet autre appareil dans les mêmes zones et chez les mêmes opérateurs.');
       if (values.lowReliability) parts.push('Données insuffisantes pour une conclusion fiable.');
       if (values.nonComparableMs > 0) {
         parts.push(formatDuration(values.nonComparableMs) + ' sans comparaison'
@@ -372,6 +425,7 @@ const comparisonMaps = (() => {
       metricBlock(element('compare-summary-metrics'), values, 'summary');
       element('compare-summary-note').textContent = contextNote(values);
       renderReferenceGroups(element('compare-summary-context'), values);
+      renderPersonalDiagnosis('summary', values.diagnosticDetails);
       renderHypothesis('summary', values.hypothesis);
       summary.hidden = false;
       element('compare-performance-method').hidden = !isCommunity();
@@ -562,12 +616,7 @@ const comparisonMaps = (() => {
       element('compare-zone-detail').hidden = false;
       const values = item.cell.metrics;
       metricBlock(element('compare-zone-metrics'), values, 'zone');
-      const ranked = diagnosis?.zones?.find(zone => zone.id === id);
-      if (ranked) {
-        const metrics = element('compare-zone-metrics');
-        metric(metrics, 'Durée sans Internet observée', formatDuration(ranked.outageMs));
-        metric(metrics, 'Trajets touchés', ranked.affectedTrips + ' sur ' + ranked.trips);
-      }
+      renderPersonalDiagnosis('zone', values.diagnosticDetails);
       element('compare-zone-note').textContent = contextNote(values);
       renderHypothesis('zone', values.hypothesis);
       detailsContext(values);
