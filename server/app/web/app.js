@@ -10,6 +10,7 @@ const mapStatus = element('map-status');
 const workspaceTabs = Array.from(element('workspace-tabs').querySelectorAll('[role=tab]'));
 const dates = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium', timeStyle: 'short'});
 const apiRoot = './api/v1/';
+const outagePercent = new Intl.NumberFormat('fr-FR', {style: 'percent', maximumFractionDigits: 1});
 const defaultCenter = [46.8, 8.2];
 let map, tiles, detachRoute, locationMarkers, highlight;
 let currentAccount, currentTrip, nextOffset, detailRequest;
@@ -40,6 +41,13 @@ function duration(ms) {
   return [hours && hours + ' h', minutes && minutes + ' min', (rest || !seconds) && rest + ' s'].filter(Boolean).join(' ');
 }
 
+function outageShare(trip) {
+  if (!(trip.observedMs > 0)) return 'Temps sans Internet indisponible';
+  const ratio = trip.outageMs / trip.observedMs;
+  const share = ratio > 0 && ratio < .001 ? 'Moins de ' + outagePercent.format(.001) : outagePercent.format(ratio);
+  return share + ' sans Internet · ' + duration(trip.observedMs) + ' observées';
+}
+
 function child(tag, text, className) {
   const node = document.createElement(tag);
   node.textContent = text;
@@ -60,6 +68,7 @@ function showTiles() {
   if (tiles) return;
   tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
+    className: 'nm-osm-base',
     updateWhenIdle: true,
     updateWhenZooming: false,
     referrerPolicy: 'strict-origin-when-cross-origin',
@@ -183,11 +192,9 @@ async function loadHistory(append) {
       button.type = 'button';
       button.dataset.trip = trip.uuid;
       if (trip.uuid === currentTrip) button.setAttribute('aria-current', 'true');
-      const trouble = trip.outageCount === 0 ? 'Aucune coupure' : trip.outageCount + ' coupure' + (trip.outageCount > 1 ? 's' : '');
       const info = [trip.device, trip.status === 'interrupted' ? 'Interrompu' : 'Terminé'].filter(Boolean).join(' · ');
       button.append(child('strong', dates.format(trip.startedUtcMs)), child('span', info),
-        child('span', trip.observedMs > 0 ? trouble + ' · ' + duration(trip.observedMs) + ' observées' : 'Connectivité inconnue',
-          trip.outageCount > 0 ? 'trip-issue' : ''));
+        child('span', outageShare(trip), trip.observedMs > 0 && trip.outageMs > 0 ? 'trip-issue' : ''));
       button.addEventListener('click', () => loadTrip(trip.uuid));
       item.append(button);
       historyList.append(item);

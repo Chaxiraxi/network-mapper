@@ -167,6 +167,9 @@ input { width: 100%; min-width: 0; border: 1px solid var(--field-line); border-r
 .map-head p { margin-top: 3px; }
 .map-head .secondary { flex-shrink: 0; }
 #map { height: clamp(275px, 56dvh, 670px); background-color: var(--map-background); background-image: linear-gradient(var(--map-grid) 1px, transparent 1px), linear-gradient(90deg,var(--map-grid) 1px, transparent 1px); background-size: 32px 32px; border-block: 1px solid var(--line); }
+:root[data-theme='dark'] #map .leaflet-tile-pane .nm-osm-base {
+  filter: invert(94%) hue-rotate(180deg) saturate(65%) brightness(88%);
+}
 #map .leaflet-tripRoutes-pane { z-index: 350; pointer-events: none; }
 .map-gl { position: absolute; top: 0; left: 0; pointer-events: none; }
 .legend-dot { display: inline-block; width: 10px; height: 10px; flex: 0 0 10px; border-radius: 50%; }

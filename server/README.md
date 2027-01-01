@@ -63,9 +63,9 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.2.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.2.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.2.3 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.2.3`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v022/`. Le script `rollback-production` rétablit l’image V0.2.1 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v023/`. Le script `rollback-production` rétablit l’image V0.2.2 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
 
 ## Essai de développement sur le NUC
 
@@ -128,3 +128,9 @@ L’API de détail fournit `recoveries` sous la forme d’un tableau de paires `
 ## Apparence Web V0.2.2
 
 L’onglet Paramètres permet de choisir Clair, Sombre ou Système. Le navigateur enregistre ce choix localement et l’applique dès le chargement de la page de connexion. Le choix Système suit le réglage de l’appareil. Le thème sombre reprend la palette Android et utilise un contour sombre autour des couleurs de la carte pour rester lisible sur les tuiles OpenStreetMap.
+
+## Historique et fond sombre V0.2.3
+
+La liste des trajets affiche la part du temps sans Internet dans la durée observée. En l’absence de mesure, le pourcentage est indisponible. Le détail du trajet continue à indiquer le nombre de coupures.
+
+En thème sombre, un filtre local adapte les tuiles OpenStreetMap au reste de la carte. Le fond s’approche de la palette Android. Le filtre cible les tuiles raster, tandis que l’application Android applique sa palette aux éléments vectoriels.
