@@ -63,9 +63,9 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.6.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.6.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.7.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.7.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v060/`. Le script `rollback-production` rétablit l’image V0.5.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v070/`. Le script `rollback-production` rétablit l’image V0.6.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
 
 ## Essai de développement sur le NUC
 
@@ -198,3 +198,10 @@ Les débits utilisent des mesures effectives. En réception, les variations de c
 Les anciennes archives sont indexées en arrière-plan sans modifier leur contenu. Une archive sans mesures étayées ou localisables conserve une note partielle. Une mesure peut disparaître au zoom rapproché si sa fenêtre couvre plusieurs cellules.
 
 La comparaison communautaire ajoute `performancePercentile`. Dans chaque zone et chez le même opérateur, elle compte les appareils de référence ayant plus de coupures que le téléphone étudié, et attribue un demi-point par appareil à égalité de taux. Le percentile est cette proportion exprimée sur 100, pondérée dans la synthèse par les durées personnelles comparables. Le compte étudié est exclu avant le seuil de publication et le calcul. Le percentile est indisponible pour la comparaison privée et pour les portions sans référence admissible.
+### Diagnostic V0.7.0
+
+La comparaison inclut un diagnostic des cellules visibles, pour le téléphone et les filtres actifs. Il indique le temps comparable, la couverture et le temps observé sans référence. Avec une référence admissible, les zones sont classées par excès positif de temps coupé sur les seules mesures comparables. Le mode privé, disponible en omettant `referenceDeviceId`, classe les coupures observées par durée, puis par nombre de trajets touchés. Il indique les trajets touchés sur les trajets distincts, revisites dédupliquées. La liste montre au plus douze zones et les données sans référence ne produisent aucun jugement communautaire.
+
+### Chaîne de livraison NUC
+
+Copier `server/nuc-release.sh` sur le NUC et l’exécuter avec Bash. `init-dev VERSION VERSION_PRÉCÉDENTE PORT` crée un projet isolé en reprenant exclusivement les données synthétiques et un cache Go partagé entre versions de test. `tests VERSION` lance la suite Go et `scratch VERSION` couvre SQLite sur 20 000 intervalles avec les deux configurations de fichiers temporaires. `prepare VERSION VERSION_PRÉCÉDENTE` vérifie le tag de production et produit une sauvegarde privée et le Compose candidat. Après validation, comparer l’archive et l’image contrôlées puis utiliser `deploy VERSION SHA256 IMAGE_ID ARCHIVE` avec le script de bascule et le retour arrière du lot. `stop-dev VERSION` arrête le seul service d’essai du projet géré après vérification finale.

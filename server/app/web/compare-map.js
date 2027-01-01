@@ -52,6 +52,7 @@ const comparisonMaps = (() => {
     let active = false, shown = false, moved = false, allowed = false, paused = false;
     let catalogue, facetRequest, mapRequest, timer, layer, renderer, currentKey, currentSummary, selected;
     let threshold;
+    let diagnosis;
 
     function isCommunity() { return reference.value === 'community'; }
     function visible() { return active && shown && !(isCommunity() && paused); }
@@ -77,8 +78,9 @@ const comparisonMaps = (() => {
       reference.replaceChildren(new Option('Autre appareil personnel', 'personal'));
       if (community) reference.add(new Option('Communauté', 'community'));
       const others = devices.filter(option => option.id !== device.value);
-      setOptions(otherDevice, others, 'Choisir un autre appareil');
-      if (!otherDevice.value && others.length) otherDevice.value = others[0].id;
+      const previousDevice = otherDevice.value;
+      setOptions(otherDevice, others, 'Sans référence personnelle');
+      if (!otherDevice.value && others.length && (defaultChoice || previousDevice)) otherDevice.value = others[0].id;
       if (community && (previous === 'community' || (defaultChoice && others.length === 0))) {
         reference.value = 'community';
       }
@@ -119,10 +121,6 @@ const comparisonMaps = (() => {
         feedback.textContent = 'Aucun téléphone identifié pour cette comparaison.';
         return null;
       }
-      if (!isCommunity() && (!otherDevice.value || otherDevice.value === device.value)) {
-        feedback.textContent = 'Aucun autre appareil personnel à utiliser comme référence.';
-        return null;
-      }
       const start = from.valueAsNumber;
       const end = to.valueAsNumber + dayMs;
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
@@ -136,7 +134,9 @@ const comparisonMaps = (() => {
         resolution: Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 3)),
         bbox: bounds.map(value => value.toFixed(7)).join(','), fromMs: start, toMs: end,
       });
-      if (!isCommunity()) params.set('referenceDeviceId', otherDevice.value);
+      if (!isCommunity() && otherDevice.value && otherDevice.value !== device.value) {
+        params.set('referenceDeviceId', otherDevice.value);
+      }
       if (operator.value) params.set('operator', operator.value);
       return params;
     }
@@ -175,6 +175,8 @@ const comparisonMaps = (() => {
       element('compare-summary-note').textContent = '';
       currentKey = null;
       currentSummary = null;
+      diagnosis = null;
+      clearDiagnosis();
       threshold = undefined;
     }
 
@@ -190,6 +192,7 @@ const comparisonMaps = (() => {
       const key = params.toString();
       if (!isCommunity() && key === currentKey && currentSummary) {
         renderSummary(currentSummary);
+        renderDiagnosis();
         return;
       }
       cancelMap();
@@ -207,8 +210,10 @@ const comparisonMaps = (() => {
         threshold = response.threshold;
         currentKey = key;
         currentSummary = compareMetrics(response.summary, shared);
+        diagnosis = response.diagnostic;
         draw(cells);
         renderSummary(currentSummary);
+        renderDiagnosis();
       } catch (error) {
         if (mapRequest !== request || request.signal.aborted) return;
         clearMap();
@@ -239,6 +244,7 @@ const comparisonMaps = (() => {
       cancelMap();
       clearSelection();
       element('compare-summary').hidden = true;
+      clearDiagnosis();
       if (zones.size) status.textContent = 'Aperçu de la dernière comparaison chargée.';
     }
 
@@ -351,6 +357,56 @@ const comparisonMaps = (() => {
         : 'Aucune zone de comparaison dans cette vue.';
     }
 
+    function clearDiagnosis() {
+      element('compare-diagnostic').hidden = true;
+      element('compare-diagnostic-note').textContent = '';
+      element('compare-diagnostic-zones').replaceChildren();
+    }
+
+    function renderDiagnosis() {
+      clearDiagnosis();
+      if (!diagnosis || !Array.isArray(diagnosis.zones)) return;
+      const relative = diagnosis.mode === 'relative' && diagnosis.comparableMs > 0;
+      const list = element('compare-diagnostic-zones');
+      const coverage = Number.isFinite(diagnosis.coverage) ? percent.format(diagnosis.coverage) : 'indisponible';
+      const note = relative
+        ? 'Couverture de la comparaison : ' + coverage + '. Temps comparable : ' + formatDuration(diagnosis.comparableMs)
+          + '. Temps sans référence : ' + formatDuration(diagnosis.withoutReferenceMs) + '.'
+        : 'Aucune référence comparable. Le classement décrit les coupures mesurées sur ce téléphone uniquement.';
+      const ranked = [...diagnosis.zones].filter(zone => relative ? zone.excessOutageMs > 0 : zone.outageMs > 0)
+        .sort((a, b) => relative ? b.excessOutageMs - a.excessOutageMs
+          : b.outageMs - a.outageMs || b.affectedTrips - a.affectedTrips);
+      element('compare-diagnostic-title').textContent = relative
+        ? 'Zones qui contribuent le plus au temps hors ligne supplémentaire' : 'Coupures observées sur ce téléphone';
+      element('compare-diagnostic-note').textContent = !(currentSummary?.observedMs > 0)
+        ? 'Aucune observation dans cette vue.'
+        : note + (ranked.length ? '' : relative
+          ? ' Aucune zone ne présente de temps hors ligne supplémentaire.' : ' Aucune coupure observée dans les zones chargées.');
+      for (const zone of ranked) {
+        const item = document.createElement('li');
+        const index = Array.from(selector.options).findIndex(option => option.value === zone.id);
+        const label = document.createElement(index > 0 ? 'button' : 'span');
+        label.textContent = (index > 0 ? 'Zone ' + index + ' · ' : '') + (relative ? '+ ' : '')
+          + formatDuration(relative ? zone.excessOutageMs : zone.outageMs)
+          + (relative ? ' supplémentaires' : ' hors ligne') + ' · Trajets touchés ' + zone.affectedTrips + '/' + zone.trips;
+        if (index > 0) {
+          label.type = 'button';
+          label.className = 'secondary';
+          label.addEventListener('click', () => {
+            pick(zone.id);
+            const detail = element('compare-zone-detail');
+            if (!detail.hidden) {
+              detail.focus({preventScroll: true});
+              detail.scrollIntoView({block: 'nearest'});
+            }
+          });
+        }
+        item.append(label);
+        list.append(item);
+      }
+      element('compare-diagnostic').hidden = false;
+    }
+
     function detailsContext(values) {
       const container = element('compare-zone-context');
       const groups = [['Même modèle', values.sameModel], ['Autres modèles', values.otherModels]];
@@ -389,6 +445,12 @@ const comparisonMaps = (() => {
       element('compare-zone-detail').hidden = false;
       const values = item.cell.metrics;
       metricBlock(element('compare-zone-metrics'), values, 'zone');
+      const ranked = diagnosis?.zones?.find(zone => zone.id === id);
+      if (ranked) {
+        const metrics = element('compare-zone-metrics');
+        metric(metrics, 'Durée sans Internet observée', formatDuration(ranked.outageMs));
+        metric(metrics, 'Trajets touchés', ranked.affectedTrips + ' sur ' + ranked.trips);
+      }
       element('compare-zone-note').textContent = contextNote(values);
       detailsContext(values);
     }

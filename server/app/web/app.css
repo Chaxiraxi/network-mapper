@@ -334,6 +334,11 @@ dialog label { margin: 10px 0 5px; }
 #compare-filter-status:not(:empty) { margin-top: 7px; }
 .compare-summary { margin-top: 12px; }
 .compare-summary h2 { font-size: 1rem; }
+.compare-diagnostic h2 { font-size: 1rem; }
+.compare-diagnostic p { margin-top: .35rem; }
+.compare-diagnostic ol { margin: .5rem 0 0; padding-left: 1.4rem; }
+.compare-diagnostic li + li { margin-top: .35rem; }
+.compare-diagnostic button { max-width: 100%; text-align: start; white-space: normal; }
 .compare-metrics,.compare-context { grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr)); margin-top: 7px; }
 .compare-metrics dd,.compare-context dd { font-size: clamp(.95rem, 1.4vw, 1.2rem); line-height: 1.25; }
 #compare-summary-note:not(:empty),#compare-zone-note:not(:empty) { margin-top: 7px; }

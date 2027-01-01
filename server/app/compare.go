@@ -34,7 +34,7 @@ func parseComparisonQuery(r *http.Request, now time.Time) (comparisonQuery, erro
 			return input, errors.New("référence communautaire invalide")
 		}
 	case "personal":
-		if !validUUID(input.reference) || input.reference == query.device {
+		if input.reference != "" && (!validUUID(input.reference) || input.reference == query.device) {
 			return input, errors.New("choisissez un autre appareil du compte")
 		}
 	default:
@@ -103,6 +103,7 @@ func (d *comparisonDevice) observe(f comparisonObservation, duration float64) {
 type comparisonCellData struct {
 	target    map[comparisonTargetKey]*comparisonTotals
 	baselines map[string]map[string]*comparisonDevice
+	trips     map[string]bool
 }
 
 type comparisonBaseline struct {
@@ -366,6 +367,67 @@ type comparisonResponse struct {
 	Summary    comparisonMetrics        `json:"summary"`
 	Cells      []comparisonCellResponse `json:"cells"`
 	Threshold  int                      `json:"threshold"`
+	Diagnostic comparisonDiagnostic     `json:"diagnostic"`
+}
+
+type diagnosticZone struct {
+	ID             string     `json:"id"`
+	Bounds         [4]float64 `json:"bounds"`
+	ObservedMs     int64      `json:"observedMs"`
+	OutageMs       int64      `json:"outageMs"`
+	ExcessOutageMs *float64   `json:"excessOutageMs"`
+	Trips          int        `json:"trips"`
+	AffectedTrips  int        `json:"affectedTrips"`
+}
+
+type comparisonDiagnostic struct {
+	Mode               string           `json:"mode"`
+	ComparableMs       int64            `json:"comparableMs"`
+	WithoutReferenceMs int64            `json:"withoutReferenceMs"`
+	Coverage           *float64         `json:"coverage"`
+	Zones              []diagnosticZone `json:"zones"`
+}
+
+func summarizeDiagnostic(summary comparisonMetrics, cells []comparisonCellResponse, details map[mapCellID]*comparisonCellData) comparisonDiagnostic {
+	result := comparisonDiagnostic{Mode: "private", ComparableMs: summary.ComparableMs, WithoutReferenceMs: summary.NonComparableMs, Coverage: summary.Coverage, Zones: []diagnosticZone{}}
+	if summary.ExcessOutageMs != nil {
+		result.Mode = "relative"
+	}
+	for _, cell := range cells {
+		var excess *float64
+		if result.Mode == "relative" {
+			excess = cell.ExcessOutageMs
+			if excess == nil || *excess < 0.5 {
+				continue
+			}
+		} else if cell.OutageMs == 0 {
+			continue
+		}
+		id, _ := parseCellID(cell.ID)
+		trips := details[id].trips
+		affected := 0
+		for _, down := range trips {
+			if down {
+				affected++
+			}
+		}
+		result.Zones = append(result.Zones, diagnosticZone{cell.ID, cell.Bounds, cell.ObservedMs, cell.OutageMs, excess, len(trips), affected})
+	}
+	sort.Slice(result.Zones, func(i, j int) bool {
+		a, b := result.Zones[i], result.Zones[j]
+		if a.ExcessOutageMs != nil && *a.ExcessOutageMs != *b.ExcessOutageMs {
+			return *a.ExcessOutageMs > *b.ExcessOutageMs
+		}
+		if a.OutageMs != b.OutageMs {
+			return a.OutageMs > b.OutageMs
+		}
+		if a.AffectedTrips != b.AffectedTrips {
+			return a.AffectedTrips > b.AffectedTrips
+		}
+		return a.ID < b.ID
+	})
+	result.Zones = result.Zones[:min(len(result.Zones), 12)]
+	return result
 }
 
 func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accountID string, threshold int) (comparisonResponse, error) {
@@ -381,7 +443,7 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 			f.splitCells(z, func(id mapCellID, duration float64) {
 				cell := cells[id]
 				if cell == nil {
-					cell = &comparisonCellData{make(map[comparisonTargetKey]*comparisonTotals), make(map[string]map[string]*comparisonDevice)}
+					cell = &comparisonCellData{make(map[comparisonTargetKey]*comparisonTotals), make(map[string]map[string]*comparisonDevice), make(map[string]bool)}
 					cells[id] = cell
 				}
 				key := comparisonTargetKey{f.operator, f.model}
@@ -391,6 +453,7 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 					cell.target[key] = target
 				}
 				target.add(duration, f.outage)
+				cell.trips[f.uuid] = cell.trips[f.uuid] || f.outage
 			})
 		})
 		if err != nil {
@@ -400,9 +463,13 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 	var summary comparisonRollup
 	if len(cells) == 0 {
 		result.Summary = summary.metrics()
+		result.Diagnostic = summarizeDiagnostic(result.Summary, nil, cells)
 		return result, nil
 	}
 	for _, box := range coveringCells(view, z) {
+		if !q.community && q.reference == "" {
+			break
+		}
 		err := readComparisonObservations(ctx, tx, q, box, accountID, true, func(f comparisonObservation) {
 			f.splitCells(z, func(id mapCellID, duration float64) {
 				cell := cells[id]
@@ -434,6 +501,7 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 	}
 	sort.Slice(result.Cells, func(i, j int) bool { return result.Cells[i].ID < result.Cells[j].ID })
 	result.Summary = summary.metrics()
+	result.Diagnostic = summarizeDiagnostic(result.Summary, result.Cells, cells)
 	return result, nil
 }
 
@@ -480,7 +548,7 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 		s.storageError(w, err)
 		return
 	}
-	if !hasTarget || (!query.community && !hasReference) {
+	if !hasTarget || (!query.community && query.reference != "" && !hasReference) {
 		reject(w, r, 404, "appareil indisponible")
 		return
 	}

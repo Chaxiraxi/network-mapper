@@ -8,11 +8,11 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.6.0">
+  <link rel="stylesheet" href="./assets/app.css?v=0.7.0">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
   <script defer src="./assets/personal-map.js?v=0.6.0"></script>
-  <script defer src="./assets/compare-map.js?v=0.6.0"></script>
+  <script defer src="./assets/compare-map.js?v=0.7.0"></script>
   <script defer src="./assets/community.js?v=0.4.1"></script>
   <script defer src="./assets/app.js?v=0.5.0"></script>
 </head>
@@ -152,6 +152,11 @@
           <span><i class="legend-dot recovery"></i>Connexion de nouveau constatée</span>
         </div>
         <p id="map-status" class="muted map-status" role="status"></p>
+        <section id="compare-diagnostic" class="zone-panel compare-diagnostic" aria-labelledby="compare-diagnostic-title" hidden>
+          <h2 id="compare-diagnostic-title">Diagnostic personnel</h2>
+          <p id="compare-diagnostic-note" class="muted"></p>
+          <ol id="compare-diagnostic-zones"></ol>
+        </section>
         <section id="compare-zones" class="zone-panel compare-zones" aria-labelledby="compare-zones-title" hidden>
           <div class="zone-head">
             <h2 id="compare-zones-title">Zones visibles</h2>
@@ -159,7 +164,7 @@
               <option value="">Sélectionner une zone</option>
             </select>
           </div>
-          <div id="compare-zone-detail" hidden>
+          <div id="compare-zone-detail" tabindex="-1" aria-label="Détail de la zone de comparaison" hidden>
             <dl id="compare-zone-metrics" class="metrics compare-metrics"></dl>
             <p id="compare-zone-note" class="muted"></p>
             <div id="compare-zone-context"></div>
