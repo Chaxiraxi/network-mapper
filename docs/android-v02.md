@@ -23,3 +23,13 @@ L’application peut renseigner le fabricant, le modèle et la version Android. 
 Le Web affiche ces données dans **Paramètres → Personnel → Mes appareils**. Les anciens appareils peuvent apparaître avec un profil incomplet.
 
 [Android PackageInfo.firstInstallTime](https://developer.android.com/reference/android/content/pm/PackageInfo#firstInstallTime) · [Android SystemClock.elapsedRealtime](https://developer.android.com/reference/android/os/SystemClock#elapsedRealtime())
+
+## Assistant de restauration en V0.9.3
+
+Après connexion et reconnaissance de l’appareil, ou après un rattachement confirmé, Android propose l’**Assistant de restauration**. Tu peux aussi l’ouvrir dans **Réglages → Compte et serveur de mesure**.
+
+L’assistant affiche le nombre de trajets manquants, même s’il est de zéro. Il distingue le volume des ZIP téléchargés du volume des données décompressées. Une taille indisponible est signalée. L’espace réellement nécessaire dépend aussi de la base locale et des fichiers temporaires.
+
+**Restaurer** télécharge seulement les trajets manquants de l’appareil rattaché. Cette action ne transmet aucun trajet, n’écrase pas les copies présentes et ne déclenche pas la synchronisation automatique. Si tu interromps l’opération, les trajets déjà restaurés restent disponibles. Utilise **Actualiser** pour reprendre avec le nombre de trajets restant sur le serveur. Les trajets supprimés définitivement sur le serveur ne sont pas restaurés.
+
+**Synchroniser tout** reste une opération distincte dans les deux sens. En cas de divergence, la version serveur a priorité. Les trajets supprimés uniquement de ce téléphone peuvent être restaurés par une action manuelle. La synchronisation automatique respecte ces suppressions locales.

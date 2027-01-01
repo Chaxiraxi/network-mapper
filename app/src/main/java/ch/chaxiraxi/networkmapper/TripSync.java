@@ -63,31 +63,9 @@ final class TripSync {
         long cursor = full ? 0 : state.getLong(scope + "cursor", -1);
         boolean baseline = cursor < 0;
         cursor = Math.max(0, cursor);
-        Map<String, Change> changes = new LinkedHashMap<>();
         progress.accept("Lecture de l’historique du serveur…");
-        while (true) {
-            cancelIfStopped(stopped);
-            checkIdle();
-            JSONObject page = api.syncPage(credentials, device, cursor);
-            if (page.getInt("version") != 1) throw new AccountApi.BadReply();
-            JSONArray rows = page.getJSONArray("changes");
-            long next = page.getLong("cursor");
-            boolean more = page.getBoolean("hasMore");
-            if (rows.length() > 200 || next < cursor || (more && next <= cursor)) throw new AccountApi.BadReply();
-            long previous = cursor;
-            for (int i = 0; i < rows.length(); i++) {
-                JSONObject item = rows.getJSONObject(i);
-                String uuid = SessionArchiveWriter.canonicalUuid(item.getString("uuid"));
-                boolean deleted = item.getBoolean("deleted");
-                AccountApi.SyncProof proof = AccountApi.readProof(item);
-                if (proof == null || proof.revision <= previous || proof.revision > next
-                        || (!deleted && !canonicalDevice.equals(item.optString("deviceId")))) throw new AccountApi.BadReply();
-                previous = proof.revision;
-                changes.put(uuid, new Change(uuid, deleted, proof));
-            }
-            cursor = next;
-            if (!more) break;
-        }
+        Manifest manifest = readManifest(credentials, device, canonicalDevice, cursor, stopped, null);
+        Map<String, Change> changes = manifest.changes;
 
         Report report = new Report();
         int step = 0;
@@ -105,7 +83,7 @@ final class TripSync {
         }
         // Complete the download checkpoint before uploads. A lost upload acknowledgement is safe
         // because the same trip UUID is reused, even after restarting the app.
-        if (changesApplied) save(state.edit().putLong(scope + "cursor", cursor));
+        if (changesApplied) save(state.edit().putLong(scope + "cursor", manifest.cursor));
         for (Store.Session session : store.syncSessions()) {
             cancelIfStopped(stopped);
             String digest = state.getString(scope + "deleted:" + session.uuid, "");
@@ -141,6 +119,90 @@ final class TripSync {
 
     private static void cancelIfStopped(BooleanSupplier stopped) {
         if (stopped.getAsBoolean()) throw new CancellationException();
+    }
+
+    private Manifest readManifest(Settings.Credentials credentials, String device, String canonicalDevice,
+                                  long cursor, BooleanSupplier stopped, RestoreCancellation cancellation) throws Exception {
+        Map<String, Change> changes = new LinkedHashMap<>();
+        while (true) {
+            cancelIfStopped(stopped);
+            checkIdle();
+            JSONObject page = api.syncPage(credentials, device, cursor, cancellation);
+            if (page.getInt("version") != 1) throw new AccountApi.BadReply();
+            JSONArray rows = page.getJSONArray("changes");
+            long next = page.getLong("cursor");
+            boolean more = page.getBoolean("hasMore");
+            if (rows.length() > 200 || next < cursor || (more && next <= cursor)) throw new AccountApi.BadReply();
+            long previous = cursor;
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject item = rows.getJSONObject(i);
+                String uuid = SessionArchiveWriter.canonicalUuid(item.getString("uuid"));
+                boolean deleted = item.getBoolean("deleted");
+                AccountApi.SyncProof proof = AccountApi.readProof(item);
+                if (proof == null || proof.revision <= previous || proof.revision > next
+                        || (!deleted && !canonicalDevice.equals(item.optString("deviceId")))) throw new AccountApi.BadReply();
+                previous = proof.revision;
+                changes.put(uuid, new Change(uuid, deleted, proof, item.optLong("archiveBytes", 0),
+                        item.optLong("unpackedBytes", 0)));
+            }
+            cursor = next;
+            if (!more) return new Manifest(cursor, changes);
+        }
+    }
+
+    RestoreEstimate estimateMissing(Settings.Credentials credentials, String installation, String device,
+                                    RestoreCancellation cancellation) throws Exception {
+        List<Change> missing = missingChanges(credentials, installation, device, cancellation);
+        long bytes = 0;
+        long unpackedBytes = 0;
+        int unknown = 0;
+        int unknownUnpacked = 0;
+        for (Change change : missing) {
+            if (change.bytes <= 0 || Long.MAX_VALUE - bytes < change.bytes) unknown++;
+            else bytes += change.bytes;
+            if (change.unpackedBytes <= 0 || Long.MAX_VALUE - unpackedBytes < change.unpackedBytes) unknownUnpacked++;
+            else unpackedBytes += change.unpackedBytes;
+        }
+        return new RestoreEstimate(missing.stream().map(change -> change.uuid).collect(java.util.stream.Collectors.toUnmodifiableSet()),
+                bytes, unknown, unpackedBytes, unknownUnpacked);
+    }
+
+    RestoreReport restoreMissing(Settings.Credentials credentials, String installation, String device,
+                                 RestoreEstimate preview, RestoreCancellation cancellation, Consumer<String> progress) throws Exception {
+        String scope = scope(credentials, installation);
+        List<Change> missing = missingChanges(credentials, installation, device, cancellation).stream()
+                .filter(change -> preview.uuids.contains(change.uuid)).toList();
+        RestoreReport report = new RestoreReport();
+        int step = 0;
+        for (Change change : missing) {
+            if (cancellation.cancelled()) break;
+            checkIdle();
+            Store.TripHead head = store.syncHead(change.uuid);
+            if (head.session != null || blocked(scope, change.uuid)) continue;
+            progress.accept("Téléchargement · " + ++step + "/" + missing.size());
+            try {
+                restore(credentials, installation, scope, change.uuid, head, change.proof, report.counts, cancellation);
+            } catch (AccountApi.Rejected rejected) {
+                if (rejected.status == 401 || rejected.status == 403) throw rejected;
+                if (rejected.status == 410) report.unavailable++;
+                else report.counts.failed++;
+            } catch (Exception error) {
+                if (cancellation.cancelled()) break;
+                report.counts.failed++;
+            }
+        }
+        report.interrupted = cancellation.cancelled();
+        return report;
+    }
+
+    private List<Change> missingChanges(Settings.Credentials credentials, String installation, String device,
+                                        RestoreCancellation cancellation) throws Exception {
+        String scope = scope(credentials, installation);
+        Manifest manifest = readManifest(credentials, installation, device, 0, cancellation::cancelled, cancellation);
+        cancellation.check();
+        var local = store.syncSessions().stream().map(session -> session.uuid).collect(java.util.stream.Collectors.toSet());
+        return manifest.changes.values().stream().filter(change -> !change.deleted)
+                .filter(change -> !local.contains(change.uuid) && !blocked(scope, change.uuid)).toList();
     }
 
     Report uploadOne(Settings.Credentials credentials, String device, Store.Session selected) throws Exception {
@@ -194,13 +256,20 @@ final class TripSync {
 
     private void restore(Settings.Credentials credentials, String device, String scope, String uuid,
                          Store.TripHead local, AccountApi.SyncProof proof, Report report) throws Exception {
+        restore(credentials, device, scope, uuid, local, proof, report, null);
+    }
+
+    private void restore(Settings.Credentials credentials, String device, String scope, String uuid,
+                         Store.TripHead local, AccountApi.SyncProof proof, Report report,
+                         RestoreCancellation cancellation) throws Exception {
         checkIdle();
-        try (SessionArchiveReader.Result archive = api.download(credentials, device, uuid, proof, cache)) {
+        try (SessionArchiveReader.Result archive = api.download(credentials, device, uuid, proof, cache, cancellation)) {
             if (!archive.errors.isEmpty() || archive.candidates.size() != 1) throw new AccountApi.BadReply();
             SessionArchiveReader.Candidate candidate = archive.candidates.get(0);
             if (!uuid.equals(candidate.session.uuid)
                     || !proof.digest.equals(TripDigest.digest(candidate.session, candidate.events))) throw new AccountApi.BadReply();
             checkIdle();
+            if (cancellation != null) cancellation.check();
             Store.TripHead restored = store.syncRestore(candidate, local);
             remember(scope, restored, proof);
             if (local.session == null) report.downloaded++;
@@ -284,11 +353,52 @@ final class TripSync {
         final String uuid;
         final boolean deleted;
         final AccountApi.SyncProof proof;
+        final long bytes, unpackedBytes;
 
-        Change(String uuid, boolean deleted, AccountApi.SyncProof proof) {
+        Change(String uuid, boolean deleted, AccountApi.SyncProof proof, long bytes, long unpackedBytes) {
             this.uuid = uuid;
             this.deleted = deleted;
             this.proof = proof;
+            this.bytes = bytes;
+            this.unpackedBytes = unpackedBytes;
+        }
+    }
+
+    private static final class Manifest {
+        final long cursor;
+        final Map<String, Change> changes;
+
+        Manifest(long cursor, Map<String, Change> changes) {
+            this.cursor = cursor;
+            this.changes = changes;
+        }
+    }
+
+    static final class RestoreEstimate {
+        final java.util.Set<String> uuids;
+        final int missing, unknown, unknownUnpacked;
+        final long bytes, unpackedBytes;
+
+        RestoreEstimate(java.util.Set<String> uuids, long bytes, int unknown, long unpackedBytes, int unknownUnpacked) {
+            this.uuids = uuids;
+            this.missing = uuids.size();
+            this.bytes = bytes;
+            this.unknown = unknown;
+            this.unpackedBytes = unpackedBytes;
+            this.unknownUnpacked = unknownUnpacked;
+        }
+    }
+
+    static final class RestoreReport {
+        final Report counts = new Report();
+        boolean interrupted;
+        int unavailable;
+
+        String message() {
+            String intro = interrupted ? "Restauration interrompue. " : counts.failed > 0 ? "Restauration incomplète. " : "";
+            return intro + "Trajets restaurés : " + counts.downloaded
+                    + (unavailable > 0 ? " · supprimés du serveur entre-temps : " + unavailable : "")
+                    + (counts.failed > 0 ? " · à réessayer : " + counts.failed : "");
         }
     }
 

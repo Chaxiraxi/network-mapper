@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.HttpUrl;
+import okhttp3.Call;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -74,10 +75,18 @@ final class AccountApi {
     }
 
     DeviceResolution resolveDevice(Settings.Credentials credentials, String installation) throws IOException {
+        return resolveDevice(credentials, installation, null);
+    }
+
+    DeviceResolution resolveDevice(Settings.Credentials credentials, String installation, RestoreCancellation cancellation) throws IOException {
         Request request = authorized(credentials, "devices/resolve").header("X-Device-Id", installation).build();
-        try (Response response = client.newCall(request).execute()) {
+        Call call = client.newCall(request);
+        if (cancellation != null) cancellation.attach(call);
+        try (Response response = call.execute()) {
             requireSuccess(response, 200);
             return DeviceResolution.parse(readJson(response, 512 * 1024));
+        } finally {
+            if (cancellation != null) cancellation.detach(call);
         }
     }
 
@@ -134,22 +143,39 @@ final class AccountApi {
     }
 
     JSONObject syncPage(Settings.Credentials credentials, String device, long cursor) throws IOException {
+        return syncPage(credentials, device, cursor, null);
+    }
+
+    JSONObject syncPage(Settings.Credentials credentials, String device, long cursor, RestoreCancellation cancellation) throws IOException {
         Request.Builder request = authorized(credentials, "sync?since=" + cursor).header("X-Device-Id", device);
-        try (Response response = client.newCall(request.build()).execute()) {
+        Call call = client.newCall(request.build());
+        if (cancellation != null) cancellation.attach(call);
+        try (Response response = call.execute()) {
             requireSuccess(response, 200);
             return readJson(response, 256 * 1024);
+        } finally {
+            if (cancellation != null) cancellation.detach(call);
         }
     }
 
     SessionArchiveReader.Result download(Settings.Credentials credentials, String device, String uuid,
                                           SyncProof proof, File cacheDirectory) throws IOException {
+        return download(credentials, device, uuid, proof, cacheDirectory, null);
+    }
+
+    SessionArchiveReader.Result download(Settings.Credentials credentials, String device, String uuid,
+                                          SyncProof proof, File cacheDirectory, RestoreCancellation cancellation) throws IOException {
         Request request = authorized(credentials, "trips/" + SessionArchiveWriter.canonicalUuid(uuid) + "/archive")
                 .header("X-Device-Id", device).build();
-        try (Response response = client.newCall(request).execute()) {
+        Call call = client.newCall(request);
+        if (cancellation != null) cancellation.attach(call);
+        try (Response response = call.execute()) {
             requireSuccess(response, 200);
             if (response.body() == null || !Long.toString(proof.revision).equals(response.header("X-Trip-Revision"))
                     || !proof.digest.equals(response.header("X-Trip-Digest"))) throw invalidReply();
             return SessionArchiveReader.read(response.body().byteStream(), cacheDirectory);
+        } finally {
+            if (cancellation != null) cancellation.detach(call);
         }
     }
 

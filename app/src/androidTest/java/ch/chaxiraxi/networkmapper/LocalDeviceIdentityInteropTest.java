@@ -121,7 +121,7 @@ public class LocalDeviceIdentityInteropTest {
         }
     }
 
-    private static void deleteSyntheticTrip(OkHttpClient client, String base, String password, String uuid)
+    static void deleteSyntheticTrip(OkHttpClient client, String base, String password, String uuid)
             throws Exception {
         JSONObject credentials = new JSONObject().put("username", "alice").put("password", password);
         Request login = new Request.Builder().url(base + "/api/v1/auth/login").header(WEB, "1")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"database/sql"
 	"encoding/hex"
@@ -20,6 +21,12 @@ type syncRecord struct {
 	Deleted  bool   `json:"deleted"`
 	Revision int64  `json:"revision"`
 	Digest   string `json:"digest"`
+}
+
+type syncManifestChange struct {
+	syncRecord
+	ArchiveBytes  int64 `json:"archiveBytes,omitempty"`
+	UnpackedBytes int64 `json:"unpackedBytes,omitempty"`
 }
 
 func initializeSync(db *sql.DB) error {
@@ -72,10 +79,10 @@ func nextSyncRevision(ctx context.Context, tx *sql.Tx, accountID string) (int64,
 
 type rowScanner interface{ Scan(...any) error }
 
-func scanSync(row rowScanner) (syncRecord, error) {
+func scanSync(row rowScanner, additional ...any) (syncRecord, error) {
 	var record syncRecord
 	var digest []byte
-	err := row.Scan(&record.UUID, &record.DeviceID, &record.Deleted, &record.Revision, &digest)
+	err := row.Scan(append([]any{&record.UUID, &record.DeviceID, &record.Deleted, &record.Revision, &digest}, additional...)...)
 	record.Digest = hex.EncodeToString(digest)
 	return record, err
 }
@@ -112,40 +119,123 @@ func (s *service) syncManifest(w http.ResponseWriter, r *http.Request, auth cred
 			return
 		}
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT uuid,device_id,deleted,revision,digest FROM trip_sync
-		WHERE account_id=? AND (device_id=coalesce((SELECT device_id FROM device_installations
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	// Check the same block layout and size bound as copyArchive. Missing or
+	// inconsistent data has no estimate, and tombstones never disclose a size.
+	rows, err := tx.QueryContext(ctx, `SELECT s.uuid,s.device_id,s.deleted,s.revision,s.digest,
+		CASE WHEN s.deleted=0 THEN (
+			SELECT sum(length(c.content)) FROM archive_chunks c
+			WHERE c.account_id=s.account_id AND c.uuid=s.uuid
+			HAVING min(c.chunk)=0 AND max(c.chunk)=count(*)-1
+				AND min(length(c.content))>0 AND sum(length(c.content))<=?
+		) END FROM trip_sync s
+		WHERE s.account_id=? AND (s.device_id=coalesce((SELECT device_id FROM device_installations
 			WHERE account_id=? AND installation_id=?),?) OR deleted=1)
-		AND revision>? ORDER BY revision LIMIT ?`, auth.ID, auth.ID, deviceID, deviceID, since, syncPageSize+1)
+		AND s.revision>? ORDER BY s.revision LIMIT ?`, maxArchive, auth.ID, auth.ID, deviceID, deviceID, since, syncPageSize+1)
 	if err != nil {
 		s.storageError(w, err)
 		return
 	}
 	defer rows.Close()
-	changes := make([]syncRecord, 0, syncPageSize)
+	changes := make([]syncManifestChange, 0, syncPageSize)
 	hasMore := false
 	for rows.Next() {
 		if len(changes) == syncPageSize {
 			hasMore = true
 			break
 		}
-		record, err := scanSync(rows)
+		var archiveBytes sql.NullInt64
+		record, err := scanSync(rows, &archiveBytes)
 		if err != nil {
 			s.storageError(w, err)
 			return
 		}
-		changes = append(changes, record)
+		changes = append(changes, syncManifestChange{syncRecord: record, ArchiveBytes: archiveBytes.Int64})
 		since = record.Revision
 	}
-	if rows.Err() != nil {
-		s.storageError(w, rows.Err())
+	if err := rows.Close(); err != nil {
+		s.storageError(w, err)
+		return
+	}
+	if err := rows.Err(); err != nil {
+		s.storageError(w, err)
+		return
+	}
+	for i := range changes {
+		change := &changes[i]
+		if change.ArchiveBytes > 0 {
+			change.UnpackedBytes = archiveUnpackedSize(ctx, tx, auth.ID, change.UUID, change.ArchiveBytes)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		s.storageError(w, err)
 		return
 	}
 	writeJSON(w, 200, struct {
-		Version int          `json:"version"`
-		Changes []syncRecord `json:"changes"`
-		Cursor  int64        `json:"cursor"`
-		HasMore bool         `json:"hasMore"`
+		Version int                  `json:"version"`
+		Changes []syncManifestChange `json:"changes"`
+		Cursor  int64                `json:"cursor"`
+		HasMore bool                 `json:"hasMore"`
 	}{1, changes, since, hasMore})
+}
+
+// Read only the sections requested by archive/zip to find its central
+// directory. Every stored archive is split into fixed-size blocks except
+// the last. A corrupt or otherwise unreadable ZIP has no unpacked estimate.
+type storedArchiveDirectory struct {
+	ctx           context.Context
+	tx            *sql.Tx
+	account, uuid string
+	budget        int
+}
+
+func (d *storedArchiveDirectory) ReadAt(dst []byte, offset int64) (int, error) {
+	if offset < 0 || len(dst) > d.budget {
+		return 0, io.ErrUnexpectedEOF
+	}
+	d.budget -= len(dst)
+	total := 0
+	for len(dst) > 0 {
+		start := offset % archiveChunkBytes
+		want := min(len(dst), archiveChunkBytes-int(start))
+		var data []byte
+		err := d.tx.QueryRowContext(d.ctx, `SELECT substr(content,?,?) FROM archive_chunks
+			WHERE account_id=? AND uuid=? AND chunk=?`,
+			start+1, want, d.account, d.uuid, offset/archiveChunkBytes).Scan(&data)
+		if err != nil {
+			return total, err
+		}
+		n := copy(dst, data)
+		total += n
+		if n < want {
+			return total, io.EOF
+		}
+		dst = dst[n:]
+		offset += int64(n)
+	}
+	return total, nil
+}
+
+func archiveUnpackedSize(ctx context.Context, tx *sql.Tx, account, uuid string, size int64) int64 {
+	source := &storedArchiveDirectory{ctx: ctx, tx: tx, account: account, uuid: uuid, budget: 1 << 20}
+	reader, err := zip.NewReader(source, size)
+	if err != nil || len(reader.File) != 2 {
+		return 0
+	}
+	var total uint64
+	for _, entry := range reader.File {
+		if entry.UncompressedSize64 > maxMetadata+maxObservations-total {
+			return 0
+		}
+		total += entry.UncompressedSize64
+	}
+	return int64(total)
 }
 
 func (s *service) downloadTrip(w http.ResponseWriter, r *http.Request, auth credential) {

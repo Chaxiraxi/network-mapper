@@ -26,10 +26,6 @@ public class DeviceDisclosureUiTest {
         assumeTrue("Only the isolated package may run this UI test",
                 "ch.chaxiraxi.networkmapper.v01test".equals(app.getPackageName()));
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            scenario.onActivity(activity -> {
-                activity.setShowWhenLocked(true);
-                activity.setTurnScreenOn(true);
-            });
             onView(withText("Réglages")).perform(click());
             onView(withText("Se connecter avec un identifiant")).perform(scrollTo(), click());
             onView(withText(containsString("Le profil transmis comprend le fabricant")))

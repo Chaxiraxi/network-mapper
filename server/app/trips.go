@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+const archiveChunkBytes = 512 << 10
+
 func (s *service) uploadTrip(w http.ResponseWriter, r *http.Request, auth credential) {
 	controller := http.NewResponseController(w)
 	_ = controller.EnableFullDuplex()
@@ -169,7 +171,7 @@ func insertNewTrip(ctx context.Context, tx *sql.Tx, accountID string, detail tri
 		return 0, uploadAcknowledgment{}, err
 	}
 	defer insert.Close()
-	chunk := make([]byte, 512<<10)
+	chunk := make([]byte, archiveChunkBytes)
 	for seq := 0; ; seq++ {
 		n, err := io.ReadFull(archive, chunk)
 		if err == io.EOF {

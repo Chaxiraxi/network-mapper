@@ -12,8 +12,8 @@ android {
         applicationId = "ch.chaxiraxi.networkmapper"
         minSdk = 36
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.9.2"
+        versionCode = 9
+        versionName = "0.9.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

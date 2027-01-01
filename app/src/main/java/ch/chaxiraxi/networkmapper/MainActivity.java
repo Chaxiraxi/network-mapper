@@ -75,6 +75,8 @@ public final class MainActivity extends AppCompatActivity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat date = new SimpleDateFormat("dd MMM yyyy · HH:mm:ss", Locale.FRANCE);
     private LinearLayout body;
+    private AlertDialog restoreDialog;
+    private boolean pendingRestoreReattach;
     private Store store;
     private ch.chaxiraxi.networkmapper.Settings settings;
     private TextView live;
@@ -190,13 +192,18 @@ public final class MainActivity extends AppCompatActivity {
         WindowInsetsController controller = getWindow().getInsetsController();
         if (controller != null) controller.setSystemBarsAppearance(AppTheme.isDark(this) ? 0 : lightBars, lightBars);
         if (getSupportActionBar() != null) getSupportActionBar().hide();
+        boolean reopenRestore = saved != null && saved.getBoolean("restoreAssistant");
+        pendingRestoreReattach = reopenRestore;
         io.execute(() -> {
             if (!RecordingService.isRunning()) store.recoverInterrupted();
-            SyncJob.configure(getApplication(), account.automatic());
+            SyncJob.configure(getApplication(), account.automatic(), !reopenRestore);
             ready = true;
             postUi(() -> {
                 if (restoredPage.equals("map-download")) mapTransferPage();
-                else if (restoredPage.equals("settings")) settingsPage();
+                else if (restoredPage.equals("settings")) {
+                    settingsPage();
+                    reattachRestoreWhenFocused();
+                }
                 else if (restoredPage.equals("history")) historyPage();
                 else if (restoredPage.equals("details")) {
                     if (detailIds.length == 1) showDetails(detailIds[0], detailOperator, detailTechnology);
@@ -214,6 +221,19 @@ public final class MainActivity extends AppCompatActivity {
         mapTransfer.listen(transferListener);
         handler.removeCallbacks(refresh);
         handler.post(refresh);
+        reattachRestoreWhenFocused();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) reattachRestoreWhenFocused();
+    }
+
+    private void reattachRestoreWhenFocused() {
+        if (!pendingRestoreReattach || accountSettings == null || !resumed || !hasWindowFocus() || destroyed) return;
+        pendingRestoreReattach = false;
+        if (account.restoreState.getValue() != null) showRestoreAssistant(true);
+        else account.setRestorationAssistantOpen(false);
     }
     @Override protected void onPause() {
         resumed = false;
@@ -223,6 +243,7 @@ public final class MainActivity extends AppCompatActivity {
         super.onPause();
     }
     @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("restoreAssistant", pendingRestoreReattach || restoreDialog != null && restoreDialog.isShowing());
         state.putLongArray("exportSessions", exportSessionIds);
         state.putString("page", page);
         state.putLongArray("details", detailIds);
@@ -239,6 +260,14 @@ public final class MainActivity extends AppCompatActivity {
         destroyed = true;
         if (tripDetails != null) tripDetails.controller.close();
         if (importDialog != null) importDialog.dismiss();
+        if (restoreDialog != null) {
+            restoreDialog.setOnDismissListener(null);
+            restoreDialog.dismiss();
+        }
+        if (!isChangingConfigurations() && (restoreDialog != null || pendingRestoreReattach)) {
+            account.cancelRestoration();
+            account.setRestorationAssistantOpen(false);
+        }
         handler.removeCallbacksAndMessages(null);
         mapTransfer.detach(transferListener);
         cancelVerification();
@@ -1112,13 +1141,14 @@ public final class MainActivity extends AppCompatActivity {
             renderDevice(device);
             accountSettings.addView(text("Le test de débit sur le NUC reste disponible même sans rattachement.", 14));
             addAccountButton("Vérifier le NUC sur données mobiles", this::verifyNuc);
+            if (linked) addAccountButton("Assistant de restauration", this::showRestoreAssistant);
             if (linked) addAccountButton("Synchroniser tout", () -> {
                 if (RecordingService.isRunning()) {
                     message("Trajet en cours", "Clôture le trajet avant de synchroniser.");
                     return;
                 }
                 new AlertDialog.Builder(this).setTitle("Synchroniser tout l’historique ?")
-                        .setMessage("Envoie les trajets clôturés absents du serveur et restaure les copies de cet appareil, y compris les trajets supprimés uniquement de ce téléphone." + COMMUNITY_UPLOAD_NOTE)
+                        .setMessage("Synchronisation dans les deux sens. Les trajets clôturés absents du serveur sont envoyés. Les versions du serveur ont priorité en cas de divergence et les suppressions définitives sont appliquées. Les trajets supprimés uniquement de ce téléphone peuvent être restaurés." + COMMUNITY_UPLOAD_NOTE)
                         .setPositiveButton("Synchroniser", (dialog, which) -> account.fullSync())
                         .setNegativeButton("Annuler", null).show();
             });
@@ -1164,6 +1194,86 @@ public final class MainActivity extends AppCompatActivity {
             status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             accountSettings.addView(status);
         }
+        if (!account.busy() && account.takeRestoreOffer()) handler.post(this::showRestoreAssistant);
+    }
+
+    private void showRestoreAssistant() {
+        showRestoreAssistant(false);
+    }
+
+    private void showRestoreAssistant(boolean reattach) {
+        DeviceResolution resolution = account.device();
+        if (destroyed || isFinishing() || accountSettings == null || restoreDialog != null || (account.busy() && !reattach)
+                || resolution == null || resolution.id == null) {
+            if (reattach && restoreDialog == null) account.setRestorationAssistantOpen(false);
+            return;
+        }
+        if (RecordingService.isRunning()) {
+            if (reattach) account.setRestorationAssistantOpen(false);
+            message("Trajet en cours", "Clôture le trajet avant de lancer la restauration.");
+            return;
+        }
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(10), dp(20), dp(8));
+        content.addView(text("Appareil · " + resolution.find(resolution.id).displayName(), 16));
+        content.addView(text("Restaure les trajets manquants depuis le serveur. Cette action n’envoie aucun trajet et n’active pas la synchronisation automatique.", 14));
+        TextView information = text("Vérification des trajets sur le serveur…", 15);
+        information.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        content.addView(information);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(content);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Assistant de restauration")
+                .setView(scroll)
+                .setPositiveButton("Restaurer", null)
+                .setNeutralButton("Actualiser", null)
+                .setNegativeButton("Fermer", null).create();
+        restoreDialog = dialog;
+        account.setRestorationAssistantOpen(true);
+        dialog.show();
+        Button restore = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Button refresh = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        Button close = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        restore.setOnClickListener(view -> account.restoreMissing());
+        refresh.setOnClickListener(view -> account.inspectRestoration());
+        close.setOnClickListener(view -> {
+            AccountModel.RestoreStatus current = account.restoreState.getValue();
+            if (current != null && current.busy) account.cancelRestoration();
+            else dialog.dismiss();
+        });
+        androidx.lifecycle.Observer<AccountModel.RestoreStatus> observer = current -> {
+            if (current == null) {
+                dialog.dismiss();
+                return;
+            }
+            information.setText(current.estimate == null ? current.message : describeRestoration(current.estimate));
+            restore.setEnabled(!current.busy && current.estimate != null && current.estimate.missing > 0);
+            refresh.setEnabled(!current.busy);
+            close.setText(current.busy ? "Interrompre" : "Fermer");
+        };
+        dialog.setOnDismissListener(closed -> {
+            account.restoreState.removeObserver(observer);
+            if (!isChangingConfigurations()) {
+                account.cancelRestoration();
+                account.setRestorationAssistantOpen(false);
+            }
+            if (restoreDialog == dialog) restoreDialog = null;
+        });
+        if (!reattach || account.restoreState.getValue() == null) account.inspectRestoration();
+        account.restoreState.observe(this, observer);
+    }
+
+    private String describeRestoration(TripSync.RestoreEstimate estimate) {
+        return "Trajets manquants sur ce téléphone : " + estimate.missing
+                + "\nArchives ZIP à télécharger : " + restorationSize(estimate.bytes, estimate.unknown)
+                + "\nDonnées décompressées : " + restorationSize(estimate.unpackedBytes, estimate.unknownUnpacked)
+                + "\nL’espace nécessaire peut être supérieur, notamment pour la base de données et les fichiers temporaires.";
+    }
+
+    private String restorationSize(long bytes, int unknown) {
+        if (unknown > 0 && bytes == 0) return "taille inconnue";
+        String size = android.text.format.Formatter.formatFileSize(this, bytes);
+        return unknown > 0 ? "au moins " + size + " (taille inconnue pour " + unknown + ")" : size;
     }
 
     private void addAccountButton(String label, Runnable click) {

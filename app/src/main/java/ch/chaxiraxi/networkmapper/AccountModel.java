@@ -22,7 +22,11 @@ final class AccountModel {
     private final AccountApi api = new AccountApi();
     private final TripSync sync;
     final MutableLiveData<State> state = new MutableLiveData<>();
+    final MutableLiveData<RestoreStatus> restoreState = new MutableLiveData<>();
     private volatile DeviceState deviceState;
+    private volatile boolean restoreOffer;
+    private RestoreCancellation restoreOperation;
+    private boolean restorationAssistantOpen;
 
     private AccountModel(Application app) {
         this.app = app;
@@ -69,7 +73,7 @@ final class AccountModel {
     }
 
     boolean autoSync(BooleanSupplier stopped, Consumer<Boolean> finished) {
-        if (busy() || RecordingService.isRunning()) return false;
+        if (busy() || restorationAssistantOpen || RecordingService.isRunning()) return false;
         runSync(false, stopped, finished);
         return true;
     }
@@ -112,14 +116,18 @@ final class AccountModel {
     }
 
     void connect(String address, String username, String secret, boolean personalToken) {
+        if (busy()) return;
+        restoreState.setValue(null);
         launch(null, "Connexion en cours…", () -> {
             String baseUrl = AccountApi.baseAddress(address);
             AccountApi.Login login = personalToken ? api.personalToken(baseUrl, secret) : api.login(baseUrl, username, secret);
             settings.saveAccount(baseUrl, login, !personalToken);
             deviceState = null;
+            restoreOffer = false;
             String message;
             try {
                 DeviceResolution resolved = resolveDevice(settings.credentials(), true);
+                restoreOffer = resolved.id != null;
                 message = resolved.id == null ? "Connexion réussie. Choisis comment rattacher cette installation."
                         : "Connexion réussie. Appareil reconnu.";
             } catch (Exception unavailable) {
@@ -131,6 +139,8 @@ final class AccountModel {
     }
 
     void disconnect() {
+        if (busy()) return;
+        restoreState.setValue(null);
         launch(null, "Déconnexion en cours…", () -> {
             Settings.Credentials credentials = null;
             try {
@@ -140,6 +150,7 @@ final class AccountModel {
             }
             settings.clearAccount();
             deviceState = null;
+            restoreOffer = false;
             SyncJob.configure(app, false);
             if (credentials != null && credentials.sessionToken && !credentials.token.isEmpty()) {
                 try {
@@ -201,11 +212,13 @@ final class AccountModel {
 
     void linkDevice(String chosen) {
         DeviceResolution expected = device();
-        if (expected == null || expected.id != null || (chosen != null && expected.find(chosen) == null)) return;
+        if (busy() || expected == null || expected.id != null || (chosen != null && expected.find(chosen) == null)) return;
+        restoreState.setValue(null);
         launch(null, "Rattachement de l’appareil…", () -> {
             Settings.Credentials credentials = settings.credentials();
             DeviceResolution linked = api.linkDevice(credentials, settings.installationId(), chosen, DeviceProfile.read(app));
             rememberDevice(credentials, linked);
+            restoreOffer = true;
             return "Appareil rattaché. Aucun envoi de trajet n’a été lancé.";
         });
     }
@@ -222,17 +235,129 @@ final class AccountModel {
     }
 
     private void rememberDevice(Settings.Credentials credentials, DeviceResolution resolved) {
-        deviceState = new DeviceState(credentials.account.id, credentials.baseUrl, resolved);
+        deviceState = new DeviceState(credentials.account.id, credentials.baseUrl, settings.installationId(), resolved);
+    }
+
+    boolean takeRestoreOffer() {
+        boolean pending = restoreOffer;
+        restoreOffer = false;
+        return pending;
+    }
+
+    void inspectRestoration() {
+        runRestoration(null);
+    }
+
+    void setRestorationAssistantOpen(boolean open) {
+        restorationAssistantOpen = open;
+    }
+
+    void restoreMissing() {
+        RestoreStatus current = restoreState.getValue();
+        if (current != null && current.estimate != null && current.estimate.missing > 0) {
+            if (!current.scope.matches(deviceState)) {
+                restoreState.setValue(new RestoreStatus(false, "Le rattachement a changé. Actualise l’estimation.", null));
+                return;
+            }
+            runRestoration(current.estimate);
+        }
+    }
+
+    void cancelRestoration() {
+        if (restoreOperation == null) return;
+        restoreOperation.cancel();
+        restoreState.setValue(new RestoreStatus(true, "Interruption en cours…", null));
+    }
+
+    private void runRestoration(TripSync.RestoreEstimate confirmed) {
+        if (busy()) return;
+        if (RecordingService.isRunning()) {
+            restoreState.setValue(new RestoreStatus(false, "Clôture l’enregistrement avant de restaurer un trajet.", null));
+            return;
+        }
+        DeviceState expected = deviceState;
+        if (expected == null || expected.resolution.id == null || device() == null) {
+            restoreState.setValue(new RestoreStatus(false, "Le rattachement de cet appareil doit d’abord être vérifié.", null));
+            return;
+        }
+        RestoreCancellation operation = new RestoreCancellation();
+        restoreOperation = operation;
+        state.setValue(new State(null, true, "Vérification des trajets sur le serveur…"));
+        restoreState.setValue(new RestoreStatus(true, "Vérification des trajets sur le serveur…", null));
+        worker.execute(() -> {
+            RestoreStatus result;
+            try {
+                Settings.Credentials credentials = settings.credentials();
+                if (credentials.account == null || !expected.account.equals(credentials.account.id)
+                        || !expected.server.equals(credentials.baseUrl)) throw new IllegalStateException();
+                String installation = settings.installationId();
+                if (!expected.installation.equals(installation)) throw new IllegalStateException();
+                if (store.activeSessionId() != 0) {
+                    result = new RestoreStatus(false, "Clôture l’enregistrement avant de restaurer un trajet.", null);
+                } else {
+                    DeviceResolution current = api.resolveDevice(credentials, installation, operation);
+                    rememberDevice(credentials, current);
+                    if (!expected.resolution.id.equals(current.id)) {
+                        result = new RestoreStatus(false, "Le rattachement a changé. Rouvre l’assistant pour vérifier cet appareil.", null);
+                    } else if (confirmed == null) {
+                        TripSync.RestoreEstimate estimate = sync.estimateMissing(credentials, installation, current.id, operation);
+                        result = new RestoreStatus(false, "", estimate, expected);
+                    } else {
+                        TripSync.RestoreReport report = sync.restoreMissing(credentials, installation, current.id, confirmed, operation,
+                                message -> {
+                                    if (!operation.cancelled()) restoreState.postValue(new RestoreStatus(true, message, null));
+                                });
+                        result = new RestoreStatus(false, report.message(), null);
+                    }
+                }
+            } catch (Exception error) {
+                String message = operation.cancelled() ? "Opération interrompue. Les trajets déjà restaurés restent disponibles."
+                        : error instanceof AccountApi.Rejected && (((AccountApi.Rejected) error).status == 401
+                        || ((AccountApi.Rejected) error).status == 403) ? "Connexion expirée ou accès refusé. Reconnecte-toi pour réessayer."
+                        : "Impossible de terminer l’opération. Vérifie le réseau ou l’espace disponible, puis réessaie.";
+                result = new RestoreStatus(false, message, null);
+            }
+            RestoreStatus completed = result;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                restoreOperation = null;
+                state.setValue(new State(null, false, completed.message));
+                restoreState.setValue(completed);
+            });
+        });
+    }
+
+    static final class RestoreStatus {
+        final boolean busy;
+        final String message;
+        final TripSync.RestoreEstimate estimate;
+        final DeviceState scope;
+
+        RestoreStatus(boolean busy, String message, TripSync.RestoreEstimate estimate) {
+            this(busy, message, estimate, null);
+        }
+
+        RestoreStatus(boolean busy, String message, TripSync.RestoreEstimate estimate, DeviceState scope) {
+            this.busy = busy;
+            this.message = message;
+            this.estimate = estimate;
+            this.scope = scope;
+        }
     }
 
     private static final class DeviceState {
-        final String account, server;
+        final String account, server, installation;
         final DeviceResolution resolution;
 
-        DeviceState(String account, String server, DeviceResolution resolution) {
+        DeviceState(String account, String server, String installation, DeviceResolution resolution) {
             this.account = account;
             this.server = server;
+            this.installation = installation;
             this.resolution = resolution;
+        }
+
+        boolean matches(DeviceState other) {
+            return other != null && account.equals(other.account) && server.equals(other.server)
+                    && installation.equals(other.installation) && java.util.Objects.equals(resolution.id, other.resolution.id);
         }
     }
 

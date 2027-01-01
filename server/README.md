@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.9.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.9.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.9.3 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.9.3`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -320,3 +320,25 @@ absente signifie que sa date de sortie est inconnue dans ce catalogue.
   [Identification Samsung Suisse](https://www.samsung.com/ch_fr/support/model/SM-G990BLGDEUC/) · [Date Samsung Suisse](https://news.samsung.com/ch_fr/le-nouveau-s21-fe-5g-allie-performance-appareil-photo-et-design)
 - Pixel 8 et Pixel 8 Pro (FR), 12 octobre 2023. [Date Google France](https://blog.google/intl/fr-fr/nouveautes-produits/appareils-services/pixel-8-pixel-8-pro/)
 - Pixel 9 et Pixel 9 Pro XL (FR), 22 août 2024. [Date Google France](https://blog.google/intl/fr-fr/nouveautes-produits/telephones-pixel-9-meilleur-ia-google/)
+
+## Aperçu de restauration V0.9.3
+
+Pour un trajet clôturé conservé sur le serveur, le manifeste de
+synchronisation v1 peut inclure `archiveBytes`, la taille exacte du ZIP
+d’origine en octets. Le champ est
+omis pour une archive absente ou dont les blocs sont incohérents, et pour
+toute suppression. Le serveur calcule la taille depuis les blocs existants,
+sans reconstruire le ZIP ni modifier la base. Le champ facultatif
+`unpackedBytes` correspond à la somme des tailles décompressées des deux
+entrées du ZIP. Le serveur lit uniquement les portions nécessaires du
+répertoire central, dans la même transaction en lecture seule. Si cette
+lecture échoue, seule cette taille reste inconnue.
+
+L’aperçu Android parcourt les pages à partir de `since=0` et sélectionne les
+trajets déjà présents sur ce serveur pour l’appareil de l’installation
+rattachée, mais manquants sur le téléphone. La taille totale est inconnue si
+la taille d’une archive sélectionnée est indisponible. La somme des tailles
+connues fournit alors un minimum. La restauration seule télécharge uniquement
+les archives sélectionnées après confirmation. Le manifeste, sa pagination
+et le traitement des suppressions lors des synchronisations habituelles
+conservent leur contrat.
