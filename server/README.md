@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.10.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.10.3 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.3`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -481,3 +481,33 @@ Les fichiers sources et leurs empreintes sont épinglés dans
 [Répertoire officiel © swisstopo](https://www.swisstopo.admin.ch/en/official-directory-of-towns-and-cities) ·
 [Données GeoNames](https://www.geonames.org/export/) ·
 [Licence GeoNames CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+## Confidentialité et confirmation des seuils V0.10.3
+
+La [politique de confidentialité](../docs/politique-confidentialite.md) est
+accessible publiquement sur `GET /confidentialite`, sous le même préfixe que
+le site. La page embarquée ne consulte ni les cartes ni les données du compte.
+Le chemin technique `/assets/confidentialite.html` redirige vers la page
+canonique. Sous un préfixe tel que `/journal`, vérifier que
+`/journal/confidentialite` répond directement et qu’un accès à
+`/journal/assets/confidentialite.html` redirige vers
+`/journal/confidentialite`. Les liens de retour et les ressources de la page
+doivent rester sous `/journal/`.
+
+La nouvelle interface lit les quatre seuils de publication et les présente
+avant l’activation. Les catégories couvrent l’absence de filtre, l’opérateur,
+la période et le croisement opérateur-période. Le seuil croisé effectif est
+au moins aussi strict que les deux seuils simples. Un seuil compte des
+comptes contributeurs distincts après application des filtres choisis.
+La politique décrit les risques résiduels quand les observations sont rares.
+
+Lors de l’activation, l’interface transmet
+`{"action":"enable","expectedThresholds":{"unfiltered":1,"operator":1,"period":1,"operatorPeriod":1}}`.
+Les valeurs ci-dessus illustrent la forme du document. La comparaison utilise
+les quatre valeurs effectivement affichées. Le serveur compare ces seuils
+avec les valeurs actuelles dans la transaction de participation. Un changement
+renvoie `409` et la participation reste dans son état précédent. La nouvelle
+interface demande alors de consulter les seuils et de confirmer de nouveau.
+Un compte déjà actif conserve son accord. Les anciennes requêtes d’activation
+sans instantané restent acceptées pour compatibilité. La suspension et le
+retrait n’exigent aucun instantané.

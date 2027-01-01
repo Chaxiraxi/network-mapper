@@ -8,18 +8,18 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.9.2">
+  <link rel="stylesheet" href="./assets/app.css?v=0.10.3">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
   <script defer src="./assets/itineraries.js?v=0.10.2"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
   <script defer src="./assets/personal-map.js?v=0.10.2"></script>
   <script defer src="./assets/compare-map.js?v=0.7.2"></script>
-  <script defer src="./assets/community.js?v=0.9.1"></script>
+  <script defer src="./assets/community.js?v=0.10.3"></script>
   <script defer src="./assets/portability.js?v=0.8.3"></script>
   <script defer src="./assets/registration.js?v=0.9.0"></script>
   <script defer src="./assets/devices.js?v=0.9.2"></script>
-  <script defer src="./assets/app.js?v=0.9.2"></script>
+  <script defer src="./assets/app.js?v=0.10.3"></script>
 </head>
 <body>
   <header class="masthead">
@@ -48,6 +48,7 @@
         <button class="primary" type="submit">Se connecter</button>
         <p class="form-message" id="login-error" role="status"></p>
       </form>
+      <p><a href="./confidentialite">Politique de confidentialité</a></p>
       <button id="registration-open" class="secondary" type="button" hidden>Créer un compte</button>
       <form id="registration-form" hidden>
         <h2 id="registration-title" tabindex="-1">Créer un compte</h2>
@@ -323,6 +324,7 @@
         <button id="tab-settings-admin" type="button" role="tab" aria-controls="settings-admin" aria-selected="false" tabindex="-1" hidden>Administration</button>
       </div>
       <div id="settings-personal" role="tabpanel" aria-labelledby="tab-settings-personal" tabindex="0">
+        <p><a href="./confidentialite">Politique de confidentialité</a></p>
         <section class="panel community-settings" aria-labelledby="device-profiles-title">
           <div class="panel-head"><h2 id="device-profiles-title">Mes appareils</h2><button class="secondary" id="device-profiles-refresh" type="button">Actualiser</button></div>
           <p class="muted">Rattachez une nouvelle installation depuis les réglages Android. Deux téléphones du même modèle restent distincts.</p>
@@ -346,12 +348,14 @@
           <button id="community-withdraw-suspended" class="secondary" type="button" hidden>Retirer les mesures conservées</button>
           <p id="community-settings-message" class="form-message" role="status" hidden></p>
           <button id="community-settings-retry" class="secondary" type="button" hidden>Actualiser la participation</button>
-          <section id="community-thresholds-panel" class="community-thresholds" aria-labelledby="community-thresholds-title" hidden>
+          <section id="community-thresholds-panel" class="community-thresholds" aria-labelledby="community-thresholds-title">
             <h3 id="community-thresholds-title">Seuils de confidentialité</h3>
             <p class="muted">Nombre minimal de comptes distincts pour publier un agrégat.</p>
             <p class="muted">Avec un opérateur et une période, le seuil appliqué est le plus élevé des trois seuils concernés.</p>
             <p class="muted">Comparer plusieurs agrégats sur des périodes ou opérateurs rares peut aider à déduire une contribution, même si les seuils sont respectés.</p>
+            <p class="muted">Ces seuils peuvent évoluer jusqu’à un compte, sans notification ni nouvel accord, et s’appliquer à l’historique. À un compte, une statistique peut refléter les mesures d’une seule personne.</p>
             <dl id="community-thresholds" class="community-threshold-list"></dl>
+            <p id="community-thresholds-status" class="muted" role="status"></p>
           </section>
         </section>
       </div>
@@ -480,22 +484,32 @@
   </dialog>
 
   <dialog id="community-consent" aria-labelledby="community-consent-title">
-    <h2 id="community-consent-title">Participer à la communauté ?</h2>
+    <h2 id="community-consent-title" tabindex="-1" autofocus>Participer à la communauté ?</h2>
     <p>Toutes les mesures présentes et futures de votre compte sur le serveur contribueront aux statistiques communautaires, y compris vos trajets, modèles d’appareil et opérateurs.</p>
-    <p>Un agrégat peut refléter les mesures d’une seule personne et révéler ses habitudes. Les seuils peuvent être modifiés jusqu’à un compte, sans notification.</p>
+    <p>Un agrégat peut refléter les mesures d’une seule personne et révéler ses habitudes. Les seuils peuvent être modifiés jusqu’à un compte, sans notification individuelle ni nouvel accord des participants déjà actifs. Ces changements s’appliquent aussi aux anciennes mesures.</p>
     <p>Comparer des résultats obtenus avec des filtres rares peut aussi révéler indirectement une contribution.</p>
     <p>Ce choix ne déclenche aucun envoi depuis votre téléphone et ne modifie pas la synchronisation Android. Vous pouvez vous retirer à tout moment et garder votre historique privé.</p>
+    <h3>Nombre minimal de comptes distincts</h3>
+    <dl id="community-consent-thresholds" class="community-threshold-list"></dl>
+    <p id="community-consent-thresholds-status" class="muted" role="status"></p>
+    <button id="community-consent-thresholds-retry" class="secondary" type="button" hidden>Actualiser les seuils</button>
+    <p><a href="./confidentialite" target="_blank" rel="noopener">Politique de confidentialité</a></p>
     <label class="consent-check"><input id="community-consent-ack" type="checkbox"> Je comprends et j’accepte cette utilisation de mes mesures.</label>
     <p id="community-consent-message" class="form-message" role="status" hidden></p>
     <div class="dialog-foot">
-      <form method="dialog"><button class="secondary" type="submit" autofocus>Annuler</button></form>
+      <form method="dialog"><button class="secondary" type="submit">Annuler</button></form>
       <button id="community-consent-confirm" class="primary" type="button" disabled>Activer ma participation</button>
     </div>
   </dialog>
 
   <dialog id="community-stop" aria-labelledby="community-stop-title">
-    <h2 id="community-stop-title">Arrêter de participer</h2>
+    <h2 id="community-stop-title" tabindex="-1" autofocus>Arrêter de participer</h2>
     <p>L’accès à la carte et aux comparaisons communautaires prend fin dans les deux cas. Votre historique et la synchronisation Android restent disponibles.</p>
+    <h3>Nombre minimal de comptes distincts</h3>
+    <dl id="community-stop-thresholds" class="community-threshold-list"></dl>
+    <p id="community-stop-thresholds-status" class="muted" role="status"></p>
+    <p>À un compte, une statistique peut refléter une seule personne. Des filtres rares ou des recoupements peuvent révéler une contribution même au-dessus de ce seuil. Une modification des seuils s’applique aussi aux anciennes mesures, sans notification individuelle ni nouvel accord.</p>
+    <p><a href="./confidentialite" target="_blank" rel="noopener">Politique de confidentialité</a></p>
     <section id="community-suspend-option" aria-labelledby="community-suspend-title">
       <h3 id="community-suspend-title">Suspendre et conserver les mesures déjà admissibles</h3>
       <p>Seules les mesures déjà admissibles lorsque vous confirmez restent dans les agrégats. Aucun nouveau trajet ni import ultérieur n’y est ajouté, même si le trajet est ancien.</p>
@@ -507,7 +521,7 @@
       <button id="community-confirm-withdraw" class="secondary danger" type="button">Confirmer le retrait intégral</button>
     </section>
     <p id="community-stop-status" class="form-message" role="status" hidden></p>
-    <div class="dialog-foot"><form method="dialog"><button id="community-stop-cancel" class="secondary" type="submit" autofocus>Annuler</button></form></div>
+    <div class="dialog-foot"><form method="dialog"><button id="community-stop-cancel" class="secondary" type="submit">Annuler</button></form></div>
   </dialog>
 
   <dialog id="delete-dialog" aria-labelledby="delete-title">

@@ -20,7 +20,8 @@ const communitySettings = (() => {
     const withdraw = element('community-confirm-withdraw');
     const consentTitle = element('community-consent-title');
     const form = element('community-threshold-form');
-    const list = element('community-thresholds');
+    const thresholdLists = ['community-thresholds', 'community-consent-thresholds', 'community-stop-thresholds'];
+    const thresholdRetry = element('community-consent-thresholds-retry');
     const participation = element('community-participation');
     const status = element('community-settings-message');
     const retry = element('community-settings-retry');
@@ -35,6 +36,54 @@ const communitySettings = (() => {
     const storageKey = 'networkmapper-community-settings-event';
     const formatDate = new Intl.DateTimeFormat('fr-CH', {dateStyle:'medium', timeStyle:'short'});
     let data, request, write, disposed = false, refreshAfterWrite = false;
+    let settingsVisible = false, thresholdTimer, thresholdsFresh = false, adminDirty = false;
+
+    function watchThresholds(refreshNow = false) {
+      const visible = !disposed && !document.hidden && (settingsVisible || dialog.open || stopDialog.open);
+      if (!visible) {
+        clearInterval(thresholdTimer);
+        thresholdTimer = null;
+        return;
+      }
+      if (!thresholdTimer) thresholdTimer = setInterval(() => refresh(), 45_000);
+      if (refreshNow) refresh();
+    }
+
+    function setSettingsVisible(visible) {
+      if (settingsVisible === visible) return;
+      settingsVisible = visible;
+      watchThresholds(visible);
+    }
+
+    function refreshOpenedDialog() {
+      request?.abort();
+      request = null;
+      thresholdsFresh = false;
+      watchThresholds(true);
+    }
+
+    function renderThresholds() {
+      const thresholds = data?.thresholds;
+      const effective = thresholds ? Math.max(thresholds.operator, thresholds.period, thresholds.operatorPeriod) : null;
+      const rows = [...thresholdFields.map(([key, label]) => [label, thresholds?.[key]]),
+        ['Minimum effectif · opérateur sur une période', effective]];
+      for (const id of thresholdLists) {
+        const target = element(id);
+        const next = [];
+        for (const [label, number] of rows) {
+          const term = document.createElement('dt');
+          term.textContent = label;
+          const value = document.createElement('dd');
+          value.textContent = number ?? 'Indisponible';
+          next.push(term, value);
+        }
+        target.replaceChildren(...next);
+        element(id + '-status').textContent = thresholdsFresh ? ''
+          : request ? 'Vérification des seuils…'
+          : thresholds ? 'Derniers seuils connus. Actualisation indisponible.' : 'Seuils indisponibles.';
+      }
+      thresholdRetry.hidden = thresholdsFresh || Boolean(request || write);
+    }
 
     function feedback(target, message = '') {
       target.textContent = message;
@@ -70,9 +119,9 @@ const communitySettings = (() => {
       withdrawSuspended.hidden = !suspended;
       withdrawSuspended.disabled = Boolean(write);
       suspend.disabled = withdraw.disabled = stopCancel.disabled = Boolean(write);
-      retry.hidden = Boolean(data) || Boolean(request || write);
-      confirmation.disabled = !acknowledgement.checked || Boolean(write);
-      acknowledgement.disabled = Boolean(write);
+      retry.hidden = thresholdsFresh || Boolean(request || write);
+      confirmation.disabled = !acknowledgement.checked || !thresholdsFresh || Boolean(request || write);
+      acknowledgement.disabled = !thresholdsFresh || Boolean(request || write);
       form.querySelector('button').disabled = Boolean(write);
       participation.textContent = !data ? 'Chargement des paramètres…'
         : suspended ? 'Participation suspendue depuis le ' + formatDate.format(data.suspendedAtMs) +
@@ -81,27 +130,19 @@ const communitySettings = (() => {
         : data.access ? 'Participation active. La carte Communauté inclut vos contributions.'
         : 'Participation activée. La carte Communauté sera disponible dès votre premier trajet admissible.';
       if (data) button.textContent = data.enabled ? 'Arrêter de participer' : suspended ? 'Reprendre ma participation' : 'Participer';
-      element('community-thresholds-panel').hidden = !data;
+      renderThresholds();
       const admin = data?.admin === true;
       if (!admin) {
         const focusInAdmin = document.activeElement === adminTab || adminPanel.contains(document.activeElement);
         selectSettingsTab(personalTab, focusInAdmin);
         form.reset();
+        adminDirty = false;
         feedback(thresholdStatus);
         thresholdStatus.classList.remove('threshold-success');
       }
       adminTab.hidden = !admin;
-      if (!data) list.replaceChildren();
-      if (data && updateThresholds) {
-        list.replaceChildren();
-        for (const [key, label] of thresholdFields) {
-          if (admin) form.elements.namedItem(key).value = data.thresholds[key];
-          const term = document.createElement('dt');
-          term.textContent = label;
-          const value = document.createElement('dd');
-          value.textContent = data.thresholds[key];
-          list.append(term, value);
-        }
+      if (admin && updateThresholds && !adminDirty) {
+        for (const [key] of thresholdFields) form.elements.namedItem(key).value = data.thresholds[key];
       }
     }
 
@@ -111,6 +152,12 @@ const communitySettings = (() => {
             Number.isSafeInteger(next.thresholds?.[key]) && next.thresholds[key] >= 1)) {
         throw new Error('Les paramètres communautaires sont indisponibles.');
       }
+      const changed = data && thresholdFields.some(([key]) => data.thresholds[key] !== next.thresholds[key]);
+      if (changed && dialog.open) {
+        acknowledgement.checked = false;
+        feedback(consentStatus, 'Les seuils ont changé. Vérifiez les valeurs et confirmez votre accord.');
+      }
+      thresholdsFresh = true;
       const participation = next.participation ?? (next.enabled ? 'active' : 'off');
       if (!['active','off','suspended'].includes(participation) ||
           (participation === 'suspended' && !Number.isSafeInteger(next.suspendedAtMs))) {
@@ -140,16 +187,17 @@ const communitySettings = (() => {
         .then(next => !disposed && request === controller ? accept(next) : null)
         .catch(error => {
           if (disposed || request !== controller || error.name === 'AbortError') return null;
-          data = null;
-          onSettings(null);
+          thresholdsFresh = false;
+          acknowledgement.checked = false;
+          onSettings(data ? {...data, access:false} : null);
           render(false);
-          participation.textContent = 'Impossible de charger les paramètres de participation.';
+          if (!data) participation.textContent = 'Impossible de charger les paramètres de participation.';
           fail(error, status);
           return null;
         }).finally(() => {
           if (request === controller) {
             request = null;
-            retry.hidden = Boolean(data);
+            render(false);
           }
         });
       return controller.promise;
@@ -177,6 +225,7 @@ const communitySettings = (() => {
       controller.promise = api(path, {method: 'PUT', signal: controller.signal, body: JSON.stringify(payload)})
         .then(next => {
           if (disposed || write !== controller) return null;
+          if (target === thresholdStatus) adminDirty = false;
           accept(refreshAfterWrite ? {...next, access:false} : next);
           if (dialog.open) dialog.close();
           if (stopDialog.open) stopDialog.close();
@@ -194,7 +243,12 @@ const communitySettings = (() => {
             feedback(status, 'Les droits d’administration ne sont plus disponibles.');
             return null;
           }
-          fail(error, target);
+          if (payload.action === 'enable' && error.status === 409) {
+            thresholdsFresh = false;
+            acknowledgement.checked = false;
+            refreshAfterWrite = true;
+            feedback(consentStatus, 'Les seuils ont changé. Consultez les valeurs actualisées puis confirmez à nouveau votre accord.');
+          } else fail(error, target);
           return null;
         }).finally(() => {
           if (write === controller) {
@@ -226,6 +280,12 @@ const communitySettings = (() => {
       if (event.key === storageKey) changed(event.newValue?.startsWith('revoked:'));
     }, listener);
     retry.addEventListener('click', refresh, listener);
+    thresholdRetry.addEventListener('click', refresh, listener);
+    window.addEventListener('focus', () => watchThresholds(true), listener);
+    document.addEventListener('visibilitychange', () => watchThresholds(true), listener);
+    dialog.addEventListener('close', () => watchThresholds(), listener);
+    stopDialog.addEventListener('close', () => watchThresholds(), listener);
+    form.addEventListener('input', () => { adminDirty = true; }, listener);
     button.addEventListener('click', () => {
       if (!data || write) return;
       if (data.enabled) openStop(false);
@@ -237,6 +297,8 @@ const communitySettings = (() => {
         feedback(consentStatus);
         render(false);
         dialog.showModal();
+        dialog.scrollTop = 0;
+        refreshOpenedDialog();
       }
     }, listener);
     function openStop(suspended) {
@@ -245,6 +307,8 @@ const communitySettings = (() => {
       element('community-stop-title').textContent = suspended ? 'Retirer les mesures conservées ?' : 'Arrêter de participer';
       feedback(stopStatus);
       stopDialog.showModal();
+      stopDialog.scrollTop = 0;
+      refreshOpenedDialog();
     }
     withdrawSuspended.addEventListener('click', () => openStop(true), listener);
     suspend.addEventListener('click', () => {
@@ -256,8 +320,9 @@ const communitySettings = (() => {
     stopDialog.addEventListener('cancel', event => { if (write) event.preventDefault(); }, listener);
     acknowledgement.addEventListener('change', () => render(false), listener);
     confirmation.addEventListener('click', () => {
-      if (!dialog.open || !acknowledgement.checked || write) return;
-      update('community/settings', {action:'enable'}, consentStatus);
+      if (!dialog.open || !acknowledgement.checked || !thresholdsFresh || request || write) return;
+      const expectedThresholds = Object.fromEntries(thresholdFields.map(([key]) => [key, data.thresholds[key]]));
+      update('community/settings', {action:'enable', expectedThresholds}, consentStatus);
     }, listener);
     form.addEventListener('submit', event => {
       event.preventDefault();
@@ -272,9 +337,11 @@ const communitySettings = (() => {
     render();
 
     return {
-      refresh,
+      refresh, setSettingsVisible,
       dispose() {
         disposed = true;
+        watchThresholds();
+        thresholdsFresh = false;
         request?.abort();
         write?.abort();
         events.abort();

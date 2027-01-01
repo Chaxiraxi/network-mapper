@@ -26,7 +26,9 @@ const registration = registrationViews.create({api, onError: showError});
 function syncRegistrationAdmin() {
   registration.setAdminVisible(Boolean(currentAccount) && !element('settings').hidden &&
     !element('tab-settings-admin').hidden && !element('settings-admin').hidden);
-  devices?.setVisible(!element('settings').hidden && !element('settings-personal').hidden);
+  const personalSettings = !element('settings').hidden && !element('settings-personal').hidden;
+  devices?.setVisible(personalSettings);
+  membership?.setSettingsVisible(personalSettings);
 }
 
 async function api(path, {zip = false, ...options} = {}) {

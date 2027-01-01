@@ -124,16 +124,24 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 	}
 	files := http.StripPrefix(cfg.basePath+"/assets/", http.FileServerFS(static))
 	s.mux.Handle("GET "+cfg.basePath+"/assets/", files)
-	s.mux.HandleFunc("GET "+cfg.basePath+"/{$}", func(w http.ResponseWriter, r *http.Request) {
-		data, err := webFiles.ReadFile("web/index.html")
+	s.mux.HandleFunc("GET "+cfg.basePath+"/assets/confidentialite.html", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, cfg.basePath+"/confidentialite", http.StatusPermanentRedirect)
+	})
+	s.mux.HandleFunc("GET "+cfg.basePath+"/confidentialite", publicWebPage("web/confidentialite.html"))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/{$}", publicWebPage("web/index.html"))
+	return s
+}
+
+func publicWebPage(path string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		data, err := webFiles.ReadFile(path)
 		if err != nil {
 			http.Error(w, "Application indisponible", 500)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(data)
-	})
-	return s
+	}
 }
 
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {

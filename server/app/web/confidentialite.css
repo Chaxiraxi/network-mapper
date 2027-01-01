@@ -1,0 +1,28 @@
+.privacy-layout { width: min(77rem, 100%); margin: auto; padding: clamp(1rem, 4vw, 3.5rem); display: grid; grid-template-columns: minmax(12rem, 18rem) minmax(0, 47rem); gap: clamp(1rem, 4vw, 4rem); align-items: start; }
+.privacy-plan { position: sticky; top: 1rem; padding: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .6rem; max-height: calc(100dvh - 2rem); overflow: auto; }
+.privacy-plan ol { padding-left: 1.4rem; margin: .55rem 0 0; }
+.privacy-plan li { margin-bottom: .45rem; font-size: .88rem; }
+.privacy-plan-mobile { display: none; }
+.privacy-plan-mobile summary { cursor: pointer; font-weight: 700; }
+.privacy-article { line-height: 1.65; overflow-wrap: anywhere; }
+.privacy-article h1 { font-size: clamp(1.75rem, 5vw, 2.75rem); line-height: 1.16; }
+.privacy-article h2 { font-size: clamp(1.2rem, 4vw, 1.55rem); margin: 2rem 0 .65rem; line-height: 1.3; scroll-margin-top: 1rem; }
+.privacy-article p,.privacy-article li { margin-bottom: .8rem; }
+.privacy-article ul { padding-left: 1.2rem; }
+.privacy-article a,.privacy-plan a { color: var(--accent); text-underline-offset: .16em; }
+.privacy-date { color: var(--muted); margin: .75rem 0 1.2rem; }
+.privacy-skip { position: absolute; left: .75rem; top: .75rem; z-index: 10; padding: .6rem; background: var(--surface); color: var(--accent); }
+.privacy-skip:not(:focus) { transform: translateY(-200%); }
+@media (max-width: 730px) {
+  .privacy-layout { grid-template-columns: minmax(0, 1fr); display: flex; flex-direction: column; }
+  .privacy-plan { position: static; max-height: none; width: 100%; }
+  .privacy-plan-desktop { display: none; }
+  .privacy-plan-mobile { display: block; }
+}
+@media print {
+  :root { color-scheme: light; }
+  body,.privacy-layout { color: #000; background: #fff; margin: 0; padding: 0; width: auto; display: block; }
+  .privacy-plan,.privacy-skip,.masthead { display: none; }
+  .privacy-article h2 { break-after: avoid; }
+  .privacy-article a,.privacy-date { color: #000; }
+}

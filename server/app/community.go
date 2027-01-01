@@ -171,23 +171,35 @@ func (s *service) communitySettings(w http.ResponseWriter, r *http.Request, auth
 	s.writeCommunitySettings(w, r, auth, nil)
 }
 
-func (s *service) writeCommunitySettings(w http.ResponseWriter, r *http.Request, auth credential, change func(context.Context, *sql.Tx) error) {
+var (
+	errCommunityThresholdsChanged = errors.New("seuils de publication modifiés : consultez les nouveaux seuils avant d’activer")
+	errCommunityUnchanged         = errors.New("participation déjà active")
+)
+
+func (s *service) writeCommunitySettings(w http.ResponseWriter, r *http.Request, auth credential, change func(context.Context, *sql.Tx) error) bool {
 	ctx := r.Context()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: change == nil})
 	if err != nil {
 		s.storageError(w, err)
-		return
+		return false
 	}
 	defer tx.Rollback()
+	mutated := change != nil
 	if change != nil {
-		if err := change(ctx, tx); err != nil {
+		switch err := change(ctx, tx); {
+		case errors.Is(err, errCommunityUnchanged):
+			mutated = false
+		case errors.Is(err, errCommunityThresholdsChanged):
+			reject(w, r, http.StatusConflict, err.Error())
+			return false
+		case err != nil:
 			s.storageError(w, err)
-			return
+			return false
 		}
 	}
 	state, err := s.communityState(ctx, tx, auth)
 	if err == nil {
-		if change == nil {
+		if !mutated {
 			err = tx.Commit()
 		} else {
 			err = s.commitCommunityChange(tx)
@@ -195,13 +207,14 @@ func (s *service) writeCommunitySettings(w http.ResponseWriter, r *http.Request,
 	}
 	if err != nil {
 		s.storageError(w, err)
-		return
+		return false
 	}
 	if change == nil {
 		s.publishCommunity(w, r, state)
 	} else {
 		writeJSON(w, 200, state)
 	}
+	return mutated
 }
 
 func (s *service) setCommunityConsent(w http.ResponseWriter, r *http.Request, auth credential) {
@@ -210,8 +223,9 @@ func (s *service) setCommunityConsent(w http.ResponseWriter, r *http.Request, au
 		return
 	}
 	var input struct {
-		Enabled *bool  `json:"enabled"`
-		Action  string `json:"action"`
+		Enabled            *bool                `json:"enabled"`
+		Action             string               `json:"action"`
+		ExpectedThresholds *communityThresholds `json:"expectedThresholds"`
 	}
 	if decodeJSON(w, r, &input) != nil || (input.Enabled == nil) == (input.Action == "") {
 		reject(w, r, 400, "choix de participation requis")
@@ -226,13 +240,28 @@ func (s *service) setCommunityConsent(w http.ResponseWriter, r *http.Request, au
 	}
 	switch action {
 	case "enable":
-		s.requestMapIndex(auth.ID)
+		if input.ExpectedThresholds != nil && !input.ExpectedThresholds.valid() {
+			reject(w, r, 400, "quatre seuils attendus compris entre 1 et 1000 sont requis")
+			return
+		}
 	case "suspend", "withdraw":
 	default:
 		reject(w, r, 400, "choix de participation inconnu")
 		return
 	}
-	s.writeCommunitySettings(w, r, auth, func(ctx context.Context, tx *sql.Tx) error {
+	mutated := s.writeCommunitySettings(w, r, auth, func(ctx context.Context, tx *sql.Tx) error {
+		if action == "enable" {
+			state, err := s.communityState(ctx, tx, auth)
+			if err != nil {
+				return err
+			}
+			if state.Enabled {
+				return errCommunityUnchanged
+			}
+			if input.ExpectedThresholds != nil && state.Thresholds != *input.ExpectedThresholds {
+				return errCommunityThresholdsChanged
+			}
+		}
 		if action == "suspend" {
 			result, err := tx.ExecContext(ctx, `INSERT INTO community_suspensions(account_id,cutoff_ms)
 				SELECT account_id,? FROM community_consent WHERE account_id=?
@@ -262,6 +291,9 @@ func (s *service) setCommunityConsent(w http.ResponseWriter, r *http.Request, au
 		_, err := tx.ExecContext(ctx, statement, auth.ID)
 		return err
 	})
+	if mutated && action == "enable" {
+		s.requestMapIndex(auth.ID)
+	}
 }
 
 // Match live contributions or a previously published trip with its original association.

@@ -417,7 +417,8 @@ dialog label { margin: 10px 0 5px; }
 :root[data-theme='dark'] .leaflet-container .leaflet-control-attribution,
 :root[data-theme='dark'] .leaflet-control-scale-line,
 :root[data-theme='dark'] .leaflet-tooltip { background: var(--surface); color: var(--ink); text-shadow: none; }
-:root[data-theme='dark'] .leaflet-container .leaflet-control-attribution a { color: var(--accent); }
+.leaflet-container .leaflet-control-attribution { background: var(--surface); color: var(--ink); }
+.leaflet-container .leaflet-control-attribution a, a[href='./confidentialite'] { color: var(--accent); }
 :root[data-theme='dark'] .leaflet-control-scale-line,
 :root[data-theme='dark'] .leaflet-tooltip { border-color: var(--field-line); }
 :root[data-theme='dark'] .leaflet-tooltip-top::before { border-top-color: var(--surface); }
@@ -497,6 +498,8 @@ dialog label { margin: 10px 0 5px; }
 #registration-code-dialog .dialog-foot, #registration-revoke-dialog .dialog-foot { gap: .5rem; flex-wrap: wrap; }
 
 #community-stop { max-height: calc(100dvh - 1.5rem); overflow: auto; }
+#community-consent { max-height: calc(100dvh - 1.5rem); overflow: auto; }
+#community-consent .community-threshold-list, #community-stop .community-threshold-list { margin: .75rem 0 .4rem; }
 #community-stop section { margin: .75rem 0; padding: .7rem; border: 1px solid var(--line); border-radius: .5rem; }
 #community-stop section h3 { margin: 0 0 .3rem; }
 #community-stop button { min-height: 42px; }
