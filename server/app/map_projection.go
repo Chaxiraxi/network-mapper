@@ -88,7 +88,9 @@ func (s *service) indexPendingMapTrips(accountID string) {
 		var uuid, deviceID string
 		err := s.db.QueryRowContext(ctx, `SELECT t.uuid,coalesce(json_extract(t.summary,'$.deviceId'),'')
 			FROM trips t LEFT JOIN map_projections p ON p.account_id=t.account_id AND p.uuid=t.uuid
-			WHERE t.account_id=? AND p.uuid IS NULL ORDER BY t.started_ms DESC LIMIT 1`, accountID).Scan(&uuid, &deviceID)
+				LEFT JOIN map_quality_index q ON q.account_id=t.account_id AND q.uuid=t.uuid
+				WHERE t.account_id=? AND (p.uuid IS NULL OR (p.failed=0 AND q.uuid IS NULL))
+				ORDER BY p.uuid IS NOT NULL,t.started_ms DESC LIMIT 1`, accountID).Scan(&uuid, &deviceID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return
 		}
@@ -135,13 +137,18 @@ func (s *service) indexMapTrip(ctx context.Context, accountID, uuid, deviceID st
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	detail, _, err := parseArchive(ctx, archive, size, deviceID)
+	detail, _, err := parseArchiveMode(ctx, archive, size, deviceID, true)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		// A historically invalid archive cannot provide spatial observations.
 		_, err = s.db.ExecContext(ctx, `INSERT INTO map_projections(account_id,uuid,failed)
+			SELECT account_id,uuid,1 FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, uuid)
+		if err != nil {
+			return err
+		}
+		_, err = s.db.ExecContext(ctx, `INSERT INTO map_quality_index(account_id,uuid,failed)
 			SELECT account_id,uuid,1 FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, uuid)
 		return err
 	}
@@ -160,8 +167,14 @@ func (s *service) storeMapProjection(ctx context.Context, accountID string, deta
 		return err
 	}
 	count, err := claim.RowsAffected()
-	if err != nil || count == 0 {
+	if err != nil {
 		return err
+	}
+	if count == 0 {
+		if err := storeQualityProjection(ctx, tx, accountID, detail); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	statement, err := tx.PrepareContext(ctx, `INSERT INTO map_segments(account_id,uuid,device_id,device_label,operator_id,operator_label,
 		start_ms,end_ms,x0,y0,x1,y1,outage) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -178,6 +191,9 @@ func (s *service) storeMapProjection(ctx context.Context, accountID string, deta
 		return err
 	})
 	if err != nil {
+		return err
+	}
+	if err := storeQualityProjection(ctx, tx, accountID, detail); err != nil {
 		return err
 	}
 	return tx.Commit()

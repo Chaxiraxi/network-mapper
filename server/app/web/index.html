@@ -8,11 +8,11 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.5.0">
+  <link rel="stylesheet" href="./assets/app.css?v=0.6.0">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
-  <script defer src="./assets/personal-map.js?v=0.5.0"></script>
-  <script defer src="./assets/compare-map.js?v=0.5.0"></script>
+  <script defer src="./assets/personal-map.js?v=0.6.0"></script>
+  <script defer src="./assets/compare-map.js?v=0.6.0"></script>
   <script defer src="./assets/community.js?v=0.4.1"></script>
   <script defer src="./assets/app.js?v=0.5.0"></script>
 </head>
@@ -58,6 +58,12 @@
           <button id="back-to-map" class="secondary" type="button" hidden>Retour à la carte personnelle</button>
         </div>
         <form id="map-filters" class="map-filters" aria-label="Filtres de la carte">
+          <label id="map-indicator-field">Indicateur
+            <select id="map-indicator">
+              <option value="outage">Temps hors ligne (%)</option>
+              <option value="quality">Qualité absolue</option>
+            </select>
+          </label>
           <label id="map-device-field">Appareil
             <select id="map-device"><option value="">Tous les appareils</option></select>
           </label>
@@ -106,6 +112,24 @@
           <span><i class="zone-swatch compare-missing"></i>Incomparable</span>
           <span><i class="zone-swatch zone-unreliable"></i>Données insuffisantes</span>
         </div>
+        <div id="quality-legend" hidden>
+          <div class="map-legend zone-legend" aria-label="Qualité absolue par zone sur 100">
+            <strong>Qualité absolue (/100)</strong>
+            <span><i class="zone-swatch quality-poor"></i>0 à &lt; 25</span>
+            <span><i class="zone-swatch quality-fair"></i>25 à &lt; 50</span>
+            <span><i class="zone-swatch quality-good"></i>50 à &lt; 75</span>
+            <span><i class="zone-swatch quality-high"></i>75 à 100</span>
+            <span><i class="zone-swatch quality-none"></i>Pas de note</span>
+            <span><i class="zone-swatch zone-unreliable"></i>Note partielle</span>
+            <span><i class="zone-swatch zone-historical"></i>Estimation</span>
+          </div>
+          <details class="score-method">
+            <summary>Comment la qualité absolue est calculée</summary>
+            <p>La disponibilité multiplie la moyenne du débit (50 %), de la latence au repos (30 %) et de la stabilité (20 %). Les poids s’ajustent aux composantes disponibles. Avec la disponibilité seule, la note partielle vaut le pourcentage de temps en ligne.</p>
+            <p>Les cibles de débit sont 50 Mbit/s en réception et 10 en envoi. La latence est notée selon une cible de 30 ms et la stabilité selon la fréquence des coupures. Une coupure pendant toute la durée observée vaut 0/100. Sans observation, il n’y a pas de note.</p>
+            <p>Le détail indique si le débit en réception ou en envoi est estimé à partir de zones voisines. La latence reste une mesure locale.</p>
+          </details>
+        </div>
         <div id="zone-legend" class="map-legend zone-legend" aria-label="Temps sans Internet par zone">
           <strong>Temps sans Internet</strong>
           <span><i class="zone-swatch zone-clear"></i>0 %</span>
@@ -141,6 +165,11 @@
             <div id="compare-zone-context"></div>
           </div>
         </section>
+        <details id="compare-performance-method" class="score-method" hidden>
+          <summary>Comment la performance relative est calculée</summary>
+          <p>Dans chaque portion comparable, la note compte les appareils d’autres comptes avec un taux de coupure plus élevé et la moitié de ceux à taux égal. Elle pondère ces résultats par le temps comparable du téléphone.</p>
+          <p>Plus la note est élevée, mieux le téléphone se situe. Si tous les taux sont égaux, elle vaut 50/100. Sans référence indépendante suffisante, elle est non calculable.</p>
+        </details>
         <section id="zone-panel" class="zone-panel" aria-labelledby="zone-title" hidden>
           <div class="zone-head">
             <h2 id="zone-title">Zones visibles</h2>
@@ -158,6 +187,19 @@
             </dl>
             <p id="zone-status" class="muted" role="status"></p>
             <ul id="zone-devices" class="zone-devices" aria-label="Détail par appareil"></ul>
+            <section id="zone-quality" class="zone-quality" aria-labelledby="zone-quality-title" hidden>
+              <div class="zone-head">
+                <h3 id="zone-quality-title">Qualité absolue</h3>
+                <strong id="zone-quality-score"></strong>
+              </div>
+              <p id="zone-quality-status" class="muted" role="status"></p>
+              <dl class="metrics quality-metrics">
+                <div><dt>Disponibilité</dt><dd id="zone-quality-availability"></dd></div>
+                <div><dt>Débit</dt><dd id="zone-quality-throughput"></dd><dd id="zone-quality-speed" class="metric-detail"></dd></div>
+                <div><dt>Latence au repos</dt><dd id="zone-quality-latency"></dd><dd id="zone-quality-latency-ms" class="metric-detail"></dd></div>
+                <div><dt>Stabilité</dt><dd id="zone-quality-stability"></dd><dd id="zone-quality-outages" class="metric-detail"></dd></div>
+              </dl>
+            </section>
           </div>
         </section>
         <div id="trip-metrics" class="trip-metrics" hidden>

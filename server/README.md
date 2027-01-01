@@ -63,9 +63,9 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.5.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.5.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.6.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.6.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v050/`. Le script `rollback-production` rétablit l’image V0.4.1 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v060/`. Le script `rollback-production` rétablit l’image V0.5.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
 
 ## Essai de développement sur le NUC
 
@@ -184,3 +184,17 @@ Les deux côtés sont comparés sur une même période, par défaut les 90 derni
 Pour chaque zone et chaque opérateur connu, le taux de référence est la moyenne des taux des appareils de référence. Le temps de coupure attendu est la somme des durées comparables du téléphone multipliées par leur taux de référence. L’écart signé soustrait le temps attendu du temps coupé sur les mêmes observations. Les points de pourcentage et les minutes par heure utilisent la durée comparable. La couverture rapporte cette durée à tout le temps observé. La réponse isole le temps d’opérateur inconnu et les coupures hors comparaison.
 
 La référence communautaire exclut le compte entier avant tout calcul, y compris le décompte des comptes distincts. Chaque référence de zone et d’opérateur applique les seuils de publication. Une période explicite différente de la période par défaut applique aussi le seuil croisé. Les groupes de modèles et le contexte d’autres opérateurs respectent leurs seuils séparément. Les autres opérateurs servent uniquement de contexte. Les noms de modèles, identités, tracés, trajets et observations des autres comptes ne figurent pas dans les réponses.
+
+## Qualité privée et performance relative V0.6.0
+
+Sur la carte privée, `quality=1` enrichit chaque cellule de `GET /api/v1/map` et le détail `GET /api/v1/map/cell`. La note sur 100 est calculée séparément pour chaque téléphone identifié dans la zone, puis les téléphones ont le même poids. Les relevés sans appareil restent dans les durées de la carte privée. Ils ne servent pas au calcul de la note par téléphone.
+
+La disponibilité est la part du temps observé sans coupure. Elle multiplie la moyenne du débit (50 %), de la latence au repos (30 %) et de la stabilité (20 %). Pour le débit, le sous-score de chaque sens suit `100 × ln(1 + débit) / ln(1 + cible)`, plafonné à 100. Les cibles sont 50 Mbit/s en réception et 10 Mbit/s en envoi. Les deux sens disponibles ont le même poids. La latence vaut 100 jusqu’à 30 ms et décroît logarithmiquement jusqu’à 0 à 300 ms. La stabilité vaut `100 / (1 + coupures par heure observée / 6)` à partir de 60 secondes observées. Un épisode continu compte une seule fois dans une cellule par trajet, même si son tracé y revient.
+
+Les poids sont renormalisés sur les composantes disponibles. La note est indiquée comme partielle quand une composante ou un sens du débit manque. Avec la disponibilité seule, la note partielle vaut la disponibilité en pourcentage. Une cellule entièrement coupée vaut 0. Sans observation attribuable, la note est indisponible.
+
+Les débits utilisent des mesures effectives. En réception, les variations de compteurs reçus après l’échauffement et synchronisées entre flux sont privilégiées, sinon une phase complète localisable peut être utilisée. En envoi, il faut les octets acquittés par le NUC. Une mesure n’est affichée qu’à une résolution où toute sa fenêtre repose dans une même cellule, avec observations et GPS continus. La latence utilise seulement les sondes réussies vers le NUC au repos. Un débit manquant peut être estimé d’après une mesure directe d’une cellule voisine, à moins de 1 km, issue du même téléphone et du même opérateur connu dans la période filtrée. La recherche priorise le même trajet dans les 30 minutes, puis un autre trajet dans les sept jours. Le site marque chaque sens estimé. La disponibilité et la latence ne sont pas estimées.
+
+Les anciennes archives sont indexées en arrière-plan sans modifier leur contenu. Une archive sans mesures étayées ou localisables conserve une note partielle. Une mesure peut disparaître au zoom rapproché si sa fenêtre couvre plusieurs cellules.
+
+La comparaison communautaire ajoute `performancePercentile`. Dans chaque zone et chez le même opérateur, elle compte les appareils de référence ayant plus de coupures que le téléphone étudié, et attribue un demi-point par appareil à égalité de taux. Le percentile est cette proportion exprimée sur 100, pondérée dans la synthèse par les durées personnelles comparables. Le compte étudié est exclu avant le seuil de publication et le calcul. Le percentile est indisponible pour la comparaison privée et pour les portions sans référence admissible.

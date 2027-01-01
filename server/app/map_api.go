@@ -30,6 +30,7 @@ type mapQuery struct {
 	device, operator string
 	from, to         int64
 	paths            bool
+	quality          bool
 }
 
 func parseMapQuery(q url.Values) (mapQuery, error) {
@@ -82,6 +83,13 @@ func parseMapQuery(q url.Values) (mapQuery, error) {
 		query.paths = true
 	default:
 		return query, errors.New("tracés invalides")
+	}
+	switch q.Get("quality") {
+	case "", "0":
+	case "1":
+		query.quality = true
+	default:
+		return query, errors.New("indicateur de qualité invalide")
 	}
 	return query, nil
 }
@@ -218,24 +226,26 @@ func (t mapTotals) rounded() (int64, int64) {
 }
 
 type mapDeviceSummary struct {
-	ID            string   `json:"id"`
-	Label         string   `json:"label"`
-	ObservedMs    int64    `json:"observedMs"`
-	OutageMs      int64    `json:"outageMs"`
-	Trips         int      `json:"trips"`
-	AffectedTrips int      `json:"affectedTrips"`
-	Rate          *float64 `json:"rate"`
+	ID            string             `json:"id"`
+	Label         string             `json:"label"`
+	ObservedMs    int64              `json:"observedMs"`
+	OutageMs      int64              `json:"outageMs"`
+	Trips         int                `json:"trips"`
+	AffectedTrips int                `json:"affectedTrips"`
+	Rate          *float64           `json:"rate"`
+	Quality       *mapQualitySummary `json:"quality,omitempty"`
 }
 
 type mapCellSummary struct {
-	ID            string     `json:"id"`
-	Bounds        [4]float64 `json:"bounds"`
-	ObservedMs    int64      `json:"observedMs"`
-	OutageMs      int64      `json:"outageMs"`
-	Trips         int        `json:"trips"`
-	AffectedTrips int        `json:"affectedTrips"`
-	Devices       int        `json:"devices"`
-	Rate          *float64   `json:"rate"`
+	ID            string             `json:"id"`
+	Bounds        [4]float64         `json:"bounds"`
+	ObservedMs    int64              `json:"observedMs"`
+	OutageMs      int64              `json:"outageMs"`
+	Trips         int                `json:"trips"`
+	AffectedTrips int                `json:"affectedTrips"`
+	Devices       int                `json:"devices"`
+	Rate          *float64           `json:"rate"`
+	Quality       *mapQualitySummary `json:"quality,omitempty"`
 }
 type mapDeviceTotals struct {
 	label string
@@ -281,7 +291,8 @@ func (cell *mapCellTotals) summarize(id mapCellID) (mapCellSummary, []mapDeviceS
 			result.Devices++
 			sum += *rate
 		}
-		devices = append(devices, mapDeviceSummary{id, deviceLabel(deviceID, device.label), observed, outage, len(device.trips), device.affected(), rate})
+		devices = append(devices, mapDeviceSummary{ID: id, Label: deviceLabel(deviceID, device.label),
+			ObservedMs: observed, OutageMs: outage, Trips: len(device.trips), AffectedTrips: device.affected(), Rate: rate})
 	}
 	if result.Devices > 0 {
 		rate := sum / float64(result.Devices)
@@ -426,7 +437,7 @@ func mapExtent(ctx context.Context, tx *sql.Tx, query mapQuery, accountID string
 func mapFragments(ctx context.Context, tx *sql.Tx, query mapQuery, accountID string, box mercatorBox, visit func(mapTripFragment)) error {
 	condition, args := query.conditions(accountID)
 	args = append(args, box.maxX, box.minX, box.maxY, box.minY)
-	rows, err := tx.QueryContext(ctx, `SELECT m.uuid,m.device_id,m.device_label,m.start_ms,m.end_ms,m.x0,m.y0,m.x1,m.y1,m.outage
+	rows, err := tx.QueryContext(ctx, `SELECT m.uuid,m.device_id,m.device_label,m.operator_id,m.start_ms,m.end_ms,m.x0,m.y0,m.x1,m.y1,m.outage
 		FROM map_segments m JOIN map_segment_boxes b ON m.id=b.id WHERE `+condition+`
 		AND b.min_x<=? AND b.max_x>=? AND b.min_y<=? AND b.max_y>=?
 		ORDER BY m.uuid,m.start_ms,m.id`, args...)
@@ -436,7 +447,7 @@ func mapFragments(ctx context.Context, tx *sql.Tx, query mapQuery, accountID str
 	defer rows.Close()
 	for rows.Next() {
 		var f mapTripFragment
-		if err := rows.Scan(&f.uuid, &f.deviceID, &f.deviceLabel, &f.start, &f.end, &f.a.x, &f.a.y, &f.b.x, &f.b.y, &f.outage); err != nil {
+		if err := rows.Scan(&f.uuid, &f.deviceID, &f.deviceLabel, &f.operator.ID, &f.start, &f.end, &f.a.x, &f.a.y, &f.b.x, &f.b.y, &f.outage); err != nil {
 			return err
 		}
 		// Half-open cell edges assign a stationary border segment to just one cell.
@@ -469,6 +480,18 @@ func indexResponse(ctx context.Context, tx *sql.Tx, accountID string) (mapIndexR
 	return state, err
 }
 
+func qualityIndexState(ctx context.Context, tx *sql.Tx, accountID string, state *mapIndexResponse) error {
+	var pending, failed int
+	err := tx.QueryRowContext(ctx, `
+		SELECT count(*) FILTER (WHERE q.uuid IS NULL), count(*) FILTER (WHERE q.failed=1)
+		FROM map_projections p LEFT JOIN map_quality_index q ON q.account_id=p.account_id AND q.uuid=p.uuid
+		WHERE p.account_id=? AND p.failed=0`, accountID).Scan(&pending, &failed)
+	state.PendingTrips += pending
+	state.IndexFailures += failed
+	state.Indexing = state.PendingTrips > 0
+	return err
+}
+
 func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth credential) {
 	query, err := parseMapQuery(r.URL.Query())
 	if err != nil {
@@ -486,6 +509,18 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 	if err != nil {
 		s.storageError(w, err)
 		return
+	}
+	var quality *qualityAreas
+	if query.quality {
+		if err := qualityIndexState(ctx, tx, auth.ID, &state); err != nil {
+			s.storageError(w, err)
+			return
+		}
+		quality, err = newQualityAreas(ctx, tx, auth.ID, query)
+		if err != nil {
+			s.storageError(w, err)
+			return
+		}
 	}
 	extent, err := mapExtent(ctx, tx, query, auth.ID)
 	if err != nil {
@@ -518,6 +553,9 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 						cells[id] = cell
 					}
 					cell.addPiece(piece, duration)
+					if quality != nil {
+						quality.add(id, piece, duration)
+					}
 				})
 				if query.paths {
 					if viewport == nil {
@@ -540,6 +578,12 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 			}
 		}
 	}
+	if quality != nil {
+		if err := quality.readSamples(ctx, tx, auth.ID, query, z, fetchBounds); err != nil {
+			s.storageError(w, err)
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		s.storageError(w, err)
 		return
@@ -550,6 +594,9 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 	summaries := make([]mapCellSummary, 0, len(cells))
 	for id, cell := range cells {
 		summary, _ := cell.summarize(id)
+		if quality != nil {
+			summary.Quality, _ = quality.summarize(id)
+		}
 		summaries = append(summaries, summary)
 	}
 	sort.Slice(summaries, func(i, j int) bool { return summaries[i].ID < summaries[j].ID })
@@ -592,13 +639,34 @@ func (s *service) personalMapCell(w http.ResponseWriter, r *http.Request, auth c
 		s.storageError(w, err)
 		return
 	}
+	var quality *qualityAreas
+	if query.quality {
+		if err := qualityIndexState(ctx, tx, auth.ID, &state); err != nil {
+			s.storageError(w, err)
+			return
+		}
+		quality, err = newQualityAreas(ctx, tx, auth.ID, query)
+		if err != nil {
+			s.storageError(w, err)
+			return
+		}
+	}
 	cell := mapCellTotals{devices: make(map[string]*mapDeviceTotals)}
 	err = mapFragments(ctx, tx, query, auth.ID, cellID.box(), func(piece mapTripFragment) {
 		cell.addPiece(piece, piece.end-piece.start)
+		if quality != nil {
+			quality.add(cellID, piece, piece.end-piece.start)
+		}
 	})
 	if err != nil {
 		s.storageError(w, err)
 		return
+	}
+	if quality != nil {
+		if err := quality.readSamples(ctx, tx, auth.ID, query, cellID.z, []mercatorBox{cellID.box()}); err != nil {
+			s.storageError(w, err)
+			return
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		s.storageError(w, err)
@@ -608,6 +676,13 @@ func (s *service) personalMapCell(w http.ResponseWriter, r *http.Request, auth c
 		s.requestMapIndex(auth.ID)
 	}
 	summary, devices := cell.summarize(cellID)
+	if quality != nil {
+		var individual map[string]*mapQualitySummary
+		summary.Quality, individual = quality.summarize(cellID)
+		for i := range devices {
+			devices[i].Quality = individual[devices[i].ID]
+		}
+	}
 	writeJSON(w, 200, struct {
 		mapIndexResponse
 		Cell    mapCellSummary     `json:"cell"`

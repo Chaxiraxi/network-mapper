@@ -57,8 +57,21 @@ func TestCompareIndependentPersonalCommunityAndPrivacy(t *testing.T) {
 		{bob, "c0000000-0000-4000-8000-000000000007", "22801", "46.2", start - int64(100*24*time.Hour/time.Millisecond)},
 		{alice, "c0000000-0000-4000-8000-000000000008", "", "46.3", start},
 		{bob, "c0000000-0000-4000-8000-000000000009", "22802", "46.8", start},
+		{alice, "c0000000-0000-4000-8000-000000000010", "22801", "46.4", start},
+		{bob, "c0000000-0000-4000-8000-000000000011", "22801", "46.4", start},
 	} {
 		requireStatus(t, serviceRequest(s, "POST", "/api/v1/trips", "application/zip", f.tok, communityFixture(t, f.uuid, "synthetic", f.operator, 10, 5, f.started, f.lat), authDevice(testDeviceOne)), http.StatusCreated)
+	}
+	for _, f := range []struct {
+		tok, uuid, lat string
+		seconds, down  int
+	}{
+		{alice, "c0000000-0000-4000-8000-000000000012", "46.5", 10, 1},
+		{bob, "c0000000-0000-4000-8000-000000000013", "46.5", 10, 9},
+		{alice, "c0000000-0000-4000-8000-000000000014", "46.6", 100, 90},
+		{bob, "c0000000-0000-4000-8000-000000000015", "46.6", 10, 1},
+	} {
+		requireStatus(t, serviceRequest(s, "POST", "/api/v1/trips", "application/zip", f.tok, communityFixture(t, f.uuid, "synthetic", "22801", f.seconds, f.down, start, f.lat), authDevice(testDeviceOne)), http.StatusCreated)
 	}
 	for _, id := range []string{a.ID, b.ID, c.ID} {
 		deadline := time.Now().Add(15 * time.Second)
@@ -84,6 +97,7 @@ func TestCompareIndependentPersonalCommunityAndPrivacy(t *testing.T) {
 	type metrics struct {
 		ObservedMs, OutageMs, ComparableMs, UnknownOperatorMs                          int64
 		ExpectedOutageMs, ExcessOutageMs, ExcessPoints, ExcessMinutesPerHour, Coverage *float64
+		PerformancePercentile                                                          *float64
 		SameModel, OtherModels                                                         *struct{ ExpectedOutageMs, ExcessPoints float64 }
 	}
 	read := func(tok, path string) metrics {
@@ -127,6 +141,15 @@ func TestCompareIndependentPersonalCommunityAndPrivacy(t *testing.T) {
 	closeTo("community excess", got.ExcessOutageMs, -10000)
 	closeTo("community points", got.ExcessPoints, -10)
 	closeTo("community min/h", got.ExcessMinutesPerHour, -6)
+	closeTo("community percentile", got.PerformancePercentile, 50)
+	tiePath := fmt.Sprintf("/api/v1/compare/map?resolution=12&bbox=6.5,46.38,6.7,46.42&deviceId=%s&mode=community", testDeviceOne)
+	closeTo("all-equal percentile", read(token, tiePath).PerformancePercentile, 50)
+	betterPath := fmt.Sprintf("/api/v1/compare/map?resolution=12&bbox=6.5,46.48,6.7,46.52&deviceId=%s&mode=community", testDeviceOne)
+	worsePath := fmt.Sprintf("/api/v1/compare/map?resolution=12&bbox=6.5,46.58,6.7,46.62&deviceId=%s&mode=community", testDeviceOne)
+	closeTo("better than reference percentile", read(token, betterPath).PerformancePercentile, 100)
+	closeTo("worse than reference percentile", read(token, worsePath).PerformancePercentile, 0)
+	weightedPath := fmt.Sprintf("/api/v1/compare/map?resolution=12&bbox=6.5,46.48,6.7,46.62&deviceId=%s&mode=community", testDeviceOne)
+	closeTo("duration-weighted percentile", read(token, weightedPath).PerformancePercentile, 100.0/11.0)
 	if got.SameModel == nil || got.OtherModels == nil || math.Abs(got.SameModel.ExpectedOutageMs-10000) > .02 || math.Abs(got.OtherModels.ExpectedOutageMs-90000) > .02 {
 		t.Fatalf("model groups must have independent rates without changing main comparison: %+v", got)
 	}
@@ -148,7 +171,7 @@ func TestCompareIndependentPersonalCommunityAndPrivacy(t *testing.T) {
 	thresholds := []byte(`{"unfiltered":1,"operator":2,"period":1,"operatorPeriod":1}`)
 	requireStatus(t, serviceRequest(s, "PUT", "/api/v1/community/thresholds", "application/json", "", thresholds, browserSession(alice)), 200)
 	below := read(token, community)
-	if below.ExcessPoints != nil || below.ComparableMs != 0 {
+	if below.ExcessPoints != nil || below.PerformancePercentile != nil || below.ComparableMs != 0 {
 		t.Fatalf("own account or two devices must not meet two-account threshold: %+v", below)
 	}
 	requireStatus(t, serviceRequest(s, "PUT", "/api/v1/community/thresholds", "application/json", "", []byte(`{"unfiltered":1,"operator":1,"period":1,"operatorPeriod":1}`), browserSession(alice)), 200)
@@ -176,7 +199,7 @@ func TestCompareIndependentPersonalCommunityAndPrivacy(t *testing.T) {
 	}
 	setEnabled(bob, false)
 	got = read(token, community)
-	if got.ExcessPoints != nil || got.ComparableMs != 0 {
+	if got.ExcessPoints != nil || got.PerformancePercentile != nil || got.ComparableMs != 0 {
 		t.Fatalf("revoked reference used: %+v", got)
 	}
 	setEnabled(alice, false)

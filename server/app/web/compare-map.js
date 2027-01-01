@@ -13,21 +13,24 @@ const comparisonMaps = (() => {
     return (value > 0 ? '+' : '−') + (magnitude < .01 ? ' < 0,01' : number.format(magnitude)) + ' ' + unit;
   }
 
-  function comparisonCell({id, bounds, ...metrics}) {
-    return {id, bounds, metrics: compareMetrics(metrics)};
+  function comparisonCell({id, bounds, ...metrics}, shared) {
+    return {id, bounds, metrics: compareMetrics(metrics, shared)};
   }
 
   function difference(metrics) {
     return metrics.comparableMs > 0 ? metrics.excessPoints : null;
   }
 
-  function compareMetrics(source) {
+  function compareMetrics(source, shared) {
     const {observedMs, outageMs, comparableMs, comparableOutageMs, expectedOutageMs, excessOutageMs,
       excessPoints, excessMinutesPerHour, coverage, lowReliability, nonComparableMs,
       unknownOperatorMs, outageOnNonComparableMs, sameModel, otherModels, otherOperators} = source;
+    const relative = source.performancePercentile;
+    const performancePercentile = shared && comparableMs > 0 && Number.isFinite(relative) && relative >= 0 && relative <= 100
+      ? relative : null;
     return {observedMs, outageMs, comparableMs, comparableOutageMs, expectedOutageMs, excessOutageMs,
       excessPoints, excessMinutesPerHour, coverage, lowReliability, nonComparableMs, unknownOperatorMs,
-      outageOnNonComparableMs, sameModel, otherModels, otherOperators};
+      outageOnNonComparableMs, sameModel, otherModels, otherOperators, performancePercentile};
   }
 
   function create({map, api, onError, onDenied, formatDuration}) {
@@ -167,6 +170,7 @@ const comparisonMaps = (() => {
       selector.replaceChildren(new Option('Sélectionner une zone', ''));
       element('compare-zones').hidden = true;
       element('compare-summary').hidden = true;
+      element('compare-performance-method').hidden = true;
       element('compare-summary-metrics').replaceChildren();
       element('compare-summary-note').textContent = '';
       currentKey = null;
@@ -198,11 +202,11 @@ const comparisonMaps = (() => {
         const response = await api('compare/map?' + params, {signal: request.signal});
         if (mapRequest !== request || !visible() || moved) return;
         if (!response?.summary || !Array.isArray(response.cells)) throw invalid();
-        const cells = response.cells.map(comparisonCell);
+        const cells = response.cells.map(cell => comparisonCell(cell, shared));
         clearMap();
         threshold = response.threshold;
         currentKey = key;
-        currentSummary = compareMetrics(response.summary);
+        currentSummary = compareMetrics(response.summary, shared);
         draw(cells);
         renderSummary(currentSummary);
       } catch (error) {
@@ -288,17 +292,18 @@ const comparisonMaps = (() => {
       element('compare-zones').hidden = !zones.size;
     }
 
-    function metric(parent, label, value) {
+    function metric(parent, label, value, id) {
       const group = document.createElement('div');
       const title = document.createElement('dt');
       const result = document.createElement('dd');
       title.textContent = label;
       result.textContent = value;
+      if (id) result.id = id;
       group.append(title, result);
       parent.append(group);
     }
 
-    function metricBlock(container, values) {
+    function metricBlock(container, values, context) {
       container.replaceChildren();
       const comparable = values.comparableMs > 0;
       const duration = value => Number.isFinite(value) ? formatDuration(value) : '—';
@@ -311,6 +316,11 @@ const comparisonMaps = (() => {
         ? (excess > 0 ? '+ ' : excess < 0 ? '− ' : '') + duration(Math.abs(excess)) : '—');
       metric(container, 'Temps comparable', values.observedMs > 0 && Number.isFinite(values.coverage)
         ? percent.format(values.coverage) + ' · ' + duration(values.comparableMs) + ' sur ' + duration(values.observedMs) : '—');
+      if (isCommunity()) {
+        const score = values.performancePercentile;
+        metric(container, 'Performance relative', Number.isFinite(score) ? number.format(score) + '/100' : 'Non calculable',
+          'compare-' + context + '-performance-score');
+      }
     }
 
     function contextNote(values) {
@@ -333,9 +343,10 @@ const comparisonMaps = (() => {
 
     function renderSummary(values) {
       const summary = element('compare-summary');
-      metricBlock(element('compare-summary-metrics'), values);
+      metricBlock(element('compare-summary-metrics'), values, 'summary');
       element('compare-summary-note').textContent = contextNote(values);
       summary.hidden = false;
+      element('compare-performance-method').hidden = !isCommunity();
       status.textContent = zones.size ? zones.size + (zones.size === 1 ? ' zone visible' : ' zones visibles')
         : 'Aucune zone de comparaison dans cette vue.';
     }
@@ -377,7 +388,7 @@ const comparisonMaps = (() => {
       item.shape.openTooltip();
       element('compare-zone-detail').hidden = false;
       const values = item.cell.metrics;
-      metricBlock(element('compare-zone-metrics'), values);
+      metricBlock(element('compare-zone-metrics'), values, 'zone');
       element('compare-zone-note').textContent = contextNote(values);
       detailsContext(values);
     }

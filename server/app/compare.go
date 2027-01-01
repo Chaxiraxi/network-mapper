@@ -172,6 +172,7 @@ type comparisonMetrics struct {
 	LowReliability          bool                     `json:"lowReliability"`
 	SameModel               *comparisonGroupResponse `json:"sameModel"`
 	OtherModels             *comparisonGroupResponse `json:"otherModels"`
+	PerformancePercentile   *float64                 `json:"performancePercentile"`
 }
 
 type comparisonOperatorContext struct {
@@ -186,6 +187,7 @@ type comparisonRollup struct {
 	main, sameModel, otherModels comparisonGroup
 	unknownOperator              float64
 	lowReliability               bool
+	percentileSum, percentileMs  float64
 }
 
 func (r *comparisonRollup) merge(cell comparisonRollup) {
@@ -193,6 +195,8 @@ func (r *comparisonRollup) merge(cell comparisonRollup) {
 	r.outage += cell.outage
 	r.unknownOperator += cell.unknownOperator
 	r.lowReliability = r.lowReliability || cell.lowReliability
+	r.percentileSum += cell.percentileSum
+	r.percentileMs += cell.percentileMs
 	for _, groups := range [][2]*comparisonGroup{{&r.main, &cell.main}, {&r.sameModel, &cell.sameModel}, {&r.otherModels, &cell.otherModels}} {
 		dst, src := groups[0], groups[1]
 		dst.comparable += src.comparable
@@ -222,12 +226,30 @@ func (r comparisonRollup) metrics() comparisonMetrics {
 		out.ExcessPoints = &points
 		out.ExcessMinutesPerHour = &minutes
 	}
+	if r.percentileMs > 0 {
+		rank := r.percentileSum / r.percentileMs
+		out.PerformancePercentile = &rank
+	}
 	return out
+}
+
+func outagePercentile(target comparisonTotals, references map[string]*comparisonDevice) float64 {
+	rate := target.outage / target.observed
+	var rank float64
+	for _, other := range references {
+		delta := other.outage/other.observed - rate
+		if math.Abs(delta) <= 1e-9 {
+			rank += .5
+		} else if delta > 0 {
+			rank++
+		}
+	}
+	return 100 * rank / float64(len(references))
 }
 
 func compareCell(cell *comparisonCellData, threshold int, community bool) (comparisonRollup, []comparisonOperatorContext) {
 	var rollup comparisonRollup
-	targetOperators := make(map[string]bool)
+	targetOperators := make(map[string]comparisonTotals)
 	for key, target := range cell.target {
 		rollup.observed += target.observed
 		rollup.outage += target.outage
@@ -235,7 +257,10 @@ func compareCell(cell *comparisonCellData, threshold int, community bool) (compa
 			rollup.unknownOperator += target.observed
 			continue
 		}
-		targetOperators[key.operator] = true
+		total := targetOperators[key.operator]
+		total.observed += target.observed
+		total.outage += target.outage
+		targetOperators[key.operator] = total
 		devices := cell.baselines[key.operator]
 		if baseline, ok := compareBaseline(devices, threshold, community, anyComparisonDevice); ok {
 			rollup.main.add(target, baseline.rate)
@@ -251,9 +276,18 @@ func compareCell(cell *comparisonCellData, threshold int, community bool) (compa
 			rollup.otherModels.add(target, baseline.rate)
 		}
 	}
+	if community {
+		for operator, target := range targetOperators {
+			references := cell.baselines[operator]
+			if _, ok := compareBaseline(references, threshold, true, anyComparisonDevice); ok {
+				rollup.percentileSum += outagePercentile(target, references) * target.observed
+				rollup.percentileMs += target.observed
+			}
+		}
+	}
 	contextRows := make([]comparisonOperatorContext, 0)
 	for operator, devices := range cell.baselines {
-		if targetOperators[operator] {
+		if _, observed := targetOperators[operator]; observed {
 			continue
 		}
 		baseline, ok := compareBaseline(devices, threshold, community, anyComparisonDevice)

@@ -66,12 +66,12 @@ func initializeCommunity(db *sql.DB) error {
 	return err
 }
 
-func (s *service) resumeCommunityMapIndexes(ctx context.Context) error {
+func (s *service) resumeMapIndexes(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT DISTINCT c.account_id FROM community_consent c
-		JOIN trips t ON t.account_id=c.account_id
+		SELECT DISTINCT t.account_id FROM trips t
 		LEFT JOIN map_projections p ON p.account_id=t.account_id AND p.uuid=t.uuid
-		WHERE p.uuid IS NULL`)
+		LEFT JOIN map_quality_index q ON q.account_id=t.account_id AND q.uuid=t.uuid
+		WHERE p.uuid IS NULL OR (p.failed=0 AND q.uuid IS NULL)`)
 	if err != nil {
 		return err
 	}

@@ -47,6 +47,7 @@ type tripDetail struct {
 	Recoveries      []tripRecovery `json:"recoveries"`
 	operatorWindows []operatorWindow
 	mapTimeOrigin   int64
+	qualityWindows  []qualityWindow
 }
 
 type tripMetadata struct {
@@ -60,6 +61,10 @@ type tripMetadata struct {
 }
 
 func parseArchive(ctx context.Context, source io.ReaderAt, size int64, deviceID string) (tripDetail, []byte, error) {
+	return parseArchiveMode(ctx, source, size, deviceID, false)
+}
+
+func parseArchiveMode(ctx context.Context, source io.ReaderAt, size int64, deviceID string, includeQuality bool) (tripDetail, []byte, error) {
 	invalid := func(message string) (tripDetail, []byte, error) { return tripDetail{}, nil, errors.New(message) }
 	reader, err := zip.NewReader(source, size)
 	if err != nil || len(reader.File) != 2 {
@@ -128,6 +133,7 @@ func parseArchive(ctx context.Context, source io.ReaderAt, size int64, deviceID 
 		return invalid("en-tête des observations invalide")
 	}
 	analytics := newTripAnalytics()
+	var quality qualityArchiveData
 	var latestNanos int64 = -1
 	var firstWall int64
 	var latestID int64
@@ -162,6 +168,9 @@ func parseArchive(ctx context.Context, source io.ReaderAt, size int64, deviceID 
 		latestNanos, latestID = nanos, id
 		_ = json.NewEncoder(digest).Encode([]any{wall, nanos, kind, values})
 		analytics.add(nanos, kind, values)
+		if includeQuality && deviceID != "" {
+			quality.read(kind, nanos/1e6, values)
+		}
 	}
 	// A record that exceeds the limiter must not be interpreted as ZIP end-of-stream.
 	if perRecord.N == 0 {
@@ -169,6 +178,7 @@ func parseArchive(ctx context.Context, source io.ReaderAt, size int64, deviceID 
 	}
 	detail := analytics.detail(tripSummary{UUID: payload.UUID, Status: payload.Status,
 		DeviceID: deviceID, Device: device, StartedMs: payload.StartedMs, EndedMs: payload.EndedMs})
+	detail.qualityWindows = quality.windows()
 	detail.mapTimeOrigin = firstWall
 	if started := number(profile, "startedElapsedNanos", -1); started >= 0 && started/1e6 <= detail.TimeOriginMs {
 		offset := detail.TimeOriginMs - started/1e6
