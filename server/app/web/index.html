@@ -8,7 +8,7 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.11.6">
+  <link rel="stylesheet" href="./assets/app.css?v=0.11.7-3">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
   <script defer src="./assets/itinerary-tiles.js?v=0.11.2"></script>
@@ -17,13 +17,13 @@
   <script defer src="./assets/map-transport.js?v=0.11.6-2"></script>
   <script defer src="./assets/map-math.js?v=0.11.6"></script>
   <script defer src="./assets/map-computation.js?v=0.11.6"></script>
-  <script defer src="./assets/personal-map.js?v=0.11.6-2"></script>
+  <script defer src="./assets/personal-map.js?v=0.11.7-3"></script>
   <script defer src="./assets/compare-map.js?v=0.11.6"></script>
   <script defer src="./assets/community.js?v=0.10.3"></script>
   <script defer src="./assets/portability.js?v=0.8.3"></script>
   <script defer src="./assets/registration.js?v=0.9.0"></script>
   <script defer src="./assets/devices.js?v=0.9.2"></script>
-  <script defer src="./assets/app.js?v=0.11.6-2"></script>
+  <script defer src="./assets/app.js?v=0.11.7-3"></script>
 </head>
 <body>
   <header class="masthead">
@@ -163,24 +163,32 @@
         </div>
         <div id="quality-legend" hidden>
           <div class="map-legend zone-legend" aria-label="Qualité absolue par zone sur 100">
-            <strong>Qualité absolue (/100)</strong>
+            <strong id="quality-legend-title">Qualité absolue (/100)</strong>
+            <span id="quality-representation-note"></span>
             <span><i class="zone-swatch quality-poor"></i>0 à &lt; 25</span>
             <span><i class="zone-swatch quality-fair"></i>25 à &lt; 50</span>
             <span><i class="zone-swatch quality-good"></i>50 à &lt; 75</span>
             <span><i class="zone-swatch quality-high"></i>75 à 100</span>
-            <span><i class="zone-swatch quality-none"></i>Pas de note</span>
-            <span><i class="zone-swatch zone-unreliable"></i>Note partielle</span>
-            <span><i class="zone-swatch zone-historical"></i>Estimation</span>
+            <span><i class="zone-swatch quality-none missing-style-swatch"></i>Pas de note</span>
+            <span><i class="zone-swatch zone-unreliable"></i><span id="quality-legend-partial">Note partielle</span></span>
+            <span><i class="zone-swatch zone-historical"></i><span id="quality-legend-estimated">Estimation</span></span>
+            <span id="quality-legend-zone-tip" hidden>Sélectionnez une zone pour connaître la raison du motif.</span>
           </div>
-          <details class="score-method">
+          <details id="quality-method-personal" class="score-method">
             <summary>Comment la qualité absolue est calculée</summary>
             <p>La disponibilité multiplie la moyenne du débit (50 %), de la latence au repos (30 %) et de la stabilité (20 %). Les poids s’ajustent aux composantes disponibles. Avec la disponibilité seule, la note partielle vaut le pourcentage de temps en ligne.</p>
             <p>Les cibles de débit sont 50 Mbit/s en réception et 10 en envoi. La latence est notée selon une cible de 30 ms et la stabilité selon la fréquence des coupures. Une coupure pendant toute la durée observée vaut 0/100. Sans observation, il n’y a pas de note.</p>
             <p>Un débit estimé donne un ordre de grandeur. Il peut différer fortement de la situation sur place.</p>
             <p>En réception, l’estimation utilise la médiane des mesures voisines admissibles au niveau de proximité le plus élevé, en privilégiant le même trajet. En envoi, l’estimation reste fondée sur une seule mesure voisine. Sans référence admissible, le débit reste indisponible. La latence reste mesurée sur place.</p>
           </details>
+          <details id="quality-method-community" class="score-method" hidden>
+            <summary>Comment la qualité communautaire est calculée</summary>
+            <p>La note est la moyenne des scores des téléphones, à poids égal, dans la zone et la période retenues. Les filtres déterminent les observations prises en compte.</p>
+            <p>La disponibilité, les débits en réception et en envoi, la latence et la stabilité sont soumis chacun à un seuil de comptes distincts. La note peut être partielle et reposer sur la disponibilité seule.</p>
+            <p>Si le débit n’a pas été mesuré dans la zone, des mesures voisines admissibles peuvent servir à l’estimer. Une estimation donne un ordre de grandeur qui peut différer de la situation sur place.</p>
+          </details>
         </div>
-        <div id="zone-legend" class="map-legend zone-legend" aria-label="Temps sans Internet par zone">
+        <div id="zone-legend" class="map-legend zone-legend" aria-label="Temps sans Internet par zone" hidden>
           <strong id="zone-rate-legend-title">Temps sans Internet</strong>
           <span id="zone-representation-note"></span>
           <span><i class="zone-swatch zone-clear"></i>0 %</span>
@@ -259,7 +267,7 @@
                 <strong id="zone-quality-score"></strong>
               </div>
               <p id="zone-quality-status" class="muted" role="status"></p>
-              <dl class="metrics quality-metrics">
+              <dl id="zone-quality-components" class="metrics quality-metrics">
                 <div><dt>Disponibilité</dt><dd id="zone-quality-availability"></dd></div>
                 <div><dt>Débit</dt><dd id="zone-quality-throughput"></dd><dd id="zone-quality-speed" class="metric-detail"></dd></div>
                 <div><dt>Latence au repos</dt><dd id="zone-quality-latency"></dd><dd id="zone-quality-latency-ms" class="metric-detail"></dd></div>

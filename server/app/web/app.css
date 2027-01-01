@@ -287,7 +287,6 @@ label#map-show-paths-field:not([hidden]) { display: grid; }
 }
 .zone-historical { border: 1px dashed var(--muted); background: transparent; }
 .zone-unreliable { border: 2px dotted var(--muted); background: transparent; }
-.quality-mode #zone-legend { display: none; }
 :root {
   --quality-poor: #633a94;
   --quality-fair: #7056ad;

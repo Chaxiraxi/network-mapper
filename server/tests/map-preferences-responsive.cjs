@@ -55,7 +55,7 @@ const api = http.createServer((req,res) => {
     case '/api/v1/community/map': {
       const query=Object.fromEntries(url.searchParams);calls.push({...query,shared:true});
       if(rejects||!enabled||!eligible){res.statusCode=403;return send({error:'Refus'});}
-      return setTimeout(()=>send({cells:[{...cell,accounts:2,meanTripRate:.50,historical:true,windowStartMs:Date.UTC(2026,6,3),windowEndMs:Date.UTC(2026,9,1),lowReliability:true}],resolution:+query.resolution,threshold:1,
+      return setTimeout(()=>send({cells:[{...cell,accounts:2,meanTripRate:.50,...(query.quality?{quality:{score:50,partial:true,estimated:true,availabilityOnly:false}}:{}),historical:true,windowStartMs:Date.UTC(2026,6,3),windowEndMs:Date.UTC(2026,9,1),lowReliability:true}],resolution:+query.resolution,threshold:1,
         paths:[{uuid,segments:[{state:'observed',coordinates:[[46.75,8.05],[46.8,8.1]]}]}]}),hold);
     }
     case '/api/v1/compare/filters': {
@@ -245,7 +245,24 @@ async function until(f, label, timeout=9000) {
     await check(find('#map-title')+".textContent==='Carte Communauté' && "+find('#zone-select')+".options.length>1",'Shared results');
     assert.equal(await ev(find('#map-indicator')+".value"),'outage');
     await checkResponsive();
+    await update('#map-indicator','quality');
+    for (const representation of ['square','hex','heat']) {
+      await update('#map-representation',representation);
+      for (const theme of ['light','dark','system']) {
+        await click('#tab-settings');
+        await click('#theme-'+theme);
+        await click('#tab-trips');
+        await check("!document.querySelector('#zone-select').disabled",'Community map ready after settings');
+        assert.equal(await ev(find('#map-indicator')+'.value'),'quality');
+        assert.equal(await ev(find('#quality-legend')+'.hidden'),false,`Quality legend after ${theme}/${representation}`);
+        assert.equal(await ev(find('#zone-legend')+'.hidden'),true,`Rate legend hidden after ${theme}/${representation}`);
+        assert.match(await ev(find('#quality-legend-title')+'.textContent'),/Qualité communautaire/);
+      }
+    }
+    await update('#map-representation','square');
     await update('#map-indicator','mean');
+    assert.equal(await ev(find('#quality-legend')+'.hidden'),true,'Rate mode hides quality legend');
+    assert.equal(await ev(find('#zone-legend')+'.hidden'),false,'Rate mode displays rate legend');
     await check(find('#zone-select')+".options.length>1 && "+find('#zone-select')+".textContent.includes('50')",'Mean colors/labels');
     await check("!document.querySelector('#zone-select').disabled",'Zones interactive');
     await update('#zone-select',id);
@@ -264,6 +281,8 @@ async function until(f, label, timeout=9000) {
     assert.ok(await ev("document.querySelector('#map-indicator').getBoundingClientRect().height<=44"));
     await click('#map-mode-personal');
     assert.equal(await ev(find('#map-indicator')+".value"),'quality');
+    assert.equal(await ev(find('#quality-legend')+'.hidden'),false,'Personal quality legend visible');
+    assert.equal(await ev(find('#zone-legend')+'.hidden'),true,'Personal quality hides rate legend');
     await ev("{const r=routeLayers.canvasRenderer({padding:.1}); for (let i=0;i<2;i++){const shape=L.polyline([[46.7,8],[46.8,8.1]],{renderer:r}).addTo(map);shape.remove();routeLayers.removeCanvas(r);r._redraw();}}");
     assert.deepEqual(exceptions,[]);
     console.log('PASS two rates, historical range, zero, keyboard, mobile and preserved personal indicator.');  } finally {

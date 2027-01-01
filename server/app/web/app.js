@@ -343,7 +343,6 @@ function updateMapModeUI() {
   element('compare-controls').hidden = !comparing || Boolean(currentTrip);
   element('compare-legend').hidden = !comparing || Boolean(currentTrip);
   element('map-filters').hidden = comparing || Boolean(currentTrip);
-  element('zone-legend').hidden = comparing || Boolean(currentTrip) || element('map-representation').value === 'traces';
   if (!currentTrip) {
     const title = comparing ? 'Comparaison de connectivité' : shared ? 'Carte Communauté' : 'Carte personnelle';
     element('map-title').textContent = title;
@@ -471,7 +470,6 @@ function showOverview(focus = false) {
   const title = element('map-title');
   element('trip-caption').textContent = 'Tous vos trajets';
   element('map-filters').hidden = false;
-  element('zone-legend').hidden = false;
   element('trip-legend').hidden = true;
   element('back-to-map').hidden = true;
   personalMap?.leaveDetail();
@@ -493,7 +491,6 @@ async function loadTrip(id, fromItinerary = false) {
   element('trip-caption').textContent = '';
   element('map').setAttribute('aria-label', 'Carte interactive du trajet');
   element('map-filters').hidden = true;
-  element('zone-legend').hidden = true;
   element('trip-legend').hidden = false;
   element('back-to-map').hidden = false;
   element('back-to-map').textContent = fromItinerary ? 'Retour à l’itinéraire' : 'Retour à la carte personnelle';

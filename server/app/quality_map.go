@@ -203,19 +203,9 @@ func (a *qualityAreas) readSamples(ctx context.Context, tx *sql.Tx, accountID st
 		if err := rows.Scan(&sample.uuid, &sample.device, &sample.operator, &sample.kind, &sample.start, &sample.end, &first.x, &first.y, &last.x, &last.y, &sample.value); err != nil {
 			return err
 		}
-		hex := q.grid == "hex"
-		id := mapGridCellFor(first, z, hex)
-		if id != mapGridCellFor(last, z, hex) {
+		id, fits := qualitySampleCell(first, last, z, q.grid == "hex")
+		if !fits {
 			continue
-		}
-		if hex {
-			// The whole uncertainty envelope must fit one connected part.
-			// Equal canonical IDs may also refer to opposite sides of the seam.
-			box := id.box()
-			if math.Ceil(last.x-box.maxX-1e-12) > math.Floor(first.x-box.minX+1e-12) ||
-				id != hexCellFor(mapPoint{first.x, last.y}, z) || id != hexCellFor(mapPoint{last.x, first.y}, z) {
-				continue
-			}
 		}
 		sample.point = interpolateMap(first, last, .5)
 		devices := a.samples[id]
@@ -226,6 +216,22 @@ func (a *qualityAreas) readSamples(ctx context.Context, tx *sql.Tx, accountID st
 		devices[sample.device] = append(devices[sample.device], sample)
 	}
 	return rows.Err()
+}
+
+func qualitySampleCell(first, last mapPoint, z int, hex bool) (mapCellID, bool) {
+	id := mapGridCellFor(first, z, hex)
+	if id != mapGridCellFor(last, z, hex) {
+		return id, false
+	}
+	if hex {
+		// Equal canonical IDs can refer to opposite sides of the seam.
+		box := id.box()
+		if math.Ceil(last.x-box.maxX-1e-12) > math.Floor(first.x-box.minX+1e-12) ||
+			id != hexCellFor(mapPoint{first.x, last.y}, z) || id != hexCellFor(mapPoint{last.x, first.y}, z) {
+			return id, false
+		}
+	}
+	return id, true
 }
 
 func qualityDistance(a, b mapPoint) float64 {
@@ -239,13 +245,18 @@ func qualityDistance(a, b mapPoint) float64 {
 }
 
 func (a *qualityAreas) estimate(id mapCellID, device, kind string, area *qualityDeviceArea) *float64 {
+	return a.estimateAdmitted(id, device, kind, area, nil)
+}
+
+func (a *qualityAreas) estimateAdmitted(id mapCellID, device, kind string, area *qualityDeviceArea,
+	admit func(mapCellID, qualitySample) bool) *float64 {
 	center := id.center()
 	var value *float64
 	bestPriority, bestDistance, bestAge := 2, math.Inf(1), math.Inf(1)
 	var downloads []float64
 	for _, neighbor := range id.neighbors() {
 		for _, sample := range a.samples[neighbor][device] {
-			if sample.kind != kind || !publicOperatorCode.MatchString(sample.operator) {
+			if sample.kind != kind || !publicOperatorCode.MatchString(sample.operator) || (admit != nil && !admit(neighbor, sample)) {
 				continue
 			}
 			distance := qualityDistance(center, sample.point)

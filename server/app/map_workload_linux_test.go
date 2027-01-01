@@ -143,14 +143,34 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 	t.Logf("viewer trips=%d intervals=%d, peer trips=1 intervals=%d, GOMAXPROCS=%d", workloadTrips, workloadTrips*workloadSeconds, workloadSeconds, runtime.GOMAXPROCS(0))
 	const view = "resolution=17&bbox=6.18,46.79,6.22,46.81"
 	const hex = "&grid=hex&adaptive=1"
+	communityQualityWorkload := os.Getenv("NM_MAP_COMMUNITY_QUALITY") == "1"
+	if communityQualityWorkload {
+		// Seed projected samples only in this temporary synthetic database.
+		// Include genuine zeroes and both accounts, with one sample per
+		// direction in roughly every thirtieth connected segment.
+		_, err := db.Exec(`INSERT INTO map_quality_samples
+			(account_id,uuid,device_id,operator_id,start_ms,end_ms,min_x,min_y,max_x,max_y,kind,value)
+			SELECT m.account_id,m.uuid,m.device_id,m.operator_id,m.start_ms,m.end_ms,
+			       min(m.x0,m.x1),min(m.y0,m.y1),max(m.x0,m.x1),max(m.y0,m.y1),
+			       k.kind,CASE WHEN m.id%7=0 THEN 0 ELSE k.value END
+			FROM map_segments m CROSS JOIN (
+				SELECT ? kind,50.0 value UNION ALL SELECT ?,10.0 UNION ALL SELECT ?,30.0
+			) k WHERE m.outage=0 AND m.id%30=0`, qualityDownload, qualityUpload, qualityLatency)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	transport := os.Getenv("NM_MAP_TRANSPORT")
 	if transport != "" && transport != "tiles" && transport != "browser" {
 		t.Fatal("NM_MAP_TRANSPORT must be empty, tiles or browser")
 	}
 	tiles := transport != ""
-	type cellResult struct{ ObservedMs, OutageMs int64 }
+	type cellResult struct {
+		ObservedMs, OutageMs int64
+		Quality              *communityQuality
+	}
 	t.Logf("tile transport=%v, browser computation requested=%v", tiles, transport == "browser")
-	for _, scenario := range []struct{ label, endpoint string }{
+	scenarios := []struct{ label, endpoint string }{
 		{"overview", "/api/v1/map?resolution=12"},
 		{"zoom", "/api/v1/map?" + view},
 		{"paths", "/api/v1/map?" + view + "&paths=1"},
@@ -162,10 +182,21 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 		{"quality_hex", "/api/v1/map?" + view + "&quality=1" + hex},
 		{"shared_hex", "/api/v1/community/map?" + view + hex},
 		{"comparison_hex", "/api/v1/compare/map?mode=community&deviceId=" + testDeviceOne + "&" + view + hex},
-	} {
+	}
+	if communityQualityWorkload {
+		const full = "resolution=12&bbox=5.98,46.76,6.44,46.84"
+		scenarios = []struct{ label, endpoint string }{
+			{"shared", "/api/v1/community/map?" + full},
+			{"shared_quality", "/api/v1/community/map?" + full + "&quality=1"},
+			{"shared_hex", "/api/v1/community/map?" + full + hex},
+			{"shared_quality_hex", "/api/v1/community/map?" + full + hex + "&quality=1"},
+			{"shared_quality_dense", "/api/v1/community/map?resolution=0&bbox=-180,-85,180,85&quality=1"},
+		}
+	}
+	for _, scenario := range scenarios {
 		t.Run(scenario.label, func(t *testing.T) {
 			endpoint := scenario.endpoint
-			compute := transport == "browser" && scenario.label != "shared" && scenario.label != "shared_hex"
+			compute := transport == "browser" && !communityQualityWorkload && scenario.label != "shared" && scenario.label != "shared_hex"
 			if compute {
 				endpoint += "&compute=client"
 			}
@@ -238,6 +269,13 @@ func TestMapLongHistoryWorkload(t *testing.T) {
 					}
 				}
 				n = len(result.Cells)
+				if communityQualityWorkload && scenario.label != "shared" && scenario.label != "shared_hex" {
+					for _, cell := range result.Cells {
+						if cell.Quality == nil || cell.Quality.Score < 0 || cell.Quality.Score > 100 {
+							t.Fatal("missing or invalid public quality score")
+						}
+					}
+				}
 				if n == 0 || result.Indexing || result.IndexFailures != 0 {
 					t.Fatalf("incomplete response, cells=%d", n)
 				}

@@ -71,6 +71,8 @@ Le nombre minimal de comptes distincts nécessaire pour afficher une statistique
 
 Il existe quatre réglages, pour les résultats sans filtre, par opérateur, par période et par opérateur sur une période. Dans ce dernier cas, le minimum appliqué est le plus élevé des trois seuils concernés. Plusieurs téléphones d’un même compte ne comptent qu’une fois pour ce minimum. Le serveur vérifie le seuil après filtrage et, pour la comparaison, après exclusion de votre compte.
 
+Pour la qualité d’une zone, le serveur calcule une note par téléphone puis affiche la moyenne de ces notes. Chaque téléphone a le même poids. Le serveur vérifie séparément le nombre de comptes pour la réception, l’envoi, la latence et la stabilité. Une composante trop peu représentée est écartée avant le calcul. Pour estimer un débit manquant, seules des mesures voisines admissibles du même téléphone et du même opérateur peuvent servir. Lorsque le seuil est fixé à un compte, la moyenne peut correspondre à la note d’un seul appareil.
+
 **L’administrateur peut augmenter ou diminuer ces seuils à tout moment**, notamment si la taille de la communauté évolue. Le changement s’applique immédiatement aux nouveaux calculs, historique compris, sans notification individuelle ni nouvel accord des membres qui participent déjà.
 
 Par exemple, si le minimum passe de cinq comptes à un, une zone jusqu’alors masquée peut devenir visible avec vos seules mesures, même anciennes. Des filtres rares ou le rapprochement de deux résultats peuvent aussi permettre de déduire une contribution ou des habitudes de déplacement, même avec un seuil plus élevé. **L’agrégation ne garantit pas l’anonymat.**

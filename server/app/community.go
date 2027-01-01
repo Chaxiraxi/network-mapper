@@ -381,25 +381,27 @@ func parseCommunityQuery(r *http.Request) (mapQuery, bool, error) {
 }
 
 type communityCell struct {
-	Geometry       mapCellGeometry `json:"geometry,omitempty"`
-	ID             string          `json:"id"`
-	Bounds         [4]float64      `json:"bounds"`
-	ObservedMs     int64           `json:"observedMs"`
-	OutageMs       int64           `json:"outageMs"`
-	Trips          int             `json:"trips"`
-	AffectedTrips  int             `json:"affectedTrips"`
-	Accounts       int             `json:"accounts"`
-	Rate           *float64        `json:"rate"`
-	MeanTripRate   *float64        `json:"meanTripRate"`
-	Historical     bool            `json:"historical"`
-	LowReliability bool            `json:"lowReliability"`
-	WindowStartMs  int64           `json:"windowStartMs"`
-	WindowEndMs    *int64          `json:"windowEndMs"`
+	Geometry       mapCellGeometry   `json:"geometry,omitempty"`
+	ID             string            `json:"id"`
+	Bounds         [4]float64        `json:"bounds"`
+	ObservedMs     int64             `json:"observedMs"`
+	OutageMs       int64             `json:"outageMs"`
+	Trips          int               `json:"trips"`
+	AffectedTrips  int               `json:"affectedTrips"`
+	Accounts       int               `json:"accounts"`
+	Rate           *float64          `json:"rate"`
+	MeanTripRate   *float64          `json:"meanTripRate"`
+	Historical     bool              `json:"historical"`
+	LowReliability bool              `json:"lowReliability"`
+	WindowStartMs  int64             `json:"windowStartMs"`
+	WindowEndMs    *int64            `json:"windowEndMs"`
+	Quality        *communityQuality `json:"quality,omitempty"`
 }
 
 type communityCellTotals struct {
 	mapCellTotals
-	accounts map[string]struct{}
+	accounts      map[string]struct{}
+	qualityPieces map[communityQualityScope][]communityQualitySpan
 }
 
 func (t *communityCellTotals) add(account string, f mapTripFragment, duration float64) {
@@ -439,8 +441,11 @@ type communityCellWindow struct {
 
 type communityQueryError struct{ error }
 
-func addCommunityPiece(cells map[mapCellID]communityCellWindow, grid mapViewGrid, account string, f mapTripFragment, query mapQuery, defaultPeriod bool) {
+func addCommunityPiece(cells map[mapCellID]communityCellWindow, grid mapViewGrid, account string, f mapTripFragment, query mapQuery, defaultPeriod bool, only map[mapCellID]bool) {
 	grid.visit(f.mapFragment, func(id mapCellID, lo, hi float64) {
+		if only != nil && !only[id] {
+			return
+		}
 		piece := sliceFragment(f.mapFragment, lo, hi)
 		start, end := query.from, query.to
 		if defaultPeriod {
@@ -468,12 +473,15 @@ func addCommunityPiece(cells map[mapCellID]communityCellWindow, grid mapViewGrid
 			cells[id] = window
 		}
 		window.totals.add(account, f, duration)
+		if query.quality {
+			window.totals.addQualityPiece(account, f, from, to, duration)
+		}
 	})
 }
 
 const knownCommunityOperator = `length(m.operator_id) BETWEEN 5 AND 6 AND m.operator_id NOT GLOB '*[^0-9]*'`
 
-func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box mercatorBox, grid mapViewGrid, defaultPeriod bool, cells map[mapCellID]communityCellWindow) error {
+func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box mercatorBox, grid mapViewGrid, defaultPeriod bool, cells map[mapCellID]communityCellWindow, only map[mapCellID]bool) error {
 	condition := ""
 	scan := spatialMapScan(box)
 	args := append([]any{query.to, query.from}, scan.args...)
@@ -485,7 +493,11 @@ func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box 
 		condition = " AND m.operator_id=?"
 		args = append(args, query.operator)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT m.account_id,m.uuid,m.device_id,m.start_ms,m.end_ms,
+	operatorProjection := "''"
+	if query.quality {
+		operatorProjection = "m.operator_id"
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT m.account_id,m.uuid,m.device_id,`+operatorProjection+`,m.start_ms,m.end_ms,
 		m.x0,m.y0,m.x1,m.y1,m.outage
 		FROM `+scan.from+`
 		WHERE m.device_id<>'' AND `+publicCommunitySegment+` AND m.start_ms < ? AND m.end_ms > ?`+
@@ -497,7 +509,7 @@ func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box 
 	for rows.Next() {
 		var account string
 		var f mapTripFragment
-		if err := rows.Scan(&account, &f.uuid, &f.deviceID, &f.start, &f.end, &f.a.x, &f.a.y, &f.b.x, &f.b.y, &f.outage); err != nil {
+		if err := rows.Scan(&account, &f.uuid, &f.deviceID, &f.operator.ID, &f.start, &f.end, &f.a.x, &f.a.y, &f.b.x, &f.b.y, &f.outage); err != nil {
 			return err
 		}
 		if f.a.x == f.b.x && f.a.x == box.maxX && box.maxX < 1 || f.a.y == f.b.y && f.a.y == box.maxY && box.maxY < 1 {
@@ -505,7 +517,7 @@ func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box 
 		}
 		if piece, ok := f.clip(box, float64(query.from), float64(query.to)); ok {
 			f.mapFragment = piece
-			addCommunityPiece(cells, grid, account, f, query, defaultPeriod)
+			addCommunityPiece(cells, grid, account, f, query, defaultPeriod, only)
 		}
 	}
 	return rows.Err()
@@ -586,7 +598,7 @@ func (s *service) communityMap(w http.ResponseWriter, r *http.Request, auth cred
 		}
 		threshold := thresholds.selected(query.operator != "", period)
 		data, err := s.sharedMapResult(ctx, key, func() (compressedMapResponse, error) {
-			return s.collectSharedCommunityMap(ctx, tx, query, period, threshold, auth.ID)
+			return s.collectSharedCommunityMap(ctx, tx, query, period, threshold, auth.ID, thresholds.selected(true, period))
 		})
 		if err != nil {
 			return nil, err
@@ -596,7 +608,7 @@ func (s *service) communityMap(w http.ResponseWriter, r *http.Request, auth cred
 }
 
 func (s *service) collectSharedCommunityMap(ctx context.Context, tx *sql.Tx, query mapQuery, period bool,
-	threshold int, accountID string) (compressedMapResponse, error) {
+	threshold int, accountID string, operatorThreshold int) (compressedMapResponse, error) {
 	world := []mercatorBox{{0, 0, 1, 1}}
 	view := world
 	if query.bbox != nil {
@@ -609,7 +621,7 @@ func (s *service) collectSharedCommunityMap(ctx context.Context, tx *sql.Tx, que
 	readCells := func(grid mapViewGrid) (map[mapCellID]communityCellWindow, error) {
 		cells := make(map[mapCellID]communityCellWindow)
 		for _, box := range grid.fetched {
-			if err := collectCommunityCells(ctx, tx, query, box, grid, !period, cells); err != nil {
+			if err := collectCommunityCells(ctx, tx, query, box, grid, !period, cells, nil); err != nil {
 				return nil, err
 			}
 		}
@@ -635,9 +647,19 @@ func (s *service) collectSharedCommunityMap(ctx context.Context, tx *sql.Tx, que
 		}
 	}
 	result := make([]communityCell, 0, len(cells))
+	var qualities map[mapCellID]*communityQuality
+	if query.quality {
+		sourceThreshold := max(threshold, operatorThreshold)
+		qualities, err = readCommunityQuality(ctx, tx, grid, query, period, threshold, sourceThreshold, cells)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for id, window := range cells {
 		if len(window.totals.accounts) >= threshold {
-			result = append(result, window.totals.summarize(id, window, !period && window.end < query.to))
+			cell := window.totals.summarize(id, window, !period && window.end < query.to)
+			cell.Quality = qualities[id]
+			result = append(result, cell)
 		}
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
