@@ -19,6 +19,9 @@ const communitySettings = (() => {
     const retry = element('community-settings-retry');
     const consentStatus = element('community-consent-message');
     const thresholdStatus = element('community-threshold-message');
+    const personalTab = element('tab-settings-personal');
+    const adminTab = element('tab-settings-admin');
+    const adminPanel = element('settings-admin');
     const events = new AbortController();
     const listener = {signal: events.signal};
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('networkmapper-community-settings') : null;
@@ -28,6 +31,27 @@ const communitySettings = (() => {
     function feedback(target, message = '') {
       target.textContent = message;
       target.hidden = !message;
+    }
+
+    function selectSettingsTab(tab, focus = false) {
+      for (const candidate of [personalTab, adminTab]) {
+        const selected = candidate === tab;
+        candidate.setAttribute('aria-selected', String(selected));
+        candidate.tabIndex = selected ? 0 : -1;
+        element(candidate.getAttribute('aria-controls')).hidden = !selected;
+      }
+      if (focus) tab.focus();
+    }
+
+    for (const tab of [personalTab, adminTab]) {
+      tab.addEventListener('click', () => selectSettingsTab(tab), listener);
+      tab.addEventListener('keydown', event => {
+        if (adminTab.hidden || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === 'Home' ? personalTab
+          : event.key === 'End' ? adminTab : tab === personalTab ? adminTab : personalTab;
+        selectSettingsTab(next, true);
+      }, listener);
     }
 
     function render(updateThresholds = true) {
@@ -43,12 +67,20 @@ const communitySettings = (() => {
         : 'Participation activée. La carte Communauté sera disponible dès votre premier trajet admissible.';
       if (data) button.textContent = data.enabled ? 'Se retirer de la communauté' : 'Participer';
       element('community-thresholds-panel').hidden = !data;
-      form.hidden = !data?.admin;
-      list.hidden = Boolean(data?.admin);
+      const admin = data?.admin === true;
+      if (!admin) {
+        const focusInAdmin = document.activeElement === adminTab || adminPanel.contains(document.activeElement);
+        selectSettingsTab(personalTab, focusInAdmin);
+        form.reset();
+        feedback(thresholdStatus);
+        thresholdStatus.classList.remove('threshold-success');
+      }
+      adminTab.hidden = !admin;
+      if (!data) list.replaceChildren();
       if (data && updateThresholds) {
         list.replaceChildren();
         for (const [key, label] of thresholdFields) {
-          form.elements.namedItem(key).value = data.thresholds[key];
+          if (admin) form.elements.namedItem(key).value = data.thresholds[key];
           const term = document.createElement('dt');
           term.textContent = label;
           const value = document.createElement('dd');
@@ -131,6 +163,12 @@ const communitySettings = (() => {
           return data;
         }).catch(error => {
           if (disposed || write !== controller || error.name === 'AbortError') return null;
+          if (target === thresholdStatus && error.status === 403) {
+            data = {...data, admin: false};
+            render(false);
+            feedback(status, 'Les droits d’administration ne sont plus disponibles.');
+            return null;
+          }
           if (payload.enabled === false) onSettings(null);
           fail(error, target);
           return null;
@@ -174,7 +212,7 @@ const communitySettings = (() => {
     }, listener);
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (!data?.admin || write || !form.reportValidity()) return;
+      if (data?.admin !== true || adminPanel.hidden || write || !form.reportValidity()) return;
       const thresholds = Object.fromEntries(thresholdFields.map(([key]) =>
         [key, form.elements.namedItem(key).valueAsNumber]));
       thresholdStatus.classList.remove('threshold-success');
@@ -194,8 +232,6 @@ const communitySettings = (() => {
         channel?.close();
         if (dialog.open) dialog.close();
         acknowledgement.checked = false;
-        for (const [key] of thresholdFields) form.elements.namedItem(key).value = '';
-        list.replaceChildren();
         data = null;
         render();
       },

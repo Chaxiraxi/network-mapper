@@ -316,6 +316,8 @@ dialog label { margin: 10px 0 5px; }
 .workspace-tabs [aria-selected='true'] { color: var(--accent); background: var(--selected); border-color: var(--selected-border); }
 .settings { width: min(100%, 754px); margin: 0 auto; padding: clamp(12px, 2.4vw, 34px); }
 .settings h1 { margin-bottom: 1.3rem; }
+.settings-tabs { flex-wrap: wrap; margin-bottom: 1rem; }
+.settings-admin-panel { margin-top: 0; }
 .theme-options { margin: 0; padding: .9rem 1rem 1rem; min-width: 0; }
 .theme-options legend { padding: 0 .35rem; color: var(--ink); font-weight: 700; }
 .theme-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }

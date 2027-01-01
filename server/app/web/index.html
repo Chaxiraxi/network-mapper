@@ -8,11 +8,11 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.4.0">
+  <link rel="stylesheet" href="./assets/app.css?v=0.4.1">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
   <script defer src="./assets/personal-map.js?v=0.4.0"></script>
-  <script defer src="./assets/community.js?v=0.4.0"></script>
+  <script defer src="./assets/community.js?v=0.4.1"></script>
   <script defer src="./assets/app.js?v=0.4.0"></script>
 </head>
 <body>
@@ -146,37 +146,50 @@
 
     <section id="settings" class="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
       <h1>Paramètres</h1>
-      <fieldset class="panel theme-options">
-        <legend>Thème</legend>
-        <div class="theme-choices">
-          <label><input id="theme-light" name="theme" type="radio" value="light"><span>Clair</span></label>
-          <label><input id="theme-dark" name="theme" type="radio" value="dark"><span>Sombre</span></label>
-          <label><input id="theme-system" name="theme" type="radio" value="system" checked><span>Système</span></label>
-        </div>
-      </fieldset>
-      <section class="panel community-settings" aria-labelledby="community-title">
-        <div class="panel-head">
-          <h2 id="community-title">Participation communautaire</h2>
-          <button id="community-membership" class="secondary" type="button" hidden></button>
-        </div>
-        <p id="community-participation" class="muted" role="status">Chargement des paramètres…</p>
-        <p id="community-settings-message" class="form-message" role="status" hidden></p>
-        <button id="community-settings-retry" class="secondary" type="button" hidden>Actualiser la participation</button>
-        <section id="community-thresholds-panel" class="community-thresholds" aria-labelledby="community-thresholds-title" hidden>
-          <h3 id="community-thresholds-title">Seuils de confidentialité</h3>
-          <p class="muted">Nombre minimal de comptes distincts pour publier un agrégat.</p>
+      <div class="workspace-tabs settings-tabs" role="tablist" aria-label="Sections des paramètres">
+        <button id="tab-settings-personal" type="button" role="tab" aria-controls="settings-personal" aria-selected="true">Personnel</button>
+        <button id="tab-settings-admin" type="button" role="tab" aria-controls="settings-admin" aria-selected="false" tabindex="-1" hidden>Administration</button>
+      </div>
+      <div id="settings-personal" role="tabpanel" aria-labelledby="tab-settings-personal" tabindex="0">
+        <fieldset class="panel theme-options">
+          <legend>Thème</legend>
+          <div class="theme-choices">
+            <label><input id="theme-light" name="theme" type="radio" value="light"><span>Clair</span></label>
+            <label><input id="theme-dark" name="theme" type="radio" value="dark"><span>Sombre</span></label>
+            <label><input id="theme-system" name="theme" type="radio" value="system" checked><span>Système</span></label>
+          </div>
+        </fieldset>
+        <section class="panel community-settings" aria-labelledby="community-title">
+          <div class="panel-head">
+            <h2 id="community-title">Participation communautaire</h2>
+            <button id="community-membership" class="secondary" type="button" hidden></button>
+          </div>
+          <p id="community-participation" class="muted" role="status">Chargement des paramètres…</p>
+          <p id="community-settings-message" class="form-message" role="status" hidden></p>
+          <button id="community-settings-retry" class="secondary" type="button" hidden>Actualiser la participation</button>
+          <section id="community-thresholds-panel" class="community-thresholds" aria-labelledby="community-thresholds-title" hidden>
+            <h3 id="community-thresholds-title">Seuils de confidentialité</h3>
+            <p class="muted">Nombre minimal de comptes distincts pour publier un agrégat.</p>
+            <p class="muted">Avec un opérateur et une période, le seuil appliqué est le plus élevé des trois seuils concernés.</p>
+            <dl id="community-thresholds" class="community-threshold-list"></dl>
+          </section>
+        </section>
+      </div>
+      <div id="settings-admin" role="tabpanel" aria-labelledby="tab-settings-admin" tabindex="0" hidden>
+        <section class="panel community-settings settings-admin-panel" aria-labelledby="community-admin-title">
+          <h2 id="community-admin-title">Seuils de confidentialité</h2>
+          <p class="muted">Ces seuils de publication s’appliquent à tous les comptes sur la carte communautaire.</p>
           <p class="muted">Avec un opérateur et une période, le seuil appliqué est le plus élevé des trois seuils concernés.</p>
-          <dl id="community-thresholds" class="community-threshold-list"></dl>
-          <form id="community-threshold-form" class="community-threshold-form" hidden>
-            <label>Sans filtre <input name="unfiltered" type="number" min="1" step="1" required></label>
-            <label>Opérateur <input name="operator" type="number" min="1" step="1" required></label>
-            <label>Période <input name="period" type="number" min="1" step="1" required></label>
-            <label>Opérateur et période <input name="operatorPeriod" type="number" min="1" step="1" required></label>
+          <form id="community-threshold-form" class="community-threshold-form">
+            <label>Sans filtre <input name="unfiltered" type="number" min="1" max="1000" step="1" required></label>
+            <label>Opérateur <input name="operator" type="number" min="1" max="1000" step="1" required></label>
+            <label>Période <input name="period" type="number" min="1" max="1000" step="1" required></label>
+            <label>Opérateur et période <input name="operatorPeriod" type="number" min="1" max="1000" step="1" required></label>
             <button class="primary" type="submit">Enregistrer les seuils</button>
             <span id="community-threshold-message" class="form-message" role="status"></span>
           </form>
         </section>
-      </section>
+      </div>
     </section>
   </main>
 
