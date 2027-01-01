@@ -13,8 +13,9 @@ import (
 
 type comparisonQuery struct {
 	mapQuery
-	reference               string
-	community, customPeriod bool
+	hypothesisFrom, hypothesisTo int64
+	reference                    string
+	community, customPeriod      bool
 }
 
 func parseComparisonQuery(r *http.Request, now time.Time) (comparisonQuery, error) {
@@ -45,6 +46,7 @@ func parseComparisonQuery(r *http.Request, now time.Time) (comparisonQuery, erro
 	}
 	dayEnd := (now.UnixMilli()/communityDayMs + 1) * communityDayMs
 	defaultStart := dayEnd - 90*communityDayMs
+	input.hypothesisFrom, input.hypothesisTo = defaultStart, dayEnd
 	if values.Has("toMs") {
 		if values.Get("toMs") == "" || query.to%communityDayMs != 0 {
 			return input, errors.New("la période doit être exprimée en jours UTC")
@@ -101,9 +103,10 @@ func (d *comparisonDevice) observe(f comparisonObservation, duration float64) {
 }
 
 type comparisonCellData struct {
-	target    map[comparisonTargetKey]*comparisonTotals
-	baselines map[string]map[string]*comparisonDevice
-	trips     map[string]bool
+	target     map[comparisonTargetKey]*comparisonTotals
+	baselines  map[string]map[string]*comparisonDevice
+	trips      map[string]bool
+	hypothesis hypothesisCell
 }
 
 type comparisonBaseline struct {
@@ -158,6 +161,7 @@ func (g comparisonGroup) response() *comparisonGroupResponse {
 }
 
 type comparisonMetrics struct {
+	Hypothesis              *comparisonHypothesis    `json:"hypothesis"`
 	ObservedMs              int64                    `json:"observedMs"`
 	OutageMs                int64                    `json:"outageMs"`
 	ComparableMs            int64                    `json:"comparableMs"`
@@ -438,12 +442,27 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 	z := adaptiveResolution(q.resolution, view)
 	result := comparisonResponse{Resolution: z, Threshold: threshold, Cells: make([]comparisonCellResponse, 0)}
 	cells := make(map[mapCellID]*comparisonCellData)
+	observeHypothesis := func(f comparisonObservation, box mercatorBox, reference bool) {
+		if !q.community {
+			return
+		}
+		piece, ok := f.clip(box, float64(q.hypothesisFrom), float64(q.hypothesisTo))
+		if !ok {
+			return
+		}
+		f.mapFragment = piece
+		f.splitCells(z, func(id mapCellID, duration float64) {
+			if cell := cells[id]; cell != nil {
+				cell.hypothesis.observe(f, duration, reference)
+			}
+		})
+	}
 	for _, box := range coveringCells(view, z) {
 		err := readComparisonObservations(ctx, tx, q, box, accountID, false, func(f comparisonObservation) {
 			f.splitCells(z, func(id mapCellID, duration float64) {
 				cell := cells[id]
 				if cell == nil {
-					cell = &comparisonCellData{make(map[comparisonTargetKey]*comparisonTotals), make(map[string]map[string]*comparisonDevice), make(map[string]bool)}
+					cell = &comparisonCellData{target: make(map[comparisonTargetKey]*comparisonTotals), baselines: make(map[string]map[string]*comparisonDevice), trips: make(map[string]bool)}
 					cells[id] = cell
 				}
 				key := comparisonTargetKey{f.operator, f.model}
@@ -455,15 +474,20 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 				target.add(duration, f.outage)
 				cell.trips[f.uuid] = cell.trips[f.uuid] || f.outage
 			})
+			observeHypothesis(f, box, false)
 		})
 		if err != nil {
 			return result, err
 		}
 	}
 	var summary comparisonRollup
+	var hypothesis hypothesisEvidence
 	if len(cells) == 0 {
 		result.Summary = summary.metrics()
 		result.Diagnostic = summarizeDiagnostic(result.Summary, nil, cells)
+		if q.community {
+			result.Summary.Hypothesis = hypothesis.response()
+		}
 		return result, nil
 	}
 	for _, box := range coveringCells(view, z) {
@@ -489,6 +513,7 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 				}
 				d.observe(f, duration)
 			})
+			observeHypothesis(f, box, true)
 		})
 		if err != nil {
 			return result, err
@@ -497,11 +522,20 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 	for id, cell := range cells {
 		totals, other := compareCell(cell, threshold, q.community)
 		summary.merge(totals)
-		result.Cells = append(result.Cells, comparisonCellResponse{id.String(), id.bounds(), totals.metrics(), other})
+		entry := comparisonCellResponse{ID: id.String(), Bounds: id.bounds(), comparisonMetrics: totals.metrics(), OtherOperators: other}
+		if q.community {
+			evidence := cell.hypothesis.evidence(threshold)
+			entry.Hypothesis = evidence.response()
+			hypothesis.merge(evidence)
+		}
+		result.Cells = append(result.Cells, entry)
 	}
 	sort.Slice(result.Cells, func(i, j int) bool { return result.Cells[i].ID < result.Cells[j].ID })
 	result.Summary = summary.metrics()
 	result.Diagnostic = summarizeDiagnostic(result.Summary, result.Cells, cells)
+	if q.community {
+		result.Summary.Hypothesis = hypothesis.response()
+	}
 	return result, nil
 }
 

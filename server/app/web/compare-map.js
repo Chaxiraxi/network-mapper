@@ -30,7 +30,8 @@ const comparisonMaps = (() => {
       ? relative : null;
     return {observedMs, outageMs, comparableMs, comparableOutageMs, expectedOutageMs, excessOutageMs,
       excessPoints, excessMinutesPerHour, coverage, lowReliability, nonComparableMs, unknownOperatorMs,
-      outageOnNonComparableMs, sameModel, otherModels, otherOperators, performancePercentile};
+      outageOnNonComparableMs, sameModel, otherModels, otherOperators, performancePercentile,
+      hypothesis: shared && source.hypothesis?.recentOnly === true ? source.hypothesis : null};
   }
 
   function create({map, api, onError, onDenied, formatDuration}) {
@@ -157,6 +158,7 @@ const comparisonMaps = (() => {
       element('compare-zone-detail').hidden = true;
       element('compare-zone-metrics').replaceChildren();
       element('compare-zone-note').textContent = '';
+      renderHypothesis('zone', null);
       element('compare-zone-context').replaceChildren();
     }
 
@@ -173,6 +175,7 @@ const comparisonMaps = (() => {
       element('compare-performance-method').hidden = true;
       element('compare-summary-metrics').replaceChildren();
       element('compare-summary-note').textContent = '';
+      renderHypothesis('summary', null);
       currentKey = null;
       currentSummary = null;
       diagnosis = null;
@@ -351,10 +354,51 @@ const comparisonMaps = (() => {
       const summary = element('compare-summary');
       metricBlock(element('compare-summary-metrics'), values, 'summary');
       element('compare-summary-note').textContent = contextNote(values);
+      renderHypothesis('summary', values.hypothesis);
       summary.hidden = false;
       element('compare-performance-method').hidden = !isCommunity();
       status.textContent = zones.size ? zones.size + (zones.size === 1 ? ' zone visible' : ' zones visibles')
         : 'Aucune zone de comparaison dans cette vue.';
+    }
+
+    function renderHypothesis(context, hypothesis) {
+      const panel = element('compare-' + context + '-hypothesis');
+      panel.replaceChildren();
+      const utcToday = Math.floor(Date.now() / dayMs) * dayMs;
+      panel.hidden = !(hypothesis?.comparableMs > 0) || !isCommunity() || to.valueAsNumber < utcToday - 89 * dayMs;
+      if (panel.hidden) return;
+      const hints = {
+        local_coverage: 'Couverture locale possiblement faible. Plusieurs appareils rencontrent des coupures dans les mêmes zones, même sans temps hors ligne supplémentaire pour ce téléphone.',
+        operator: 'Couverture de l’opérateur à examiner. Les écarts entre opérateurs suggèrent une piste, avec des conditions de trajet potentiellement différentes.',
+        phone: 'Téléphone à examiner. Sur les portions comparables du même opérateur, votre téléphone subit davantage de coupures que les appareils de référence, y compris ceux du même modèle.',
+        phone_model: 'Modèle à examiner. Votre téléphone et d’autres exemplaires du même modèle subissent davantage de coupures que les autres modèles chez le même opérateur.',
+        undetermined: 'Piste indéterminée. Les mesures ne permettent pas de distinguer l’effet de la zone, de l’opérateur ou du modèle.',
+      };
+      const title = document.createElement('h3');
+      title.textContent = 'Hypothèse de diagnostic';
+      const detail = document.createElement('p');
+      detail.textContent = hints[hypothesis.kind] || hints.undetermined;
+      const limit = document.createElement('p');
+      limit.className = 'muted';
+      limit.textContent = '90 derniers jours · ' + formatDuration(hypothesis.comparableMs || 0)
+        + ' comparables. Cette piste ne permet pas d’établir la cause des coupures ni un défaut matériel.';
+      panel.append(title, detail, limit);
+      const matching = [
+        ['utc_slot', 'créneau UTC de quatre heures'], ['movement', 'déplacement'],
+        ['direction', 'direction pour les portions en mouvement'],
+      ].filter(([key]) => hypothesis.matching?.includes(key)).map(([, label]) => label);
+      if (matching.length) {
+        const row = document.createElement('p');
+        row.textContent = 'Rapprochements utilisés · ' + matching.join(', ') + '.';
+        panel.append(row);
+      }
+      const method = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Comment les groupes sont comparés';
+      const groups = document.createElement('p');
+      groups.textContent = 'La comparaison privilégie le même modèle chez le même opérateur, puis les autres modèles chez cet opérateur. Le même modèle chez d’autres opérateurs et l’ensemble des appareils servent de contexte.';
+      method.append(summary, groups);
+      panel.append(method);
     }
 
     function clearDiagnosis() {
@@ -409,7 +453,7 @@ const comparisonMaps = (() => {
 
     function detailsContext(values) {
       const container = element('compare-zone-context');
-      const groups = [['Même modèle', values.sameModel], ['Autres modèles', values.otherModels]];
+      const groups = [['Même modèle · même opérateur', values.sameModel], ['Autres modèles · même opérateur', values.otherModels]];
       const available = groups.filter(([, group]) => group?.comparableMs > 0);
       if (available.length) {
         const list = document.createElement('dl');
@@ -422,6 +466,12 @@ const comparisonMaps = (() => {
       if (Array.isArray(values.otherOperators) && values.otherOperators.length) {
         const title = document.createElement('h3');
         title.textContent = 'Autres opérateurs · contexte uniquement';
+        if (!(values.comparableMs > 0)) {
+          const limit = document.createElement('p');
+          limit.className = 'muted';
+          limit.textContent = 'Sans référence du même opérateur, ces mesures ne permettent pas de distinguer un problème de réseau d’un problème de téléphone.';
+          container.append(title, limit);
+        } else container.append(title);
         const list = document.createElement('ul');
         for (const item of values.otherOperators) {
           const row = document.createElement('li');
@@ -429,7 +479,7 @@ const comparisonMaps = (() => {
             + ' · ' + formatDuration(item.observedMs) + ' observées';
           list.append(row);
         }
-        container.append(title, list);
+        container.append(list);
       }
     }
 
@@ -452,6 +502,7 @@ const comparisonMaps = (() => {
         metric(metrics, 'Trajets touchés', ranked.affectedTrips + ' sur ' + ranked.trips);
       }
       element('compare-zone-note').textContent = contextNote(values);
+      renderHypothesis('zone', values.hypothesis);
       detailsContext(values);
     }
 

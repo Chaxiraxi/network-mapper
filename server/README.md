@@ -63,9 +63,9 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.7.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.7.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.7.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.7.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v070/`. Le script `rollback-production` rétablit l’image V0.6.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v071/`. Le script `rollback-production` rétablit l’image V0.7.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
 
 ## Essai de développement sur le NUC
 
@@ -205,3 +205,11 @@ La comparaison inclut un diagnostic des cellules visibles, pour le téléphone e
 ### Chaîne de livraison NUC
 
 Copier `server/nuc-release.sh` sur le NUC et l’exécuter avec Bash. `init-dev VERSION VERSION_PRÉCÉDENTE PORT` crée un projet isolé en reprenant exclusivement les données synthétiques et un cache Go partagé entre versions de test. `tests VERSION` lance la suite Go et `scratch VERSION` couvre SQLite sur 20 000 intervalles avec les deux configurations de fichiers temporaires. `prepare VERSION VERSION_PRÉCÉDENTE` vérifie le tag de production et produit une sauvegarde privée et le Compose candidat. Après validation, comparer l’archive et l’image contrôlées puis utiliser `deploy VERSION SHA256 IMAGE_ID ARCHIVE` avec le script de bascule et le retour arrière du lot. `stop-dev VERSION` arrête le seul service d’essai du projet géré après vérification finale.
+
+### Pistes de diagnostic V0.7.1
+
+La comparaison communautaire ajoute une piste à la synthèse et à chaque zone. Elle utilise les mesures des 90 derniers jours UTC dans la période sélectionnée et ne modifie pas les statistiques descriptives historiques. Le compte étudié est exclu entièrement avant tout seuil. Les groupes anonymes sont examinés dans l’ordre suivant : même modèle et opérateur, autres modèles du même opérateur, même modèle sur d’autres réseaux, puis ensemble des autres réseaux en contexte. Chaque groupe applique le seuil de comptes distincts et pondère les appareils à parts égales.
+
+Les segments sont rapprochés par tranches horaires UTC de quatre heures et par mouvement estimé. Sous 1 m/s, un segment est considéré immobile. À partir de 2 m/s et de 5 mètres de déplacement, la direction est répartie en quatre secteurs. Entre ces cas, le mouvement est incertain et le segment ne départage pas les pistes. Cette approximation issue du GPS ne vérifie ni le sens de circulation ni l’état du trafic.
+
+Pour une cible avec au moins 20 % de coupure, un écart d’au moins 15 points face aux deux groupes du même réseau suggère une différence propre au téléphone. Si le même modèle et la cible dépassent tous deux les autres modèles d’au moins 15 points, avec au moins 20 % de coupure, la piste concerne le modèle. Des groupes du même réseau à au moins 20 %, chacun au moins 15 points au-dessus du même modèle ailleurs, suggèrent une différence liée à l’opérateur. Si les groupes du même réseau, le même modèle ailleurs et l’ensemble des autres réseaux dépassent ensemble 20 %, la piste concerne la couverture locale. Une piste doit couvrir au moins 60 % de la durée rapprochée. Les autres cas restent indécidables. Ces constats n’établissent aucune panne matérielle ni cause certaine.
