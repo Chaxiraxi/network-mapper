@@ -40,10 +40,11 @@ type tripSummary struct {
 
 type tripDetail struct {
 	tripSummary
-	TimeOriginMs int64        `json:"timeOriginMs"`
-	Points       [][3]float64 `json:"points"`
-	Observed     []interval   `json:"observed"`
-	Outages      []interval   `json:"outages"`
+	TimeOriginMs int64          `json:"timeOriginMs"`
+	Points       [][3]float64   `json:"points"`
+	Observed     []interval     `json:"observed"`
+	Outages      []interval     `json:"outages"`
+	Recoveries   []tripRecovery `json:"recoveries"`
 }
 
 type tripMetadata struct {

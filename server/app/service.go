@@ -29,23 +29,24 @@ const webHeader = "X-Network-Mapper-Web"
 const sessionCookie = "nm_session"
 
 type service struct {
-	db            *sql.DB
-	mux           *http.ServeMux
-	directory     string
-	basePath      string
-	secureCookies bool
-	uploadSlots   chan struct{}
-	archiveSlots  chan struct{}
-	loginSlots    chan struct{}
-	loginMu       sync.Mutex
-	loginAttempts map[string]uint
-	loginMinute   int64
+	db              *sql.DB
+	mux             *http.ServeMux
+	directory       string
+	basePath        string
+	secureCookies   bool
+	uploadSlots     chan struct{}
+	archiveSlots    chan struct{}
+	projectionSlots chan struct{}
+	loginSlots      chan struct{}
+	loginMu         sync.Mutex
+	loginAttempts   map[string]uint
+	loginMinute     int64
 }
 
 func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *service {
 	s := &service{
 		db: db, mux: http.NewServeMux(), directory: directory, basePath: cfg.basePath,
-		secureCookies: secureCookies, uploadSlots: make(chan struct{}, 1), archiveSlots: make(chan struct{}, 2), loginSlots: make(chan struct{}, 2),
+		secureCookies: secureCookies, uploadSlots: make(chan struct{}, 1), archiveSlots: make(chan struct{}, 2), projectionSlots: make(chan struct{}, 1), loginSlots: make(chan struct{}, 2),
 		loginAttempts: make(map[string]uint),
 	}
 	speed := newAPI(cfg)

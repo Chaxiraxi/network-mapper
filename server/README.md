@@ -57,15 +57,15 @@ Les dates de départ et de fin sont des timestamps Unix en millisecondes. Un poi
 
 Depuis `server/app`, exécuter `go test -count=1 -v ./...` et `go vet ./...`. La suite couvre le protocole de débit, les sessions et jetons, l’isolation intercompte, le renvoi et la divergence d’un UUID, la reprise depuis la base, les trajets invalides et l’annulation de la transaction en cas d’échec. Pour l’essai physique, voir le [guide Android](../docs/android-v01.md).
 
-Pour vérifier la carte, ouvrir un trajet comportant des positions et une coupure, puis sélectionner la coupure et comparer ses durées à Android. Ouvrir ensuite un compte distinct pour vérifier que son historique et le cadrage de la carte sont indépendants. Le tracé utilise WebGL avec repli sur Canvas. Il reste interactif sans fond tiers. Si le membre active le fond OpenStreetMap, son navigateur communique les zones affichées au fournisseur de tuiles.
+Pour vérifier la carte, ouvrir un trajet comportant des positions et une coupure, puis sélectionner la coupure et comparer ses durées à Android. Ouvrir ensuite un compte distinct pour vérifier que son historique et le cadrage de la carte sont indépendants. Le tracé utilise WebGL avec repli sur Canvas. La carte affiche OpenStreetMap par défaut. Le navigateur demande les tuiles de la zone affichée, avec le cache standard et une référence limitée à la seule origine du site. Les points GPS et les mesures restent dans Network Mapper.
 
 Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les agrégats communautaires, les restitutions de trajets et la synchronisation automatique relèvent des versions suivantes. Les calculs de durée de cette version sont préparés par le serveur pendant la validation du trajet. Le navigateur charge un détail par trajet et ne fait aucune requête de données pendant le déplacement sur la carte.
 
 ## Production
 
-La V0.2.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.2.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.2.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.2.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v02/`. Le script `rollback-production` rétablit l’image V0.1 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v021/`. Le script `rollback-production` rétablit l’image V0.2.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
 
 ## Essai de développement sur le NUC
 
@@ -118,3 +118,9 @@ Pour l’essai V0.2 sur le NUC, la copie isolée se trouve dans `/home/chaxiraxi
 
 Le redémarrage V0.2 reprend les trajets V0.1 dans le manifeste sans réécrire leurs ZIP. En cas de retour arrière applicatif, conserver le volume SQLite vivant avec les nouvelles archives et les suppressions. La base empêche le binaire V0.1 de recréer un UUID supprimé. Au retour en V0.2, le manifeste reprend aussi les nouveaux trajets enregistrés par la V0.1 pendant le retour arrière.
 
+
+## Repères de coupure V0.2.1
+
+La ligne distingue la connectivité observée, les coupures et les mesures inconnues. Les points bleu et sombre indiquent la première et la dernière position GPS exploitable. Un point rouge marque le début d’une coupure lorsqu’il peut être localisé. Le point vert indique la première observation confirmée du retour avant une autre coupure, parfois après une lacune. La fin du tracé rouge et l’arrêt de l’enregistrement ne prouvent pas un retour. Un point de transition exige un fix GPS à son heure ou deux fixes qui encadrent celle-ci à cinq secondes au plus.
+
+L’API de détail fournit `recoveries` sous la forme d’un tableau de paires `{outageEnd,time}` exprimées en millisecondes relatives. Un trajet ancien obtient cette projection à sa première consultation et la conserve, même si le tableau est vide. Les durées, le digest et le ZIP restent identiques.

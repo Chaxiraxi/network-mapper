@@ -2,7 +2,6 @@
 
 const element = id => document.getElementById(id);
 const accountDialog = element('account-dialog');
-const tilesDialog = element('tiles-dialog');
 const deleteDialog = element('delete-dialog');
 const historyList = element('history-list');
 const incidentList = element('incident-list');
@@ -54,19 +53,17 @@ function initMap() {
   map.invalidateSize();
 }
 
-function setTiles(enabled) {
-  if (!map) return;
-  if (enabled && !tiles) {
-    tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
-    }).addTo(map);
-  } else if (!enabled && tiles) {
-    tiles.remove();
-    tiles = null;
-  }
-  element('map-background').setAttribute('aria-pressed', String(Boolean(tiles)));
+function showTiles() {
+  if (tiles) return;
+  tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    updateWhenIdle: true,
+    updateWhenZooming: false,
+    referrerPolicy: 'strict-origin-when-cross-origin',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
+  }).addTo(map);
 }
+
 
 function clearTrip() {
   if (deleteDialog.open) deleteDialog.close();
@@ -89,7 +86,8 @@ function showLogin(message = '') {
   currentAccount = null;
   historyRequest++;
   clearTrip();
-  setTiles(false);
+  tiles?.remove();
+  tiles = null;
   map?.setView(defaultCenter, 7, {animate: false});
   historyList.replaceChildren();
   tokenList.replaceChildren();
@@ -97,7 +95,6 @@ function showLogin(message = '') {
   element('workspace').hidden = true;
   element('account-bar').hidden = true;
   if (accountDialog.open) accountDialog.close();
-  if (tilesDialog.open) tilesDialog.close();
   element('access').hidden = false;
   element('login-error').textContent = message;
 }
@@ -111,6 +108,7 @@ function showAccount(account) {
   document.querySelector('.avatar').textContent = account.username.slice(0, 2);
   initMap();
   map.setView(defaultCenter, 7, {animate: false});
+  showTiles();
   loadHistory(false);
 }
 
@@ -204,14 +202,30 @@ function showTrip(trip) {
     const label = 'Coupure ' + (index + 1) + ' · ' + duration(span[1] - span[0]);
     const button = child('button', label);
     button.type = 'button';
-    const position = geometry.markers[index];
+    const marker = geometry.markers[index];
+    const position = marker.start || marker.focus || marker.recovery;
     button.addEventListener('click', () => focusOutage(position, button));
     const item = child('li', '');
     item.append(button);
     incidentList.append(item);
-    if (position) L.circleMarker(position, {radius: 5, fillColor: '#c94446', color: '#fff', weight: 2, fillOpacity: 1})
-      .bindTooltip(label).on('click', () => focusOutage(position, button)).addTo(locationMarkers);
+    if (marker.start) {
+      const title = 'Début de la coupure ' + (index + 1) + ' · ' + duration(span[0]);
+      addIncidentMarker(marker.start, {fillColor: '#b72831', radius: 8}, title, button);
+    }
+    if (marker.recovery) {
+      const title = 'Connexion de nouveau constatée · ' + duration(marker.recoveryTime);
+      addIncidentMarker(marker.recovery, {fillColor: '#167246', radius: 5}, title, button);
+    }
   }
+}
+
+function addIncidentMarker(position, style, title, button) {
+  const marker = L.circleMarker(position, {color: '#fff', weight: 2, fillOpacity: 1, ...style})
+    .bindTooltip(title).addTo(locationMarkers);
+  marker.on('click', () => {
+    focusOutage(position, button);
+    marker.openTooltip();
+  });
 }
 
 function focusOutage(position, button) {
@@ -273,8 +287,6 @@ element('confirm-delete-trip').addEventListener('click', async event => {
 
 element('refresh-history').addEventListener('click', () => loadHistory(false));
 element('more-trips').addEventListener('click', () => loadHistory(true));
-element('map-background').addEventListener('click', () => tiles ? setTiles(false) : tilesDialog.showModal());
-element('enable-tiles').addEventListener('click', () => { setTiles(true); tilesDialog.close(); });
 
 const tokenStatus = element('token-status');
 const tokenList = element('token-list');
@@ -362,5 +374,6 @@ element('logout').addEventListener('click', async () => {
 });
 
 api('auth/me').then(showAccount).catch(error => showLogin(error.status === 401 ? '' : error.message));
+
 
 

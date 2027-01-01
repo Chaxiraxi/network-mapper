@@ -6,10 +6,10 @@
   <meta name="theme-color" content="#fafbfc">
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css">
+  <link rel="stylesheet" href="./assets/app.css?v=0.2.1">
   <script defer src="./assets/leaflet.js"></script>
-  <script defer src="./assets/map.js"></script>
-  <script defer src="./assets/app.js"></script>
+  <script defer src="./assets/map.js?v=0.2.1"></script>
+  <script defer src="./assets/app.js?v=0.2.1"></script>
 </head>
 <body>
   <header class="masthead">
@@ -48,13 +48,16 @@
     <section class="map-panel" aria-labelledby="map-title">
       <div class="map-head">
         <div><h2 id="map-title">Carte personnelle</h2><p id="trip-caption" class="muted">Sélectionnez un trajet pour l’afficher.</p></div>
-        <button id="map-background" class="secondary" type="button" aria-pressed="false">Fond OpenStreetMap</button>
       </div>
       <div id="map" aria-label="Carte interactive du trajet"></div>
       <div class="map-legend" aria-label="Légende de la carte">
         <span><i class="legend-line"></i>Connectivité observée</span>
         <span><i class="legend-line outage"></i>Coupure</span>
         <span><i class="legend-line unknown"></i>Mesure inconnue</span>
+        <span><i class="legend-dot first"></i>Première position GPS</span>
+        <span><i class="legend-dot last"></i>Dernière position GPS</span>
+        <span><i class="legend-dot outage-start"></i>Début de coupure</span>
+        <span><i class="legend-dot recovery"></i>Connexion de nouveau constatée</span>
       </div>
       <p id="map-status" class="muted map-status" role="status"></p>
       <div id="trip-metrics" class="trip-metrics" hidden>
@@ -102,11 +105,7 @@
     </div>
   </dialog>
 
-  <dialog id="tiles-dialog" aria-labelledby="tiles-title">
-    <div class="panel-head"><h2 id="tiles-title">Fond OpenStreetMap</h2><form method="dialog"><button class="icon-button close-button" aria-label="Fermer" type="submit">&times;</button></form></div>
-    <p>Les requêtes de fond de carte communiquent les zones affichées à OpenStreetMap.</p>
-    <div class="dialog-foot"><button id="enable-tiles" class="primary" type="button">Afficher le fond</button></div>
-  </dialog>
 </body>
 </html>
+
 

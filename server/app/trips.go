@@ -217,7 +217,9 @@ func (s *service) history(w http.ResponseWriter, r *http.Request, auth credentia
 func (s *service) tripDetail(w http.ResponseWriter, r *http.Request, auth credential) {
 	tripID := strings.ToLower(r.PathValue("uuid"))
 	var data []byte
-	err := s.db.QueryRowContext(r.Context(), "SELECT detail FROM trips WHERE account_id=? AND uuid=?", auth.ID, tripID).Scan(&data)
+	var recoveryCache sql.NullString
+	err := s.db.QueryRowContext(r.Context(), `SELECT detail,json_type(detail,'$.recoveries')
+		FROM trips WHERE account_id=? AND uuid=?`, auth.ID, tripID).Scan(&data, &recoveryCache)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, r, 404, "trajet introuvable")
 		return
@@ -225,6 +227,9 @@ func (s *service) tripDetail(w http.ResponseWriter, r *http.Request, auth creden
 	if err != nil {
 		s.storageError(w, err)
 		return
+	}
+	if !recoveryCache.Valid {
+		data = s.withRecoveryProjection(r.Context(), auth.ID, tripID, data)
 	}
 	writeStoredJSON(w, r, data)
 }

@@ -9,6 +9,11 @@ import (
 
 type interval [2]int64
 
+type tripRecovery struct {
+	OutageEnd int64 `json:"outageEnd"`
+	Time      int64 `json:"time"`
+}
+
 type connectivityState struct {
 	observedAt, expiresAt                int64
 	outageStart, outageEnd, firstFailure int64
@@ -18,6 +23,7 @@ type connectivityState struct {
 type tripAnalytics struct {
 	first, last, lastSample                                   int64
 	sampleState                                               string
+	sampleOnline                                              []int64
 	collection, sampleKnown, sampleDown, gaps, collectionGaps []interval
 	states                                                    []connectivityState
 	fixes                                                     []gpsFix
@@ -73,6 +79,9 @@ func (a *tripAnalytics) add(nanos int64, kind string, values map[string]any) {
 		if a.lastSample >= 0 && ms > a.lastSample && ms-a.lastSample <= freshness {
 			frame := interval{a.lastSample, ms}
 			a.collection = append(a.collection, frame)
+			if a.sampleState == "online" {
+				a.sampleOnline = append(a.sampleOnline, frame[0])
+			}
 			if knownState(a.sampleState) {
 				a.sampleKnown = append(a.sampleKnown, frame)
 			}
@@ -122,9 +131,9 @@ func (a *tripAnalytics) add(nanos int64, kind string, values map[string]any) {
 	}
 }
 
-func (a *tripAnalytics) connectivity() (known, down []interval) {
+func (a *tripAnalytics) connectivity() (known, down []interval, online []int64) {
 	if len(a.states) == 0 {
-		return a.sampleKnown, a.sampleDown
+		return a.sampleKnown, a.sampleDown, a.sampleOnline
 	}
 	sort.SliceStable(a.states, func(i, j int) bool { return a.states[i].observedAt < a.states[j].observedAt })
 	latestUnknown := int64(-1)
@@ -156,6 +165,9 @@ func (a *tripAnalytics) connectivity() (known, down []interval) {
 		}
 		if end > t {
 			known = append(known, interval{t, end})
+			if current.state == "online" {
+				online = append(online, t)
+			}
 		}
 		if downState(current.state) {
 			start := current.firstFailure
@@ -168,11 +180,11 @@ func (a *tripAnalytics) connectivity() (known, down []interval) {
 			}
 		}
 	}
-	return known, down
+	return known, down, online
 }
 
 func (a *tripAnalytics) detail(summary tripSummary) tripDetail {
-	known, down := a.connectivity()
+	known, down, online := a.connectivity()
 	available := subtractIntervals(mergeIntervals(a.collection), mergeIntervals(a.collectionGaps))
 	exclusions := mergeIntervals(a.gaps)
 	observed := intersectIntervals(available, subtractIntervals(mergeIntervals(known), exclusions))
@@ -186,6 +198,7 @@ func (a *tripAnalytics) detail(summary tripSummary) tripDetail {
 	summary.OutageCount = len(outages)
 
 	origin := max(a.first, 0)
+	recoveries := findRecoveries(observed, outages, online, origin)
 	slices.SortStableFunc(a.fixes, func(f, g gpsFix) int {
 		switch {
 		case f.nanos < g.nanos:
@@ -211,7 +224,27 @@ func (a *tripAnalytics) detail(summary tripSummary) tripDetail {
 			spans[i][1] -= origin
 		}
 	}
-	return tripDetail{tripSummary: summary, TimeOriginMs: origin, Observed: observed, Outages: outages, Points: points}
+	return tripDetail{tripSummary: summary, TimeOriginMs: origin, Observed: observed, Outages: outages, Points: points, Recoveries: recoveries}
+}
+
+func findRecoveries(observed, outages []interval, online []int64, origin int64) []tripRecovery {
+	recoveries := []tripRecovery{}
+	for i, outage := range outages {
+		nextOutage := int64(math.MaxInt64)
+		if i+1 < len(outages) {
+			nextOutage = outages[i+1][0]
+		}
+		// A measured online state is evidence. The mere end of an outage is not.
+		for j := sort.Search(len(online), func(j int) bool { return online[j] >= outage[1] }); j < len(online) && online[j] < nextOutage; j++ {
+			time := online[j]
+			k := sort.Search(len(observed), func(k int) bool { return observed[k][1] > time })
+			if k < len(observed) && observed[k][0] <= time {
+				recoveries = append(recoveries, tripRecovery{OutageEnd: outage[1] - origin, Time: time - origin})
+				break
+			}
+		}
+	}
+	return recoveries
 }
 
 func mergeIntervals(spans []interval) []interval {

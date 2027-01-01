@@ -1,9 +1,11 @@
 'use strict';
 
 const routeLayers = (() => {
-  const colors = ['#6d7c88', '#126f9f', '#c94446'];
-  const rgb = [[.43, .49, .53], [.07, .44, .62], [.79, .27, .27]];
-  const widths = [3, 5, 6];
+  const colors = ['#4e5965', '#125b8c', '#b72831'];
+  const rgb = colors.map(color => color.slice(1).match(/../g).map(value => parseInt(value, 16) / 255));
+  const widths = [4, 5, 6];
+  const casingWidth = 3;
+  const routePane = 'tripRoutes';
   const maxFixGapMs = 5000;
 
   function firstEndingAfter(intervals, time) {
@@ -27,6 +29,21 @@ const routeLayers = (() => {
     return [a[1] + (b[1] - a[1]) * fraction, a[2] + (b[2] - a[2]) * fraction];
   }
 
+  function positionAt(points, time) {
+    let low = 0;
+    let high = points.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (points[mid][0] < time) low = mid + 1;
+      else high = mid;
+    }
+    const next = points[low];
+    if (next?.[0] === time) return [next[1], next[2]];
+    const previous = points[low - 1];
+    return previous && next && next[0] - previous[0] <= maxFixGapMs
+      ? interpolate(previous, next, time) : null;
+  }
+
   function routeGeometry(trip) {
     const points = [];
     let previousLongitude;
@@ -36,7 +53,16 @@ const routeLayers = (() => {
       previousLongitude = unwrapped;
     }
     const segments = [[], [], []];
-    const markers = new Array(trip.outages.length);
+    const recoveries = new Map((trip.recoveries || []).map(recovery => [recovery.outageEnd, recovery.time]));
+    const markers = trip.outages.map(([start, end]) => {
+      const recoveryTime = recoveries.get(end);
+      return {
+        start: positionAt(points, start),
+        recovery: Number.isFinite(recoveryTime) && recoveryTime >= end ? positionAt(points, recoveryTime) : null,
+        recoveryTime,
+        focus: null,
+      };
+    });
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1];
       const b = points[i];
@@ -58,15 +84,15 @@ const routeLayers = (() => {
         const color = covers(trip.outages, midpoint) ? 2 : covers(trip.observed, midpoint) ? 1 : 0;
         segments[color].push([interpolate(a, b, start), interpolate(a, b, end)]);
         if (color === 2) {
-          const index = firstEndingAfter(trip.outages, midpoint);
-          if (!markers[index]) markers[index] = interpolate(a, b, midpoint);
+          const marker = markers[firstEndingAfter(trip.outages, midpoint)];
+          marker.focus ??= interpolate(a, b, midpoint);
         }
       }
     }
-    // A single valid GPS fix can locate an outage without implying a path to the next fix.
+    // An interior fix is a navigation target only and never a boundary marker.
     for (const [time, latitude, longitude] of points) {
       const index = firstEndingAfter(trip.outages, time);
-      if (trip.outages[index]?.[0] <= time && !markers[index]) markers[index] = [latitude, longitude];
+      if (trip.outages[index]?.[0] <= time) markers[index].focus ??= [latitude, longitude];
     }
     return {segments, markers, positions: points.map(point => [point[1], point[2]])};
   }
@@ -90,20 +116,25 @@ const routeLayers = (() => {
     return program;
   }
 
+  function canvasRoute(map, geometry) {
+    const renderer = L.canvas({padding: .25, pane: routePane});
+    const lines = (casing) => geometry.segments.map((segments, i) => L.polyline(segments, {
+      color: casing ? '#fff' : colors[i], weight: widths[i] + (casing ? casingWidth : 0),
+      interactive: false, pane: routePane, renderer,
+    }));
+    const layer = L.layerGroup([...lines(true), ...lines(false)]).addTo(map);
+    return () => { layer.remove(); renderer.remove(); };
+  }
+
   function draw(map, geometry) {
-    const fallback = () => {
-      const renderer = L.canvas({padding: .25});
-      const layer = L.layerGroup(geometry.segments.map((segments, i) =>
-        L.polyline(segments, {color: colors[i], weight: widths[i], interactive: false, renderer}))).addTo(map);
-      return () => { layer.remove(); renderer.remove(); };
-    };
+    const pane = map.getPane(routePane) || map.createPane(routePane);
     const canvas = document.createElement('canvas');
     canvas.className = 'map-gl';
     canvas.setAttribute('aria-hidden', 'true');
     const gl = canvas.getContext('webgl', {alpha: true, antialias: true});
-    if (!gl) return fallback();
+    if (!gl) return canvasRoute(map, geometry);
     let program;
-    try { program = glProgram(gl); } catch { return fallback(); }
+    try { program = glProgram(gl); } catch { return canvasRoute(map, geometry); }
 
     const projected = geometry.segments.map(segments => segments.map(segment => segment.map(position => map.project(position, 0))));
     const buffer = gl.createBuffer();
@@ -111,7 +142,7 @@ const routeLayers = (() => {
     const color = gl.getUniformLocation(program, 'color');
     let animation = 0;
     let detachFallback;
-    map.getContainer().append(canvas);
+    pane.append(canvas);
 
     function frame() {
       animation = 0;
@@ -120,10 +151,26 @@ const routeLayers = (() => {
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
       const width = Math.round(size.x * ratio);
       const height = Math.round(size.y * ratio);
-      if (canvas.width !== width) canvas.width = width;
-      if (canvas.height !== height) canvas.height = height;
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+        canvas.style.width = size.x + 'px';
+        canvas.style.height = size.y + 'px';
+      }
+      const topLeft = map.containerPointToLayerPoint(L.point(0, 0));
+      L.DomUtil.setPosition(canvas, topLeft);
+      const corner = map.getPixelOrigin().add(topLeft);
       const scale = map.getZoomScale(map.getZoom(), 0);
-      const corner = map.project(map.getCenter(), map.getZoom()).subtract(size.divideBy(2));
+      const visible = projected.map(segments => segments.flatMap(([a, b]) => {
+        const ax = a.x * scale - corner.x;
+        const ay = a.y * scale - corner.y;
+        const bx = b.x * scale - corner.x;
+        const by = b.y * scale - corner.y;
+        if (Math.max(ax, bx) < -8 || Math.min(ax, bx) > size.x + 8 ||
+            Math.max(ay, by) < -8 || Math.min(ay, by) > size.y + 8) return [];
+        const length = Math.hypot(bx - ax, by - ay);
+        return length ? [[ax, ay, bx, by, length]] : [];
+      }));
       gl.viewport(0, 0, width, height);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -131,43 +178,40 @@ const routeLayers = (() => {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.enableVertexAttribArray(point);
       gl.vertexAttribPointer(point, 2, gl.FLOAT, false, 0, 0);
-      projected.forEach((segments, index) => {
-        const vertices = [];
-        for (const [a, b] of segments) {
-          const ax = a.x * scale - corner.x;
-          const ay = a.y * scale - corner.y;
-          const bx = b.x * scale - corner.x;
-          const by = b.y * scale - corner.y;
-          if (Math.max(ax, bx) < -8 || Math.min(ax, bx) > size.x + 8 ||
-              Math.max(ay, by) < -8 || Math.min(ay, by) > size.y + 8) continue;
-          const length = Math.hypot(bx - ax, by - ay);
-          if (!length) continue;
-          const radius = widths[index] / 2;
-          const nx = (by - ay) * radius / length;
-          const ny = (ax - bx) * radius / length;
-          for (const [x, y] of [[ax+nx,ay+ny],[ax-nx,ay-ny],[bx+nx,by+ny],[bx+nx,by+ny],[ax-nx,ay-ny],[bx-nx,by-ny]]) {
-            vertices.push(x / size.x * 2 - 1, 1 - y / size.y * 2);
+      for (const casing of [true, false]) {
+        visible.forEach((segments, index) => {
+          const vertices = [];
+          const radius = (widths[index] + (casing ? casingWidth : 0)) / 2;
+          for (const [ax, ay, bx, by, length] of segments) {
+            const nx = (by - ay) * radius / length;
+            const ny = (ax - bx) * radius / length;
+            for (const [x, y] of [[ax+nx,ay+ny],[ax-nx,ay-ny],[bx+nx,by+ny],[bx+nx,by+ny],[ax-nx,ay-ny],[bx-nx,by-ny]]) {
+              vertices.push(x / size.x * 2 - 1, 1 - y / size.y * 2);
+            }
           }
-        }
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
-        gl.uniform3fv(color, rgb[index]);
-        gl.drawArrays(gl.TRIANGLES, 0, vertices.length / 2);
-      });
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
+          gl.uniform3fv(color, casing ? [1, 1, 1] : rgb[index]);
+          gl.drawArrays(gl.TRIANGLES, 0, vertices.length / 2);
+        });
+      }
     }
+
     function schedule() {
       if (!animation) animation = requestAnimationFrame(frame);
     }
-    map.on('move zoom resize', schedule);
-    canvas.addEventListener('webglcontextlost', () => {
+    function fallbackOnLoss() {
       map.off('move zoom resize', schedule);
       cancelAnimationFrame(animation);
       canvas.remove();
-      detachFallback = fallback();
-    }, {once: true});
+      detachFallback = canvasRoute(map, geometry);
+    }
+    map.on('move zoom resize', schedule);
+    canvas.addEventListener('webglcontextlost', fallbackOnLoss, {once: true});
     schedule();
     return () => {
       map.off('move zoom resize', schedule);
       cancelAnimationFrame(animation);
+      canvas.removeEventListener('webglcontextlost', fallbackOnLoss);
       gl.deleteBuffer(buffer);
       gl.deleteProgram(program);
       canvas.remove();
