@@ -72,23 +72,25 @@ const mapTransport = (() => {
             }
             contents = previous.cells;
           }
-          accepted.set(tile.id, {scope, id:tile.id, key:tile.key, cells:contents});
+          const weight = contents.reduce((sum, cell) => sum + 1 + (cell?.input?.pieces?.length || 0)
+            + (cell?.input?.incidents?.length || 0) + (cell?.input?.metrics?.length || 0), 0);
+          accepted.set(tile.id, {scope, id:tile.id, key:tile.key, cells:contents, weight});
           for (const cell of contents) {
             if (typeof cell?.id !== 'string' || cells.has(cell.id)) throw new Error('Cellule cartographique dupliquée ou invalide.');
             cells.set(cell.id, cell);
           }
         }
         if (!answer.indexing) {
-          let count = Array.from(memory.values()).reduce((sum, tile) => sum + tile.cells.length, 0);
+          let count = Array.from(memory.values()).reduce((sum, tile) => sum + tile.weight, 0);
           for (const tile of accepted.values()) {
             const id = scope + '|' + tile.id;
-            count -= memory.get(id)?.cells.length || 0;
+            count -= memory.get(id)?.weight || 0;
             memory.delete(id);
             memory.set(id, tile);
-            count += tile.cells.length;
-            while (memory.size > 96 || count > 8192) {
+            count += tile.weight;
+            while (memory.size > 96 || count > 32768) {
               const oldest = memory.keys().next().value;
-              count -= memory.get(oldest).cells.length;
+              count -= memory.get(oldest).weight;
               memory.delete(oldest);
             }
           }

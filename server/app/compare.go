@@ -217,7 +217,14 @@ func (g comparisonGroup) percentile() *float64 {
 	return &value
 }
 
+type comparisonClientInput struct {
+	ComparableMs       float64 `json:"comparableMs"`
+	ComparableOutageMs float64 `json:"comparableOutageMs"`
+}
+
 type comparisonMetrics struct {
+	ComparisonInput          *comparisonClientInput `json:"comparisonInput,omitempty"`
+	workerInput              comparisonClientInput
 	Quality                  *mapQualitySummary          `json:"quality"`
 	DiagnosticDetails        *diagnosticDetails          `json:"diagnosticDetails"`
 	Hypothesis               *comparisonHypothesis       `json:"hypothesis"`
@@ -293,7 +300,8 @@ func (r *comparisonRollup) merge(cell comparisonRollup) {
 
 func (r comparisonRollup) metrics() comparisonMetrics {
 	out := comparisonMetrics{
-		ObservedMs: int64(math.Round(r.observed)), OutageMs: int64(math.Round(r.outage)),
+		workerInput: comparisonClientInput{r.main.comparable, r.main.actual},
+		ObservedMs:  int64(math.Round(r.observed)), OutageMs: int64(math.Round(r.outage)),
 		ComparableMs: int64(math.Round(r.main.comparable)), ComparableOutageMs: int64(math.Round(r.main.actual)),
 		UnknownOperatorMs: int64(math.Round(r.unknownOperator)), SameModel: r.sameModel.response(false), OtherModels: r.otherModels.response(false),
 		SameModelOtherNetworks: r.sameModelOtherNetworks.response(true), AllNetworks: r.allNetworks.response(true),
@@ -319,6 +327,14 @@ func (r comparisonRollup) metrics() comparisonMetrics {
 	out.PerformancePercentile = r.main.percentile()
 	out.OtherOperators = comparisonOperatorRows(r.operators)
 	return out
+}
+
+func (m *comparisonMetrics) forClient() {
+	m.ComparisonInput = &m.workerInput
+	m.ExpectedOutageMs = nil
+	m.ExcessOutageMs = nil
+	m.ExcessPoints = nil
+	m.ExcessMinutesPerHour = nil
 }
 
 func outagePercentile(target comparisonTotals, references map[string]*comparisonDevice, include func(*comparisonDevice) bool) float64 {
@@ -709,7 +725,7 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 		reject(w, r, 400, err.Error())
 		return
 	}
-	if err := parseMapTransport(r, &query.mapQuery, false); err != nil {
+	if err := parseMapTransport(r, &query.mapQuery, false, true); err != nil {
 		reject(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -775,12 +791,23 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 		if query.community {
 			mode = "community-compare"
 		}
+		if query.transport.compute {
+			result.Summary.forClient()
+			for i := range result.Cells {
+				result.Cells[i].forClient()
+			}
+			mode += "-input-v1"
+		}
 		scope := transportScope(query.mapQuery, result.Grid, result.Resolution, auth.ID, mode, query.reference)
 		tiles, err := buildMapTiles(s.tileSecret, scope, query.transport, query.bbox.project(), result.Cells,
 			func(cell comparisonCellResponse) string { return cell.ID })
 		if err != nil {
 			s.storageError(w, err)
 			return
+		}
+		if query.transport.compute {
+			tiles.Compute = "client"
+			tiles.InputVersion = workerInputVersion
 		}
 		response = struct {
 			comparisonResponse

@@ -8,15 +8,17 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.11.4">
+  <link rel="stylesheet" href="./assets/app.css?v=0.11.5-5">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
   <script defer src="./assets/itinerary-tiles.js?v=0.11.2"></script>
   <script defer src="./assets/itineraries.js?v=0.11.2"></script>
   <script defer src="./assets/map.js?v=0.11.1"></script>
-  <script defer src="./assets/map-transport.js?v=0.11.4"></script>
-  <script defer src="./assets/personal-map.js?v=0.11.4-2"></script>
-  <script defer src="./assets/compare-map.js?v=0.11.4"></script>
+  <script defer src="./assets/map-transport.js?v=0.11.5"></script>
+  <script defer src="./assets/map-math.js?v=0.11.5-2"></script>
+  <script defer src="./assets/map-computation.js?v=0.11.5-2"></script>
+  <script defer src="./assets/personal-map.js?v=0.11.5-5"></script>
+  <script defer src="./assets/compare-map.js?v=0.11.5-6"></script>
   <script defer src="./assets/community.js?v=0.10.3"></script>
   <script defer src="./assets/portability.js?v=0.8.3"></script>
   <script defer src="./assets/registration.js?v=0.9.0"></script>
@@ -85,7 +87,7 @@
         </div>
         <form id="map-filters" class="map-filters" aria-label="Filtres de la carte">
           <label>Représentation <select id="map-representation"><option value="square">Grille carrée</option><option value="hex">Hexagones</option><option value="heat">Chaleur</option><option value="traces">Tracés personnels seuls</option></select></label>
-          <label id="map-show-paths-field"><input type="checkbox" id="map-show-paths" checked>Tracés personnels</label>
+          <label id="map-show-paths-field"><span aria-hidden="true">Affichage</span><span class="map-paths-control"><input type="checkbox" id="map-show-paths" checked>Tracés personnels</span></label>
           <label id="map-indicator-field">Indicateur
             <select id="map-indicator">
               <option value="outage">Temps hors ligne</option>
@@ -93,12 +95,17 @@
               <option value="quality">Qualité</option>
             </select>
           </label>
-          <details id="map-device-field"><summary id="map-device-summary">Tous les appareils</summary>
-            <fieldset id="map-device" aria-label="Filtrer les appareils"></fieldset>
-            <p id="map-device-message" role="status" class="muted"></p>
-          </details>
+          <div id="map-device-filter">
+            <span id="map-device-label">Appareils</span>
+            <details id="map-device-field"><summary aria-labelledby="map-device-label map-device-summary"><span id="map-device-summary">Tous les appareils</span></summary>
+              <div class="map-device-menu">
+                <fieldset id="map-device" aria-label="Filtrer les appareils"></fieldset>
+                <p id="map-device-message" role="status" class="muted"></p>
+              </div>
+            </details>
+          </div>
           <label>Opérateur
-            <select id="map-operator"><option value="">Tous les opérateurs</option></select>
+            <select id="map-operator"><option value="">Tous</option></select>
           </label>
           <label>Période
             <select id="map-period">
@@ -119,23 +126,29 @@
           <form id="compare-filters" class="compare-filters" aria-label="Filtres de comparaison">
             <label>Représentation <select id="compare-representation"><option value="square">Grille carrée</option><option value="hex">Hexagones</option><option value="heat">Chaleur</option></select></label>
             <label>Téléphone étudié <select id="compare-device"><option value="">Choisir un téléphone</option></select></label>
-            <label>Référence <select id="compare-reference"><option value="personal">Autre appareil personnel</option></select></label>
-            <label id="compare-reference-device-field">Appareil de référence
+            <label>Référence <select id="compare-reference"><option value="personal">Appareil privé</option></select></label>
+            <label id="compare-reference-device-field">Autre appareil
               <select id="compare-reference-device"><option value="">Choisir un autre appareil</option></select>
             </label>
-            <label>Opérateur <select id="compare-operator"><option value="">Tous les opérateurs</option></select></label>
-            <label>Du (UTC) <input id="compare-from" type="date" min="1970-01-01" required></label>
-            <label>Au (UTC) <input id="compare-to" type="date" min="1970-01-01" required></label>
+            <label>Opérateur <select id="compare-operator"><option value="">Tous</option></select></label>
+            <div class="compare-date-range">
+              <label>Du (UTC) <input id="compare-from" type="date" min="1970-01-01" required></label>
+              <label>Au (UTC) <input id="compare-to" type="date" min="1970-01-01" required></label>
+            </div>
+            <p id="compare-independent-note" class="muted" hidden>La référence communautaire exclut les mesures de votre compte.</p>
           </form>
-          <p id="compare-filter-status" class="muted" role="status"></p>
-          <section id="compare-summary" class="compare-summary" aria-labelledby="compare-summary-title" hidden>
+          <section id="compare-summary" class="compare-summary" aria-labelledby="compare-summary-title">
             <h2 id="compare-summary-title">Synthèse des zones visibles</h2>
             <p class="muted">Les zones traversées par le bord de la carte sont comptées en entier.</p>
             <dl id="compare-summary-metrics" class="metrics compare-metrics"></dl>
-            <p id="compare-summary-note" class="muted"></p>
           </section>
         </section>
         <div id="map" aria-label="Carte personnelle interactive"></div>
+        <div id="compare-summary-extra" class="compare-summary-extra" hidden>
+          <p id="compare-filter-status" class="muted" role="status"></p>
+          <p id="compare-summary-note" class="muted"></p>
+          <dl id="compare-summary-secondary" class="metrics compare-metrics" hidden></dl>
+        </div>
         <div id="compare-summary-personal-diagnosis"></div>
         <div id="compare-summary-context"></div>
         <aside id="compare-summary-hypothesis" class="compare-hypothesis" hidden></aside>
@@ -238,6 +251,7 @@
               <div id="zone-community-accounts" hidden><dt>Comptes dans la zone</dt><dd id="zone-accounts"></dd></div>
             </dl>
             <p id="zone-status" class="muted" role="status"></p>
+            <div id="zone-personal-chart"></div>
             <ul id="zone-devices" class="zone-devices" aria-label="Détail par appareil"></ul>
             <section id="zone-quality" class="zone-quality" aria-labelledby="zone-quality-title" hidden>
               <div class="zone-head">

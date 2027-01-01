@@ -560,7 +560,7 @@ func (s *service) communityMap(w http.ResponseWriter, r *http.Request, auth cred
 		if err != nil {
 			return nil, communityQueryError{err}
 		}
-		if err := parseMapTransport(r, &query, false); err != nil {
+		if err := parseMapTransport(r, &query, false, false); err != nil {
 			return nil, communityQueryError{err}
 		}
 		world := []mercatorBox{{0, 0, 1, 1}}

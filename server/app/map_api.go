@@ -619,7 +619,7 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 		reject(w, r, 400, err.Error())
 		return
 	}
-	if err := parseMapTransport(r, &query, true); err != nil {
+	if err := parseMapTransport(r, &query, true, true); err != nil {
 		reject(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -634,18 +634,6 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 	if err != nil {
 		s.storageError(w, err)
 		return
-	}
-	var quality *qualityAreas
-	if query.quality {
-		if err := qualityIndexState(ctx, tx, auth.ID, &state); err != nil {
-			s.storageError(w, err)
-			return
-		}
-		quality, err = newQualityAreas(ctx, tx, auth.ID, query)
-		if err != nil {
-			s.storageError(w, err)
-			return
-		}
 	}
 	var extent *[4]float64
 	needExtent := query.transport == nil || query.transport.includeExtent
@@ -671,7 +659,31 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 		reject(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	cells, paths, err := collectPersonalMap(ctx, tx, query, auth.ID, grid, hasData, quality)
+	wantWorker := query.transport != nil && query.transport.compute
+	buildWorker := wantWorker && acceptsWorkerView(viewport)
+	var quality *qualityAreas
+	var worker *mapWorkerCollector
+	var index *qualityAreas
+	if query.quality {
+		if err := qualityIndexState(ctx, tx, auth.ID, &state); err != nil {
+			s.storageError(w, err)
+			return
+		}
+	}
+	if query.quality || buildWorker {
+		index, err = newQualityAreas(ctx, tx, auth.ID, query)
+		if err != nil {
+			s.storageError(w, err)
+			return
+		}
+	}
+	if query.quality {
+		quality = index
+	}
+	if buildWorker {
+		worker = newMapWorkerCollector(s.tileSecret, auth.ID, index)
+	}
+	cells, paths, err := collectPersonalMap(ctx, tx, query, auth.ID, grid, hasData, quality, worker)
 	if err != nil {
 		s.storageError(w, err)
 		return
@@ -686,7 +698,10 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 			if quality != nil {
 				clear(quality.cells)
 			}
-			cells, paths, err = collectPersonalMap(ctx, tx, query, auth.ID, grid, hasData, quality)
+			if worker != nil && !worker.rejected {
+				worker = newMapWorkerCollector(s.tileSecret, auth.ID, index)
+			}
+			cells, paths, err = collectPersonalMap(ctx, tx, query, auth.ID, grid, hasData, quality, worker)
 			if err != nil {
 				s.storageError(w, err)
 				return
@@ -706,15 +721,6 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 	if state.Indexing {
 		s.requestMapIndex(auth.ID)
 	}
-	summaries := make([]mapCellSummary, 0, len(cells))
-	for id, cell := range cells {
-		summary, _ := cell.summarize(id)
-		if quality != nil {
-			summary.Quality, _ = quality.summarize(id)
-		}
-		summaries = append(summaries, summary)
-	}
-	sort.Slice(summaries, func(i, j int) bool { return summaries[i].ID < summaries[j].ID })
 	response := struct {
 		mapIndexResponse
 		*mapTileTransport
@@ -727,15 +733,34 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 		PathsTruncated bool              `json:"pathsTruncated"`
 	}{mapIndexResponse: state, Version: 1, Grid: grid.name(), Resolution: grid.z, Extent: extent,
 		Paths: paths.paths, PathsTruncated: paths.truncated}
-	if query.transport == nil {
-		response.Cells = &summaries
-	} else {
-		scope := transportScope(query, grid.name(), grid.z, auth.ID, "personal-map", "")
-		response.mapTileTransport, err = buildMapTiles(s.tileSecret, scope, query.transport, resolutionBounds, summaries,
-			func(cell mapCellSummary) string { return cell.ID })
-		if err != nil {
+	if worker != nil && !worker.rejected {
+		scope := transportScope(query, grid.name(), grid.z, auth.ID, "personal-map-input-v1", "")
+		response.mapTileTransport, err = buildBudgetedMapTiles(s.tileSecret, scope, query.transport,
+			resolutionBounds, worker.payload(cells, quality), func(cell workerCell) string { return cell.ID }, maxWorkerInputBytes)
+		if err != nil && !errors.Is(err, errWorkerInputTooLarge) {
 			s.storageError(w, err)
 			return
+		}
+		if response.mapTileTransport != nil {
+			response.Compute = "client"
+			response.InputVersion = workerInputVersion
+		}
+	}
+	if response.mapTileTransport == nil {
+		summaries := summarizePersonalMap(cells, quality)
+		if query.transport == nil {
+			response.Cells = &summaries
+		} else {
+			scope := transportScope(query, grid.name(), grid.z, auth.ID, "personal-map", "")
+			response.mapTileTransport, err = buildMapTiles(s.tileSecret, scope, query.transport, resolutionBounds, summaries,
+				func(cell mapCellSummary) string { return cell.ID })
+			if err != nil {
+				s.storageError(w, err)
+				return
+			}
+			if wantWorker {
+				response.Compute = "server"
+			}
 		}
 	}
 	data, err := json.Marshal(response)
@@ -746,8 +771,21 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 	writeStoredJSON(w, r, data)
 }
 
+func summarizePersonalMap(cells map[mapCellID]*mapCellTotals, quality *qualityAreas) []mapCellSummary {
+	summaries := make([]mapCellSummary, 0, len(cells))
+	for id, cell := range cells {
+		summary, _ := cell.summarize(id)
+		if quality != nil {
+			summary.Quality, _ = quality.summarize(id)
+		}
+		summaries = append(summaries, summary)
+	}
+	sort.Slice(summaries, func(i, j int) bool { return summaries[i].ID < summaries[j].ID })
+	return summaries
+}
+
 func collectPersonalMap(ctx context.Context, tx *sql.Tx, query mapQuery, account string, grid mapViewGrid,
-	hasExtent bool, quality *qualityAreas) (map[mapCellID]*mapCellTotals, pathsAccumulator, error) {
+	hasExtent bool, quality *qualityAreas, worker *mapWorkerCollector) (map[mapCellID]*mapCellTotals, pathsAccumulator, error) {
 	cells := make(map[mapCellID]*mapCellTotals)
 	paths := pathsAccumulator{paths: []mapPath{}, index: make(map[string]int)}
 	if !hasExtent {
@@ -763,10 +801,15 @@ func collectPersonalMap(ctx context.Context, tx *sql.Tx, query mapQuery, account
 					cells[id] = cell
 				}
 				cell.addPiece(piece, duration)
-				if quality != nil {
+				if quality != nil || worker != nil && !worker.rejected {
 					cellPiece := piece
 					cellPiece.mapFragment = sliceFragment(piece.mapFragment, lo, hi)
-					quality.add(id, cellPiece, duration)
+					if quality != nil {
+						quality.add(id, cellPiece, duration)
+					}
+					if worker != nil {
+						worker.add(id, cellPiece, duration)
+					}
 				}
 			})
 			if !query.paths {

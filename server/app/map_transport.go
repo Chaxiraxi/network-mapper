@@ -20,6 +20,7 @@ const maxViewportTiles = 64
 
 type mapTransportQuery struct {
 	includeExtent bool
+	compute       bool
 	known         map[mapCellID]string
 }
 
@@ -31,21 +32,32 @@ type mapTransportTile struct {
 
 type mapTileTransport struct {
 	TransportVersion int                `json:"transportVersion"`
+	Compute          string             `json:"compute,omitempty"`
+	InputVersion     int                `json:"inputVersion,omitempty"`
 	Tiles            []mapTransportTile `json:"tiles"`
 }
 
-func parseMapTransport(r *http.Request, q *mapQuery, personal bool) error {
+func parseMapTransport(r *http.Request, q *mapQuery, personal, allowCompute bool) error {
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return errors.New("paramètres de carte invalides")
 	}
 	if !values.Has("transport") {
+		if values.Has("compute") {
+			return errors.New("calcul local indisponible sans le transport par tuiles")
+		}
 		return nil
 	}
 	if len(values["transport"]) != 1 || values.Get("transport") != "tiles" {
 		return errors.New("transport cartographique invalide")
 	}
 	transport := &mapTransportQuery{}
+	if values.Has("compute") {
+		if !allowCompute || len(values["compute"]) != 1 || values.Get("compute") != "client" {
+			return errors.New("mode de calcul cartographique invalide")
+		}
+		transport.compute = true
+	}
 	if values.Has("includeExtent") {
 		v := values.Get("includeExtent")
 		if !personal || len(values["includeExtent"]) != 1 || v != "0" && v != "1" {
@@ -174,6 +186,11 @@ func stableTileNumbers(raw []byte) []byte {
 
 func buildMapTiles[T any](secret [32]byte, scope mapTransportScope, query *mapTransportQuery,
 	view []mercatorBox, cells []T, cellID func(T) string) (*mapTileTransport, error) {
+	return buildBudgetedMapTiles(secret, scope, query, view, cells, cellID, 0)
+}
+
+func buildBudgetedMapTiles[T any](secret [32]byte, scope mapTransportScope, query *mapTransportQuery,
+	view []mercatorBox, cells []T, cellID func(T) string, maxInputBytes int) (*mapTileTransport, error) {
 	buckets := make(map[mapCellID][]T)
 	zoom := mapTransportZoom(scope.Resolution, view)
 	for _, cell := range cells {
@@ -192,15 +209,27 @@ func buildMapTiles[T any](secret [32]byte, scope mapTransportScope, query *mapTr
 	if err != nil {
 		return nil, err
 	}
+	consumed := 0
 	for id, bucket := range buckets {
 		data, err := json.Marshal(bucket)
 		if err != nil {
 			return nil, err
 		}
+		if maxInputBytes > 0 {
+			consumed += len(data)
+			if consumed > maxInputBytes {
+				return nil, errWorkerInputTooLarge
+			}
+		}
 		key := hmac.New(sha256.New, secret[:])
 		_, _ = key.Write(scopeJSON)
 		_, _ = key.Write([]byte(id.String()))
-		_, _ = key.Write(stableTileNumbers(data))
+		if maxInputBytes > 0 {
+			// Temporal inputs are keyed at full wire precision.
+			_, _ = key.Write(data)
+		} else {
+			_, _ = key.Write(stableTileNumbers(data))
+		}
 		tile := mapTransportTile{ID: id.String(), Key: base64.RawURLEncoding.EncodeToString(key.Sum(nil))}
 		if query.known[id] != tile.Key {
 			tile.Cells = data

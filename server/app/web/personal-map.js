@@ -103,6 +103,7 @@ const personalMaps = (() => {
   function create({map, api, onError, onCommunityDenied, formatDuration}) {
     const element = id => document.getElementById(id);
     const filterForm = element('map-filters');
+    const deviceField = element('map-device-field');
     const indicator = element('map-indicator');
     const representation = element('map-representation');
     const showPaths = element('map-show-paths');
@@ -118,7 +119,7 @@ const personalMaps = (() => {
     let missingStyle = 'gray';
     let indicatorTouched = false;
     const deviceSummary = () => selectedDevices.size
-      ? selectedDevices.size + (selectedDevices.size === 1 ? ' appareil sélectionné' : ' appareils sélectionnés') : 'Tous les appareils';
+      ? selectedDevices.size + (selectedDevices.size === 1 ? ' appareil' : ' appareils') : 'Tous les appareils';
     function renderDevices(devices) {
       for (const id of selectedDevices) if (!devices.some(item => item.id === id)) selectedDevices.delete(id);
       device.replaceChildren();
@@ -258,6 +259,7 @@ const personalMaps = (() => {
 
     function clearSelection() {
       cancelCell();
+      element('zone-personal-chart').replaceChildren();
       const zone = zones.get(selected);
       if (zone) {
         zone.shape.closeTooltip();
@@ -304,7 +306,7 @@ const personalMaps = (() => {
         const previous = filters()?.toString();
         if (!data.indexing) catalogue = data;
         if (!community()) renderDevices(data.devices);
-        setOptions(operator, data.operators, 'Tous les opérateurs');
+        setOptions(operator, data.operators, 'Tous');
         if (community() && pendingOperator) {
           if (data.operators.some(option => option.id === pendingOperator)) operator.value = pendingOperator;
           pendingOperator = '';
@@ -350,26 +352,20 @@ const personalMaps = (() => {
     }
 
     function cached(view, resolution, filterKey) {
+      const zoom = map.getZoom();
+      const size = map.getSize();
       for (const [key, entry] of Array.from(cache).reverse()) {
-        if (entry.resolution !== resolution || entry.filterKey !== filterKey) continue;
+        if (entry.resolution !== resolution || entry.filterKey !== filterKey || entry.zoom !== zoom) continue;
         const covered = entry.data.transportVersion === 1
-          ? encloses(entry.bounds, view) && samePrivateView(entry.requestView, view) : encloses(entry.bounds, view);
+          ? entry.size.equals(size) && entry.bounds[0] <= view[0] && entry.bounds[1] <= view[1]
+            && entry.bounds[2] >= view[2] && entry.bounds[3] >= view[3]
+          : encloses(entry.bounds, view);
         if (!covered) continue;
         cache.delete(key);
         cache.set(key, entry);
         return entry;
       }
       return null;
-    }
-
-    function samePrivateView(previous, view) {
-      const zoom = map.getZoom();
-      const nw = bounds => map.project([bounds[3], bounds[0]], zoom);
-      const se = bounds => map.project([bounds[1], bounds[2]], zoom);
-      const a = nw(previous).subtract(nw(view));
-      const b = se(previous).subtract(se(view));
-      // Leaflet can move its internal pixel origin by one pixel when restoring a view.
-      return Math.max(Math.abs(a.x), Math.abs(a.y), Math.abs(b.x), Math.abs(b.y)) <= 1.1;
     }
 
     async function requestViewport() {
@@ -380,8 +376,10 @@ const personalMaps = (() => {
       const key = params.toString();
       const shared = community();
       const view = shared ? viewport(map) : privateViewport(map);
-      const resolution = Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 3));
-      if (!shared && current?.filterKey === key && current.resolution === resolution && !current.data.indexing
+      const zoom = map.getZoom();
+      const size = map.getSize();
+      const resolution = Math.max(2, Math.min(22, Math.floor(zoom) + 3));
+      if (!shared && current?.filterKey === key && current.resolution === resolution && current.zoom === zoom && !current.data.indexing
           && current.view?.every((coordinate, index) => coordinate === view[index])) {
         paint(current);
         return;
@@ -403,8 +401,20 @@ const personalMaps = (() => {
       if (checkedExtent) params.set('includeExtent', '1');
       status.textContent = current ? 'Actualisation des zones…' : 'Chargement de la carte…';
       try {
-        const response = await (shared ? communityTiles : personalTiles).read((shared ? 'community/' : '') + 'map',
+        if (!shared) params.set('compute','client');
+        let response = await (shared ? communityTiles : personalTiles).read((shared ? 'community/' : '') + 'map',
           params, request.signal, key + '|' + resolution, shared ? publicCell : undefined);
+        if (!shared && response?.compute === 'client') {
+          try {
+            if (response.inputVersion !== 1) throw new Error('Format de calcul cartographique incompatible.');
+            const cells = await mapComputation.compute('zone', response.cells, request.signal);
+            response = {...response, cells};
+          } catch (error) {
+            if (error.name === 'AbortError') throw error;
+            params.delete('compute');
+            response = await personalTiles.read('map', params, request.signal, key + '|fallback|' + resolution);
+          }
+        }
         if (!visible() || moving || measureRequest !== request) return;
         measureRequest = null;
         if (!Array.isArray(response?.cells) || (!shared && (response.version !== 1 || !Array.isArray(response.paths)))) {
@@ -415,7 +425,7 @@ const personalMaps = (() => {
           if (revision !== undefined && data.revision !== revision) cache.clear();
           revision = data.revision;
         }
-        const entry = {data, resolution, filterKey: key, bounds, requestView: view, checkedExtent};
+        const entry = {data, resolution, zoom, size, filterKey: key, bounds, checkedExtent};
         if (!shared && !data.indexing) {
           cache.set(params.toString(), entry);
           if (cache.size > (response.transportVersion === 1 ? 6 : cacheLimit)) cache.delete(cache.keys().next().value);
@@ -636,6 +646,11 @@ const personalMaps = (() => {
         ].filter(Boolean).join(' ');
         return;
       }
+      if (zone.cell.chart) {
+        renderDevicesDetail(zone.cell.byDevice);
+        renderPersonalChart(zone.cell.chart);
+        return;
+      }
       zoneStatus.textContent = 'Chargement du détail par appareil…';
       const params = filters();
       params.set('cell', id);
@@ -649,7 +664,48 @@ const personalMaps = (() => {
           return;
         }
         if (qualityMode()) renderQuality(result.cell?.quality, result.cell?.observedMs, true);
-        for (const item of result.devices) {
+        renderDevicesDetail(result.devices);
+      } catch (error) {
+        if (cellRequest === request && error.name !== 'AbortError') onError(error, zoneStatus);
+      } finally {
+        if (cellRequest === request) cellRequest = null;
+      }
+    }
+
+    function renderPersonalChart(chart) {
+      const panel = document.createElement('details');
+      panel.className = 'score-method';
+      const title = document.createElement('summary');
+      title.textContent = 'Temps hors ligne par trajet';
+      const description = document.createElement('p');
+      description.textContent = chart.incidentCount === null ? 'Nombre de coupures indisponible.'
+        : formatCount.format(chart.incidentCount) + (chart.incidentCount === 1 ? ' coupure dans la zone.' : ' coupures dans la zone.');
+      const times = chart.incidentDurations;
+      if (times.length) {
+        const mid = Math.floor(times.length / 2);
+        const median = times.length % 2 ? times[mid] : (times[mid - 1] + times[mid]) / 2;
+        description.textContent += ' Durée médiane : ' + formatDuration(median)
+          + ' · 95e percentile : ' + formatDuration(times[Math.ceil(times.length * .95) - 1]) + '.';
+      }
+      const rows = document.createElement('ol');
+      if (chart.totalTrips > chart.trips.length) description.textContent += ' '
+        + formatCount.format(chart.trips.length) + ' trajets affichés sur ' + formatCount.format(chart.totalTrips) + '.';
+      for (const trip of chart.trips) {
+        const row = document.createElement('li');
+        row.textContent = formatDuration(trip.outageMs) + ' hors ligne sur ' + formatDuration(trip.observedMs) + ' ';
+        const bar = document.createElement('progress');
+        bar.max = trip.observedMs;
+        bar.value = trip.outageMs;
+        bar.setAttribute('aria-label', row.textContent.trim());
+        row.append(bar);
+        rows.append(row);
+      }
+      panel.append(title, description, rows);
+      element('zone-personal-chart').replaceChildren(panel);
+    }
+
+    function renderDevicesDetail(devices) {
+        for (const item of devices) {
           const row = document.createElement('li');
           const label = document.createElement('strong');
           label.textContent = item.label;
@@ -663,12 +719,7 @@ const personalMaps = (() => {
           row.append(label, detail);
           deviceList.append(row);
         }
-        zoneStatus.textContent = result.devices.length ? '' : 'Aucun appareil identifié dans cette zone.';
-      } catch (error) {
-        if (cellRequest === request && error.name !== 'AbortError') onError(error, zoneStatus);
-      } finally {
-        if (cellRequest === request) cellRequest = null;
-      }
+        zoneStatus.textContent = devices.length ? '' : 'Aucun appareil identifié dans cette zone.';
     }
 
     function suspendRequests() {
@@ -684,6 +735,7 @@ const personalMaps = (() => {
       shown = next;
       showIndicator();
       if (!visible()) {
+        deviceField.open = false;
         suspendRequests();
         clearLayers();
       } else {
@@ -760,7 +812,7 @@ const personalMaps = (() => {
       shownRepresentation = representation.value;
       catalogue = shared ? null : personalCatalogue;
       if (!shared && catalogue) renderDevices(catalogue.devices);
-      setOptions(operator, catalogue?.operators || [], 'Tous les opérateurs');
+      setOptions(operator, catalogue?.operators || [], 'Tous');
       for (const [i, field] of fields.entries()) field.value = shared ? '' : savedPersonal?.[i] || '';
       element('map-device-field').hidden = shared;
       const quality = indicator.querySelector('option[value="quality"]');
@@ -797,7 +849,7 @@ const personalMaps = (() => {
       if (paused) {
         communityTiles.clear();
         pendingOperator = operator.value || pendingOperator;
-        setOptions(operator, [], 'Tous les opérateurs');
+        setOptions(operator, [], 'Tous');
         status.textContent = '';
       } else if (visible()) {
         loadFilters();
@@ -807,8 +859,19 @@ const personalMaps = (() => {
 
     const changeZone = () => selectCell(selector.value);
     const submit = event => event.preventDefault();
+    function closeDevicesOnEscape(event) {
+      if (event.key !== 'Escape' || !deviceField.open) return;
+      event.preventDefault();
+      deviceField.open = false;
+      deviceField.querySelector('summary').focus();
+    }
+    function closeDevicesOutside(event) {
+      if (deviceField.open && !deviceField.contains(event.target)) deviceField.open = false;
+    }
     filterForm.addEventListener('change', changeFilters);
     filterForm.addEventListener('submit', submit);
+    filterForm.addEventListener('keydown', closeDevicesOnEscape);
+    document.addEventListener('pointerdown', closeDevicesOutside);
     selector.addEventListener('change', changeZone);
     window.addEventListener('networkmapper-themechange', recolor);
     map.on('movestart zoomstart', onMoveStart);
@@ -841,12 +904,14 @@ const personalMaps = (() => {
       renderDevices([]);
       element('map-device-field').open = false;
       element('map-device-message').textContent = '';
-      setOptions(operator, [], 'Tous les opérateurs');
+      setOptions(operator, [], 'Tous');
       element('map-date-range').hidden = true;
       filterStatus.hidden = true;
       filterForm.removeEventListener('change', changeFilters);
       device.removeEventListener('change', chooseDevices);
       filterForm.removeEventListener('submit', submit);
+      filterForm.removeEventListener('keydown', closeDevicesOnEscape);
+      document.removeEventListener('pointerdown', closeDevicesOutside);
       selector.removeEventListener('change', changeZone);
       window.removeEventListener('networkmapper-themechange', recolor);
       map.off('movestart zoomstart', onMoveStart);

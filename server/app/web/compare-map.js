@@ -53,6 +53,8 @@ const comparisonMaps = (() => {
   function create({map, api, onError, onDenied, formatDuration}) {
     const element = id => document.getElementById(id);
     const settings = element('compare-filters');
+    const panel = settings.closest('.map-panel');
+    let awaitingPrivateAction = false;
     const representation = element('compare-representation');
     let shownRepresentation = representation.value;
     let heatSamples = new Map();
@@ -98,21 +100,28 @@ const comparisonMaps = (() => {
       const devices = catalogue?.devices || [];
       const community = canUseCommunity();
       const previous = reference.value;
-      reference.replaceChildren(new Option('Autre appareil personnel', 'personal'));
+      reference.replaceChildren(new Option('Appareil privé', 'personal'));
       if (community) reference.add(new Option('Communauté', 'community'));
       const others = devices.filter(option => option.id !== device.value);
       const previousDevice = otherDevice.value;
-      setOptions(otherDevice, others, 'Sans référence personnelle');
+      setOptions(otherDevice, others, 'Sans référence');
       if (!otherDevice.value && others.length && (defaultChoice || previousDevice)) otherDevice.value = others[0].id;
       if (community && (previous === 'community' || (defaultChoice && others.length === 0))) {
         reference.value = 'community';
       }
-      element('compare-reference-device-field').hidden = isCommunity();
+      reflectReference();
+    }
+
+    function reflectReference() {
+      const shared = isCommunity();
+      element('compare-reference-device-field').hidden = shared;
+      element('compare-independent-note').hidden = !shared;
     }
 
     async function fetchCatalogue() {
-      if (!visible() || catalogue || facetRequest) return;
+      if (!visible() || catalogue || facetRequest || awaitingPrivateAction) return;
       feedback.textContent = 'Chargement des appareils et opérateurs…';
+      resetSummary(true);
       const request = new AbortController();
       facetRequest = request;
       try {
@@ -122,11 +131,14 @@ const comparisonMaps = (() => {
         catalogue = {...response, devices: distinguishDevices(response.devices)};
         setOptions(device, catalogue.devices, 'Choisir un téléphone', device.value || catalogue.devices[0]?.id);
         if (!device.value && catalogue.devices.length) device.value = catalogue.devices[0].id;
-        setOptions(operator, catalogue.operators, 'Tous les opérateurs');
+        setOptions(operator, catalogue.operators, 'Tous');
         restoreReference(true);
         fetchViewport();
       } catch (error) {
-        if (facetRequest === request && !request.signal.aborted) onError(error, feedback);
+        if (facetRequest === request && !request.signal.aborted) {
+          resetSummary(false);
+          onError(error, feedback);
+        }
       } finally {
         if (facetRequest === request) facetRequest = null;
       }
@@ -172,6 +184,7 @@ const comparisonMaps = (() => {
     }
 
     function clearSelection() {
+      pinComparisonScroll();
       if (selected) {
         selected.shape.closeTooltip();
         selected.shape.setStyle(zoneStyle(selected.cell));
@@ -197,10 +210,8 @@ const comparisonMaps = (() => {
       zones.clear();
       selector.replaceChildren(new Option('Sélectionner une zone', ''));
       element('compare-zones').hidden = true;
-      element('compare-summary').hidden = true;
       element('compare-performance-method').hidden = true;
-      element('compare-summary-metrics').replaceChildren();
-      element('compare-summary-note').textContent = '';
+      resetSummary(false);
       element('compare-summary-context').replaceChildren();
       element('compare-summary-personal-diagnosis').replaceChildren();
       renderHypothesis('summary', null);
@@ -214,9 +225,10 @@ const comparisonMaps = (() => {
     function invalid() { return new Error('Les données de comparaison sont indisponibles.'); }
 
     async function fetchViewport() {
-      if (!visible() || moved || !catalogue) return;
+      if (!visible() || moved || !catalogue || awaitingPrivateAction) return;
       const params = query();
       if (!params) {
+        resetSummary(false);
         status.textContent = '';
         return;
       }
@@ -233,11 +245,24 @@ const comparisonMaps = (() => {
       const request = new AbortController();
       mapRequest = request;
       const shared = isCommunity();
+      resetSummary(true);
       status.textContent = zones.size ? 'Actualisation de la comparaison…' : 'Chargement de la comparaison…';
       try {
         const scope = new URLSearchParams(params);
         scope.delete('bbox');
-        const response = await tiles.read('compare/map', params, request.signal, scope.toString());
+        params.set('compute','client');
+        let response = await tiles.read('compare/map', params, request.signal, scope.toString());
+        if (response?.compute === 'client') {
+          try {
+            if (response.inputVersion !== 1) throw new Error('Format de calcul comparatif incompatible.');
+            response = await mapComputation.compute('comparison', response, request.signal);
+          } catch (error) {
+            if (error.name === 'AbortError' || request.signal.aborted) throw error;
+            params.delete('compute');
+            response = await tiles.read('compare/map', params, request.signal, scope.toString() + '|fallback');
+            if (response?.compute === 'client') throw invalid();
+          }
+        }
         if (mapRequest !== request || !visible() || moved) return;
         if (!response?.summary || !Array.isArray(response.cells)) throw invalid();
         const cells = response.cells.map(cell => comparisonCell(cell, shared));
@@ -261,20 +286,23 @@ const comparisonMaps = (() => {
 
     function queue() {
       selector.disabled = true;
+      if (awaitingPrivateAction) return;
+      resetSummary(Boolean(catalogue && device.value));
       clearTimeout(timer);
       timer = setTimeout(fetchViewport, settleMs);
     }
 
     function change(event) {
+      awaitingPrivateAction = false;
       if (event.target === representation) {
         const before = shownRepresentation;
         shownRepresentation = representation.value;
         element('compare-representation-note').textContent = shownRepresentation === 'hex' ? 'Zones hexagonales'
           : shownRepresentation === 'heat' ? 'Chaleur lissée entre zones comparables. Écart exact à la sélection.' : 'Zones carrées';
-        if (before !== 'hex' && shownRepresentation !== 'hex') { recolor(); return; }
+        if (before !== 'hex' && shownRepresentation !== 'hex' && currentSummary) { recolor(); return; }
       }
       if (event.target === device) restoreReference();
-      element('compare-reference-device-field').hidden = isCommunity();
+      reflectReference();
       cancelMap();
       clearMap();
       status.textContent = '';
@@ -283,11 +311,12 @@ const comparisonMaps = (() => {
 
     function startMove() {
       if (!visible()) return;
+      awaitingPrivateAction = false;
       moved = true;
       selector.disabled = true;
       cancelMap();
       clearSelection();
-      element('compare-summary').hidden = true;
+      resetSummary(Boolean(catalogue && device.value));
       element('compare-summary-context').replaceChildren();
       element('compare-summary-personal-diagnosis').replaceChildren();
       renderHypothesis('summary', null);
@@ -362,13 +391,18 @@ const comparisonMaps = (() => {
       element('compare-zones').hidden = !zones.size;
     }
 
-    function metric(parent, label, value, id) {
+    function metric(parent, label, value, id, note) {
       const group = document.createElement('div');
       const title = document.createElement('dt');
       const result = document.createElement('dd');
       title.textContent = label;
       result.textContent = value;
       if (id) result.id = id;
+      if (note) {
+        const detail = document.createElement('small');
+        detail.textContent = note;
+        result.append(document.createElement('br'), detail);
+      }
       group.append(title, result);
       parent.append(group);
     }
@@ -378,9 +412,9 @@ const comparisonMaps = (() => {
       const comparable = values.comparableMs > 0;
       const duration = value => Number.isFinite(value) ? formatDuration(value).replace(/ (?=\S+$)/, '\u00a0') : '—';
       const quality = values.quality;
-      const qualityScore = Number.isFinite(quality?.score) ? number.format(quality.score) + '/100'
-        + (quality.partial ? ' · Partielle' : '') + (quality.estimated ? ' · Débit estimé' : '') : 'Non calculable';
-      metric(container, 'Qualité absolue', qualityScore, 'compare-' + context + '-quality-score');
+      const qualityScore = Number.isFinite(quality?.score) ? number.format(quality.score) + '/100' : 'Non calculable';
+      const qualityNote = [quality?.partial && 'Partielle', quality?.estimated && 'Débit estimé'].filter(Boolean).join(' · ');
+      metric(container, 'Qualité absolue', qualityScore, 'compare-' + context + '-quality-score', qualityNote);
       const score = values.performancePercentile;
       metric(container, 'Performance relative communautaire', Number.isFinite(score) ? number.format(score) + '/100' : 'Non calculable',
         'compare-' + context + '-performance-score');
@@ -394,13 +428,15 @@ const comparisonMaps = (() => {
       metric(container, 'Temps comparable', values.observedMs > 0
         ? percent.format(comparable ? values.comparableMs / values.observedMs : 0) + ' · '
           + duration(comparable ? values.comparableMs : 0) + ' sur ' + duration(values.observedMs) : '—');
+      const extra = context === 'summary' ? element('compare-summary-secondary') : container;
+      if (context === 'summary') extra.hidden = !comparable;
       if (!comparable) return;
-      metric(container, 'Écart de temps hors ligne', signed(difference(values), 'points'));
-      metric(container, 'Écart par heure comparable', signed(comparable ? values.excessMinutesPerHour : null, 'min/h'));
-      metric(container, 'Temps coupé réel / attendu · part comparable', comparable
+      metric(extra, 'Écart de temps hors ligne', signed(difference(values), 'points'));
+      metric(extra, 'Écart par heure comparable', signed(values.excessMinutesPerHour, 'min/h'));
+      metric(extra, 'Temps coupé réel / attendu · part comparable', comparable
         ? duration(values.comparableOutageMs) + ' / ' + duration(values.expectedOutageMs) : '—');
       const excess = values.excessOutageMs;
-      metric(container, 'Différence de temps coupé · part comparable', comparable && Number.isFinite(excess)
+      metric(extra, 'Différence de temps coupé · part comparable', comparable && Number.isFinite(excess)
         ? (excess > 0 ? '+\u00a0' : excess < 0 ? '−\u00a0' : '') + duration(Math.abs(excess)) : '—');
     }
 
@@ -471,14 +507,34 @@ const comparisonMaps = (() => {
       return parts.join(' ');
     }
 
+    function pinComparisonScroll() {
+      if (!active || !shown) return;
+      const mapRect = map.getContainer().getBoundingClientRect();
+      if (mapRect.top >= window.innerHeight || mapRect.bottom <= 0) return;
+      // Clearing details below the map must not shorten the document under a scrolled viewport.
+      const floor = window.scrollY > 0 ? window.innerHeight - panel.getBoundingClientRect().top : 0;
+      panel.style.minHeight = floor > 0 ? Math.ceil(floor) + 'px' : '';
+    }
+
+    function resetSummary(busy) {
+      pinComparisonScroll();
+      const metrics = element('compare-summary-metrics');
+      metricBlock(metrics, {}, 'summary');
+      for (const value of metrics.querySelectorAll('dd')) value.textContent = '—';
+      element('compare-summary').setAttribute('aria-busy', String(busy));
+      element('compare-summary-note').textContent = '';
+      element('compare-summary-secondary').replaceChildren();
+      element('compare-summary-secondary').hidden = true;
+    }
+
     function renderSummary(values) {
-      const summary = element('compare-summary');
+      element('compare-summary-secondary').replaceChildren();
       metricBlock(element('compare-summary-metrics'), values, 'summary');
       element('compare-summary-note').textContent = contextNote(values);
       renderReferenceGroups(element('compare-summary-context'), values);
       renderPersonalDiagnosis('summary', values);
       renderHypothesis('summary', values.hypothesis);
-      summary.hidden = false;
+      element('compare-summary').setAttribute('aria-busy', 'false');
       element('compare-performance-method').hidden = !isCommunity();
       status.textContent = zones.size ? zones.size + (zones.size === 1 ? ' zone visible' : ' zones visibles')
         : 'Aucune zone de comparaison dans cette vue.';
@@ -682,6 +738,7 @@ const comparisonMaps = (() => {
       facetRequest?.abort();
       facetRequest = null;
       clearMap();
+      if (!active || !shown) panel.style.minHeight = '';
     }
 
     function setVisible(next) {
@@ -702,11 +759,14 @@ const comparisonMaps = (() => {
         return;
       }
       if (!allowed && wasCommunity) {
+        awaitingPrivateAction = true;
         paused = false;
         stop();
       }
       restoreReference();
-      if (active && visible() && wasCommunity && !isCommunity() && catalogue) fetchViewport();
+      if (active && wasCommunity && !isCommunity()) {
+        status.textContent = 'L’accès communautaire a pris fin. Modifiez un filtre ou déplacez la carte pour consulter vos mesures personnelles.';
+      }
     }
 
     function pauseCommunity(next) {
@@ -724,15 +784,18 @@ const comparisonMaps = (() => {
     function enter(workspaceVisible) {
       if (active) return;
       active = true;
+      awaitingPrivateAction = false;
       shown = workspaceVisible;
       paused = false;
       catalogue = null;
       resetPeriod();
       setOptions(device, [], 'Choisir un téléphone');
-      setOptions(operator, [], 'Tous les opérateurs');
+      setOptions(operator, [], 'Tous');
       restoreReference();
       feedback.textContent = '';
       status.textContent = '';
+      element('compare-summary-extra').hidden = false;
+      resetSummary(true);
       fetchCatalogue();
     }
 
@@ -741,14 +804,15 @@ const comparisonMaps = (() => {
       shown = false;
       catalogue = null;
       stop();
+      element('compare-summary-extra').hidden = true;
       setOptions(device, [], 'Choisir un téléphone');
-      setOptions(operator, [], 'Tous les opérateurs');
+      setOptions(operator, [], 'Tous');
       restoreReference();
       feedback.textContent = '';
     }
 
     function refresh() {
-      if (!visible()) return;
+      if (!visible() || awaitingPrivateAction) return;
       stop();
       catalogue = null;
       fetchCatalogue();

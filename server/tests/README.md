@@ -47,6 +47,7 @@ Rejouer la commande avec une seule de ces variables d’environnement à la fois
 - `MAP_PREF_MANUAL=1` vérifie qu’un changement manuel d’indicateur reste prioritaire sur les préférences reçues entre-temps.
 - `MAP_PREF_TRIP=1` ouvre un trajet avant l’arrivée des préférences et vérifie l’indicateur au retour.
 - `MAP_PREF_SAME=1` vérifie que la réception d’un indicateur déjà sélectionné ne déclenche pas de requête cartographique supplémentaire.
+- `MAP_PREF_RETURN=1` vérifie, avec le calcul par Worker et une vue fictive à 47.2, 8.75, zoom 13, que le retour dans une emprise couverte utilise le cache et qu’un déplacement de quatre pixels demande une nouvelle vue.
 
 ## Suspension et fermeture de la carte
 
@@ -91,6 +92,27 @@ python -B server/tests/map-tile-parity.py --ca 'C:\chemin\hors-depot\localhost.p
 ```
 
 Le contrôle couvre la vue initiale, le zoom, le déplacement, le retour et les indicateurs de qualité, puis les tracés, l’antiméridien, une emprise étroite, une copie du monde décalée de 360° et un filtre sans données. Pour chaque ligne, les premières valeurs sont celles de l’API historique et les secondes celles de la version par tuiles. Le contrôle ne publie ni identifiants d’appareil ni trajectoires. Ce passage unique sert à détecter une régression. Le protocole Go mesure la charge du serveur sur plusieurs passages.
+
+## Calcul des cartes dans le navigateur
+
+Depuis la racine du dépôt, avec Python 3.10+, Node.js 22+ et Brave, exécuter ces tests sans accès à Internet.
+
+```sh
+node server/tests/map-math-independent.cjs
+python -B server/tests/map-math-oracle.py
+node server/tests/map-worker-independent.cjs
+```
+
+Le second test construit les résultats attendus **avant** l’encodage des intervalles pour le
+navigateur. Ses jeux synthétiques reproductibles couvrent 3 762 notes, 1 008 comparaisons
+et 1 250 cellules. Ils contrôlent notamment les durées fractionnaires, les coupures à cheval sur
+plusieurs portions, les trajets sans appareil, les deux moyennes et les débits estimés.
+Les millisecondes affichées doivent correspondre exactement. Les taux et scores gardent leur
+précision avant cet arrondi.
+
+Le dernier test démarre un serveur HTTP local et un profil Brave temporaire. Il exécute le Worker réel, puis teste l'absence de Worker, une panne et une réponse tardive après annulation. `BROWSER_PATH` permet de choisir un navigateur Chromium. Par défaut, le test utilise Brave sous Windows. Aucun compte, trajet réel ni service distant ne sont utilisés.
+
+Pour vérifier la stabilité des filtres et de la synthèse pendant les chargements, erreurs et réponses tardives, exécuter `node server/tests/map-layout-independent.cjs`. Le test simule également une révocation et contrôle les largeurs 320 à 1920 pixels en clair et sombre. `NM_CAPTURE_DIR` peut désigner un dossier existant hors dépôt pour conserver les captures fictives.
 
 ## Hexagones
 

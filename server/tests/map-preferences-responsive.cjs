@@ -87,6 +87,14 @@ const api = http.createServer((req,res) => {
       const query=Object.fromEntries(url.searchParams);
       calls.push({...query,deviceIds:url.searchParams.getAll('deviceId')});
       const rate=query.operator==='slow' ? .81 : query.operator==='fast' ? .23 : cell.rate;
+      if (process.env.MAP_PREF_RETURN === '1') {
+        const input={quality:false,incidentsComplete:true,incidents:[],
+          pieces:[['trip-a','device-a',0,3500,3500,0],['trip-a','device-a',3500,4000,500,1]],
+          labels:[['device-a','Téléphone A']],metrics:[]};
+        return setTimeout(() => send({version:1,revision:1,indexing:false,resolution:+query.resolution,
+          extent:bounds,compute:'client',inputVersion:1,transportVersion:1,
+          tiles:[{id:'7/125/88',key:'A'.repeat(43),cells:[{id,bounds:[8.73,47.19,8.77,47.21],input}]}],paths:[],pathsTruncated:false}),25);
+      }
       return setTimeout(() => send({version:1,revision:1,indexing:false,resolution:+query.resolution,
         extent:bounds,cells:[{...cell,rate}],paths:[{uuid,segments:[{state:'observed',coordinates:[[46.75,8.05],[46.8,8.1]]}]}],pathsTruncated:false}),
         query.operator==='slow' ? 760 : 25);
@@ -137,11 +145,39 @@ async function until(f, label, timeout=9000) {
     const check=async (script,label)=>until(()=>ev(script),label);
     const update=(id,value)=>ev(`{const input=document.querySelector('${id}');input.value='${value}';input.dispatchEvent(new Event('change',{bubbles:true}));}`);
     await cdp('Runtime.enable');await cdp('Network.enable');
+    if (process.env.MAP_PREF_RETURN === '1') {
+      await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
+    }
     await cdp('Network.setBlockedURLs',{urls:['https://tile.openstreetmap.org/*']});
     await cdp('Page.navigate',{url:'http://127.0.0.1:'+api.address().port});
     function click(id){return ev("document.querySelector('"+id+"').click()");}
     await check("document.querySelector('#zone-select')?.options.length>1",'Default map visible');
     await until(()=>typeof releasePreferencesGet==='function','Preferences GET reached server');
+    if (process.env.MAP_PREF_RETURN === '1') {
+      releasePreferencesGet();
+      await check("!document.querySelector('#zone-select').disabled",'Initial viewport settled');
+      const beforeCenter=calls.length;
+      await ev('map.setView([47.2,8.75],13,{animate:false});true');
+      await until(()=>calls.length>beforeCenter,'Target viewport requested');
+      await check("!document.querySelector('#zone-select').disabled",'Target viewport settled');
+      const original=await ev('[map.getCenter().lat,map.getCenter().lng,map.getZoom()]');
+      const requested=calls.at(-1).bbox.split(',').map(Number);
+      const beforePan=calls.length;
+      await ev('map.panBy([120,0],{animate:false});true');
+      await until(()=>calls.length>beforePan,'Changed viewport requested');
+      await check("!document.querySelector('#zone-select').disabled",'Changed viewport settled');
+      const beforeReturn=calls.length;
+      await ev(`map.setView([${original[0]},${original[1]}],${original[2]},{animate:false});true`);
+      await pause(500); // Allow the 180 ms viewport debounce to elapse.
+      assert.equal(calls.length,beforeReturn,'Covered return must not request data again');
+      const actual=await ev(`(()=>{const b=map.getBounds();return [b.getWest(),b.getSouth(),b.getEast(),b.getNorth()]})()`);
+      assert.ok(requested[0]<=actual[0] && requested[1]<=actual[1] && requested[2]>=actual[2] && requested[3]>=actual[3],
+        'The cached data must cover the returned viewport');
+      await ev('map.panBy([4,0],{animate:false});true');
+      await until(()=>calls.length>beforeReturn,'A four-pixel pan must revalidate the viewport');
+      console.log('PASS Worker tile return at 47.2,8.75,z13 and viewport coverage.');
+      return;
+    }
     if (process.env.MAP_PREF_SAME === '1') {
       await check("!document.querySelector('#zone-select').disabled && document.querySelector('#map-status').textContent.includes('zone')",'Initial viewport settled');
       const before=calls.filter(call=>!call.shared).length;
