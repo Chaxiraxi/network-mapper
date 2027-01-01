@@ -14,7 +14,7 @@
   <script defer src="./assets/itineraries.js?v=0.10.2"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
   <script defer src="./assets/personal-map.js?v=0.10.2"></script>
-  <script defer src="./assets/compare-map.js?v=0.7.2"></script>
+  <script defer src="./assets/compare-map.js?v=0.10.4"></script>
   <script defer src="./assets/community.js?v=0.10.3"></script>
   <script defer src="./assets/portability.js?v=0.8.3"></script>
   <script defer src="./assets/registration.js?v=0.9.0"></script>
@@ -125,6 +125,7 @@
             <h2 id="compare-summary-title">Synthèse des zones cartographiées</h2>
             <dl id="compare-summary-metrics" class="metrics compare-metrics"></dl>
             <p id="compare-summary-note" class="muted"></p>
+            <div id="compare-summary-context"></div>
             <aside id="compare-summary-hypothesis" class="compare-hypothesis" hidden></aside>
           </section>
         </section>
@@ -201,6 +202,7 @@
           <summary>Comment la performance relative est calculée</summary>
           <p>Dans chaque portion comparable, la note compte les appareils d’autres comptes avec un taux de coupure plus élevé et la moitié de ceux à taux égal. Elle pondère ces résultats par le temps comparable du téléphone.</p>
           <p>Plus la note est élevée, mieux le téléphone se situe. Si tous les taux sont égaux, elle vaut 50/100. Sans référence indépendante suffisante, elle est non calculable.</p>
+          <p>Les portions comparables partagent une zone, un opérateur, un créneau de quatre heures UTC et un contexte de déplacement. En mouvement, il faut un sens fiable. La comparaison tient compte du passage dans la zone lorsque les données le permettent. Les autres réseaux donnent uniquement un contexte. Les hypothèses portent sur les 90 derniers jours.</p>
         </details>
         <section id="zone-panel" class="zone-panel" aria-labelledby="zone-title" hidden>
           <div class="zone-head">

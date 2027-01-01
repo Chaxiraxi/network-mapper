@@ -332,6 +332,12 @@ func (f mapFragment) clip(box mercatorBox, from, to float64) (mapFragment, bool)
 }
 
 func (f mapFragment) splitCells(z int, visit func(mapCellID, float64)) {
+	f.visitCellRanges(z, func(id mapCellID, lo, hi float64) {
+		visit(id, (f.end-f.start)*(hi-lo))
+	})
+}
+
+func (f mapFragment) visitCellRanges(z int, visit func(mapCellID, float64, float64)) {
 	subdivisions := 1 << z
 	n := float64(subdivisions)
 	cuts := []float64{0, 1}
@@ -352,7 +358,7 @@ func (f mapFragment) splitCells(z int, visit func(mapCellID, float64)) {
 		}
 		center := interpolateMap(f.a, f.b, (lo+hi)/2)
 		cell := mapCellID{z, min(max(0, int(center.x*n)), subdivisions-1), min(max(0, int(center.y*n)), subdivisions-1)}
-		visit(cell, (f.end-f.start)*(hi-lo))
+		visit(cell, lo, hi)
 	}
 }
 

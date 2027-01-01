@@ -2,6 +2,7 @@ package ch.chaxiraxi.networkmapper;
 
 import android.Manifest;
 import androidx.appcompat.app.AlertDialog;
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
@@ -35,6 +36,7 @@ import android.widget.Spinner;
 import android.widget.ArrayAdapter;
 import android.widget.AdapterView;
 import android.widget.TextView;
+import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
 import org.json.JSONObject;
 import org.mapsforge.map.android.graphics.AndroidGraphicFactory;
@@ -67,6 +69,9 @@ public final class MainActivity extends AppCompatActivity {
     private final ExecutorService tripWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService mapWorker = Executors.newSingleThreadExecutor();
     private TripDetails tripDetails;
+    private final OnBackPressedCallback detailBack = new OnBackPressedCallback(false) {
+        @Override public void handleOnBackPressed() { historyPage(); }
+    };
     private boolean resumed;
     private long[] detailIds = new long[0];
     private String detailOperator;
@@ -81,6 +86,9 @@ public final class MainActivity extends AppCompatActivity {
     private ch.chaxiraxi.networkmapper.Settings settings;
     private TextView live;
     private Button recordingButton;
+    private Button liveTripButton;
+    private long activeTripId;
+    private final List<Button> navigationTabs = new ArrayList<>(3);
     private TextView cadenceDescription;
     private ScrollView scroll;
     private String page = "record";
@@ -163,17 +171,24 @@ public final class MainActivity extends AppCompatActivity {
         navigation.setPadding(dp(6), 0, dp(6), 0);
         String[] labels = {"Enregistrer", "Trajets", "Réglages"};
         Runnable[] actions = {this::recordPage, this::historyPage, this::settingsPage};
+        int[][] tabStates = {{android.R.attr.state_selected}, {}};
+        ColorStateList tabBackground = new ColorStateList(tabStates, new int[]{
+                getColor(R.color.nm_primary), getColor(R.color.nm_secondary_surface)});
+        ColorStateList tabText = new ColorStateList(tabStates, new int[]{
+                getColor(R.color.nm_on_primary), getColor(R.color.nm_on_secondary)});
         for (int i = 0; i < labels.length; i++) {
             Button button = new Button(this);
             button.setText(labels[i]);
             button.setTextSize(10);
             button.setAllCaps(false);
-            button.setBackgroundTintList(ColorStateList.valueOf(getColor(R.color.nm_secondary_surface)));
-            button.setTextColor(getColor(R.color.nm_on_secondary));
+            button.setBackgroundTintList(tabBackground);
+            button.setTextColor(tabText);
+            navigationTabs.add(button);
             final Runnable action = actions[i];
             button.setOnClickListener(v -> action.run());
             navigation.addView(button, new LinearLayout.LayoutParams(0, dp(50), 1));
         }
+        selectNavigationTab(restoredPage);
         root.addView(navigation);
         scroll = new ScrollView(this);
         scroll.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
@@ -184,6 +199,11 @@ public final class MainActivity extends AppCompatActivity {
         scroll.addView(body);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
+        getOnBackPressedDispatcher().addCallback(this, detailBack);
+        store.observeActiveSessionId().observe(this, id -> {
+            activeTripId = id == null ? 0 : id;
+            refreshRecordingButton();
+        });
         imports = new ViewModelProvider(this).get(TripImportModel.class);
         imports.state.observe(this, this::renderImport);
         account = AccountModel.get(getApplication());
@@ -245,7 +265,7 @@ public final class MainActivity extends AppCompatActivity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("restoreAssistant", pendingRestoreReattach || restoreDialog != null && restoreDialog.isShowing());
         state.putLongArray("exportSessions", exportSessionIds);
-        state.putString("page", page);
+        state.putString("page", pageGeneration.get() == 0 ? restoredPage : page);
         state.putLongArray("details", detailIds);
         state.putString("detailOperator", detailOperator);
         state.putString("detailTechnology", detailTechnology);
@@ -287,7 +307,10 @@ public final class MainActivity extends AppCompatActivity {
         selectedObservation = null;
         accountSettings = null;
         page = next;
+        selectNavigationTab(next);
+        detailBack.setEnabled(next.equals("details"));
         recordingButton = null;
+        liveTripButton = null;
         if (map != null) { map.destroy(); map = null; }
         body.removeAllViews();
         timelines.clear();
@@ -297,6 +320,24 @@ public final class MainActivity extends AppCompatActivity {
         transferResumeButton = null;
         resetScroll();
     }
+    private void selectNavigationTab(String destination) {
+        int selected;
+        switch (destination) {
+            case "history":
+            case "details":
+            case "deleting":
+                selected = 1;
+                break;
+            case "settings":
+            case "map-download":
+                selected = 2;
+                break;
+            default:
+                selected = 0;
+        }
+        for (int i = 0; i < navigationTabs.size(); i++) navigationTabs.get(i).setSelected(i == selected);
+    }
+
     private void resetScroll() {
         long generation = pageGeneration.get();
         scroll.requestFocus();
@@ -357,6 +398,8 @@ public final class MainActivity extends AppCompatActivity {
         live.setBackgroundColor(getColor(R.color.nm_surface));
         body.addView(live);
         recordingButton = button(getString(R.string.recording_start), () -> toggleRecording(false));
+        liveTripButton = button(getString(R.string.recording_view_active), this::openActiveTrip);
+        liveTripButton.setVisibility(View.GONE);
         PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
         if (!power.isIgnoringBatteryOptimizations(getPackageName())) {
             paragraph("Pour la mesure écran verrouillé, autorise l’activité en arrière-plan dans les réglages de batterie du téléphone.");
@@ -428,14 +471,38 @@ public final class MainActivity extends AppCompatActivity {
         if (recordingButton == null) return;
         boolean running = RecordingService.isRunning();
         String label = getString(running ? R.string.recording_stop : R.string.recording_start);
-        if (label.contentEquals(recordingButton.getText())) return;
+        if (!label.contentEquals(recordingButton.getText())) {
+            recordingButton.setText(label);
+            recordingButton.setBackgroundTintList(ColorStateList.valueOf(
+                    getColor(running ? R.color.nm_recording_stop : R.color.nm_primary)));
+            recordingButton.setTextColor(getColor(running ? R.color.nm_on_recording_stop : R.color.nm_on_primary));
+            recordingButton.setOnClickListener(view -> toggleRecording(running));
+            recordingButton.setEnabled(true);
+        }
+        boolean canOpen = canOpenActiveTrip(RecordingService.currentSessionId, activeTripId,
+                running && recordingButton.isEnabled());
+        liveTripButton.setVisibility(canOpen ? View.VISIBLE : View.GONE);
+    }
 
-        recordingButton.setText(label);
-        recordingButton.setBackgroundTintList(ColorStateList.valueOf(
-                getColor(running ? R.color.nm_recording_stop : R.color.nm_primary)));
-        recordingButton.setTextColor(getColor(running ? R.color.nm_on_recording_stop : R.color.nm_on_primary));
-        recordingButton.setOnClickListener(view -> toggleRecording(running));
-        recordingButton.setEnabled(true);
+    static boolean canOpenActiveTrip(long expectedId, long activeId, boolean stopEnabled) {
+        return stopEnabled && expectedId != 0 && expectedId == activeId;
+    }
+
+    private void openActiveTrip() {
+        long id = activeTripId;
+        long generation = pageGeneration.get();
+        io.execute(() -> {
+            long active = id == 0 ? 0 : store.activeSessionId();
+            postUi(() -> {
+                if (!resumed || generation != pageGeneration.get()) return;
+                if (RecordingService.currentSessionId == id && canOpenActiveTrip(id, active, recordingButton.isEnabled())) {
+                    showDetails(id, null, null);
+                } else {
+                    refreshRecordingButton();
+                    Toast.makeText(this, R.string.recording_trip_ended, Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
     }
 
     private void toggleRecording(boolean running) {
@@ -450,6 +517,7 @@ public final class MainActivity extends AppCompatActivity {
         try {
             startService(new Intent(this, RecordingService.class).setAction(RecordingService.ACTION_STOP));
             recordingButton.setEnabled(false);
+            refreshRecordingButton();
             handler.postDelayed(this::refreshLive, 700);
         } catch (RuntimeException error) { error(error); }
     }

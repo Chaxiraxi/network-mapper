@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.10.3 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.3`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.10.4 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.4`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -511,3 +511,65 @@ interface demande alors de consulter les seuils et de confirmer de nouveau.
 Un compte déjà actif conserve son accord. Les anciennes requêtes d’activation
 sans instantané restent acceptées pour compatibilité. La suspension et le
 retrait n’exigent aucun instantané.
+
+## Comparaison à conditions proches V0.10.4
+
+La durée comparable est déterminée pour chaque portion de la même cellule,
+sur le même opérateur identifié et dans le même créneau de quatre heures UTC.
+Une portion est découpée aux limites de cellule et de créneau. Le mouvement
+utilise le fragment GPS avant découpage, afin de conserver le sens quand
+seule une partie du fragment tombe dans la cellule. Les portions
+stationnaires se comparent entre elles. En mouvement, un sens est nécessaire
+et les quatre directions restent grossières. Les portions lentes ou dont le
+sens n’est pas déterminable entrent dans le temps sans contexte comparable.
+
+Pour les portions mobiles au même sens, le milieu de la portion doit tomber
+dans la même bande transversale de la cellule. La cellule peut avoir jusqu’à
+quatre bandes selon sa largeur, à raison d’environ 50 m au minimum par bande
+quand il y en a plusieurs. Ce filtre rapproche des portions locales, sans
+déduire le nom d’une voie ni utiliser un identifiant d’itinéraire entre
+comptes. Deux trajectoires proches peuvent encore être séparées par une
+borne de bande.
+
+La référence utilise un poids égal par appareil dans chaque contexte. Le
+temps attendu est ensuite pondéré par la durée comparable du sujet.
+L’écart, les points, les minutes par heure et le percentile utilisent ce
+même ensemble. La communauté exclut le compte du sujet avant de calculer
+chaque seuil de publication par comptes distincts. En privé, seul l’autre
+appareil choisi dans le même compte sert de référence. En l’absence de
+référence compatible, les durées observées et hors ligne restent affichées.
+`withoutMatchingContextMs` compte les portions au PLMN connu sans référence
+publiable à ces conditions. Le temps à opérateur inconnu est séparé.
+
+Les groupes chiffrés distinguent même modèle et même opérateur, autres
+modèles du même opérateur, même modèle sur d’autres réseaux et tous réseaux.
+Les groupes sur d’autres réseaux donnent la durée rapprochable et un taux
+de référence à titre informatif. Ils sont exclus du temps attendu, des
+écarts et du percentile principal. Tous réseaux exige une référence
+publiable dans les deux ensembles de réseaux. Les opérateurs contextuels
+affichent un taux pondéré par le temps du sujet.
+
+La confiance d’un groupe décrit le volume et la diversité de références,
+indépendamment d’une hypothèse. Elle est basse si moins de trois trajets
+ou deux jours soutiennent une portion, ou en communauté si moins de
+trois comptes distincts la soutiennent. Elle peut être élevée à partir de
+trois jours et six trajets (et de trois comptes en communauté).
+Le résumé garde le palier le plus prudent des portions retenues.
+Les hypothèses utilisent les mêmes rapprochements, et uniquement les
+mesures des 90 derniers jours dans la période demandée.
+
+Exemple de contrôle : sur 50 minutes observées, 40 sont comparables.
+Trente minutes donnent 3 minutes hors ligne contre 36 secondes attendues.
+Dix minutes donnent 2 minutes hors ligne contre 2 minutes attendues.
+Cela fait 5 minutes hors ligne contre 2 min 36 s attendues et un excès de
+2 min 24 s. Les dix minutes sans référence ne sont pas imputées à la
+comparaison.
+
+Sur une copie privée de 25 trajets et une référence de contrôle dérivée des
+projections dans cette copie, les temps médians par requête sont restés
+de l’ordre de 1,2 à 1,9 s selon le cadrage et la version (cinq requêtes
+chaudes par cadrage, conteneur limité à 0,75 cœur). Le nouveau filtre
+réduit la couverture comparable, particulièrement au zoom 19 dans ces
+cadrages. La base d’essai ne contient aucune référence communautaire réelle
+indépendante. Le contrôle mesure la baisse de couverture et le temps
+de réponse dans ce scénario.

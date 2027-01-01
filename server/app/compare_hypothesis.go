@@ -9,6 +9,7 @@ import (
 type hypothesisContext struct {
 	operator     string
 	slot, motion int
+	corridor     int
 }
 
 type hypothesisTarget struct {
@@ -114,14 +115,14 @@ func hypothesisContextFor(f comparisonObservation) hypothesisContext {
 		motion = 2 + int(math.Floor((math.Atan2(dy, dx)+math.Pi/4+2*math.Pi)/(math.Pi/2)))%4
 	}
 	t := time.UnixMilli(int64(f.start + (f.end-f.start)/2)).UTC()
-	return hypothesisContext{f.operator, t.Hour() / 4, motion}
+	return hypothesisContext{operator: f.operator, slot: t.Hour() / 4, motion: motion}
 }
 
-func (c *hypothesisCell) observe(f comparisonObservation, duration float64, reference bool) {
-	if f.operator == "unknown" {
+func (c *hypothesisCell) observeContext(f comparisonObservation, context hypothesisContext, reference, recurrence bool) {
+	if f.operator == "unknown" || context.motion == 1 {
 		return
 	}
-	context := hypothesisContextFor(f)
+	duration := f.end - f.start
 	if !reference {
 		key := hypothesisTarget{context, f.model}
 		if c.target == nil {
@@ -129,10 +130,16 @@ func (c *hypothesisCell) observe(f comparisonObservation, duration float64, refe
 		}
 		totals := c.target[key]
 		if totals == nil {
-			totals = &hypothesisPersonal{byTripDay: make(map[hypothesisPersonalKey]*comparisonTotals)}
+			totals = &hypothesisPersonal{}
 			c.target[key] = totals
 		}
 		totals.add(duration, f.outage)
+		if !recurrence {
+			return
+		}
+		if totals.byTripDay == nil {
+			totals.byTripDay = make(map[hypothesisPersonalKey]*comparisonTotals)
+		}
 		when := hypothesisPersonalKey{f.uuid, int64(f.start+(f.end-f.start)/2) / communityDayMs}
 		part := totals.byTripDay[when]
 		if part == nil {
@@ -184,10 +191,11 @@ func classifyHypothesis(target float64, same, other, sameElsewhere, allElsewhere
 	return hypothesisUndetermined
 }
 
-func (c *hypothesisCell) elsewhere(key hypothesisContext) map[string]*comparisonDevice {
+func (c *hypothesisCell) acrossNetworks(key hypothesisContext, includeSameNetwork bool) map[string]*comparisonDevice {
 	result := make(map[string]*comparisonDevice)
 	for context, devices := range c.reference {
-		if context.operator == key.operator || context.slot != key.slot || context.motion != key.motion {
+		if (!includeSameNetwork && context.operator == key.operator) || context.slot != key.slot ||
+			context.motion != key.motion || context.corridor != key.corridor {
 			continue
 		}
 		for id, device := range devices {
@@ -209,6 +217,10 @@ func (c *hypothesisCell) elsewhere(key hypothesisContext) map[string]*comparison
 		}
 	}
 	return result
+}
+
+func (c *hypothesisCell) elsewhere(key hypothesisContext) map[string]*comparisonDevice {
+	return c.acrossNetworks(key, false)
 }
 
 func (c *hypothesisCell) evidence(threshold int) hypothesisEvidence {

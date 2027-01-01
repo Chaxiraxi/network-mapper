@@ -2,6 +2,8 @@
     <string name="app_name">Network Mapper</string>
     <string name="recording_start">Démarrer l’enregistrement</string>
     <string name="recording_stop">Arrêter l’enregistrement</string>
+    <string name="recording_view_active">Voir le trajet en cours</string>
+    <string name="recording_trip_ended">L’enregistrement de ce trajet est terminé.</string>
     <string name="select_all">Tout sélectionner</string>
     <plurals name="selected_trips">
         <item quantity="one">%d trajet sélectionné</item>

@@ -36,13 +36,15 @@ const comparisonMaps = (() => {
   function compareMetrics(source, shared) {
     const {observedMs, outageMs, comparableMs, comparableOutageMs, expectedOutageMs, excessOutageMs,
       excessPoints, excessMinutesPerHour, coverage, lowReliability, nonComparableMs,
-      unknownOperatorMs, outageOnNonComparableMs, sameModel, otherModels, otherOperators} = source;
+      unknownOperatorMs, withoutMatchingContextMs, outageOnNonComparableMs, sameModel, otherModels,
+      sameModelOtherNetworks, allNetworks, otherOperators} = source;
     const relative = source.performancePercentile;
     const performancePercentile = shared && comparableMs > 0 && Number.isFinite(relative) && relative >= 0 && relative <= 100
       ? relative : null;
     return {observedMs, outageMs, comparableMs, comparableOutageMs, expectedOutageMs, excessOutageMs,
       excessPoints, excessMinutesPerHour, coverage, lowReliability, nonComparableMs, unknownOperatorMs,
-      outageOnNonComparableMs, sameModel, otherModels, otherOperators, performancePercentile,
+      withoutMatchingContextMs, outageOnNonComparableMs, sameModel, otherModels,
+      sameModelOtherNetworks, allNetworks, otherOperators, performancePercentile,
       hypothesis: shared && source.hypothesis?.recentOnly === true ? source.hypothesis : null};
   }
 
@@ -187,6 +189,7 @@ const comparisonMaps = (() => {
       element('compare-performance-method').hidden = true;
       element('compare-summary-metrics').replaceChildren();
       element('compare-summary-note').textContent = '';
+      element('compare-summary-context').replaceChildren();
       renderHypothesis('summary', null);
       currentKey = null;
       currentSummary = null;
@@ -356,6 +359,8 @@ const comparisonMaps = (() => {
           + (values.outageOnNonComparableMs > 0 ? ', dont ' + formatDuration(values.outageOnNonComparableMs) + ' sans Internet.' : '.'));
       }
       if (values.unknownOperatorMs > 0) parts.push('Opérateur inconnu pendant ' + formatDuration(values.unknownOperatorMs) + '.');
+      if (values.withoutMatchingContextMs > 0) parts.push('Opérateur connu, sans référence publiable dans les mêmes conditions pendant '
+        + formatDuration(values.withoutMatchingContextMs) + '.');
       if (isCommunity() && threshold > 0) {
         parts.push('Seuil de publication de la référence · ' + threshold + (threshold === 1 ? ' compte indépendant.' : ' comptes indépendants.'));
       }
@@ -366,6 +371,7 @@ const comparisonMaps = (() => {
       const summary = element('compare-summary');
       metricBlock(element('compare-summary-metrics'), values, 'summary');
       element('compare-summary-note').textContent = contextNote(values);
+      renderReferenceGroups(element('compare-summary-context'), values);
       renderHypothesis('summary', values.hypothesis);
       summary.hidden = false;
       element('compare-performance-method').hidden = !isCommunity();
@@ -493,19 +499,38 @@ const comparisonMaps = (() => {
       element('compare-diagnostic').hidden = false;
     }
 
+    function renderReferenceGroups(container, values) {
+      container.replaceChildren();
+      if (!isCommunity()) return;
+      const panel = document.createElement('details');
+      panel.className = 'score-method';
+      const heading = document.createElement('summary');
+      heading.textContent = 'Références par modèle et par réseau';
+      const list = document.createElement('dl');
+      list.className = 'metrics compare-context';
+      const groups = [
+        ['Même modèle · même opérateur', values.sameModel, false],
+        ['Autres modèles · même opérateur', values.otherModels, false],
+        ['Même modèle · autres opérateurs', values.sameModelOtherNetworks, true],
+        ['Tous modèles · tous réseaux', values.allNetworks, true],
+      ];
+      for (const [label, group, contextual] of groups) {
+        const informational = contextual || group?.informational === true;
+        const available = group?.comparableMs > 0 && Number.isFinite(group.referenceRate);
+        const facts = available ? [percent.format(group.referenceRate) + ' hors ligne',
+          formatDuration(group.comparableMs) + (informational ? ' de contexte' : ' comparables'),
+          'Confiance ' + (confidenceLabels.get(group.confidence) || 'non établie').toLowerCase()] : ['Référence non publiable'];
+        if (available && !informational && Number.isFinite(group.excessPoints)) facts.push(signed(group.excessPoints, 'points'));
+        metric(list, label + (informational ? ' · contexte uniquement' : ''), facts.join(' · '));
+      }
+      panel.append(heading, list);
+      container.append(panel);
+    }
+
     function detailsContext(values) {
       const container = element('compare-zone-context');
-      const groups = [['Même modèle · même opérateur', values.sameModel], ['Autres modèles · même opérateur', values.otherModels]];
-      const available = groups.filter(([, group]) => group?.comparableMs > 0);
-      if (available.length) {
-        const list = document.createElement('dl');
-        list.className = 'metrics compare-context';
-        for (const [label, group] of available) {
-          metric(list, label, signed(group.excessPoints, 'points') + ' · ' + formatDuration(group.comparableMs) + ' comparables');
-        }
-        container.append(list);
-      }
-      if (Array.isArray(values.otherOperators) && values.otherOperators.length) {
+      renderReferenceGroups(container, values);
+      if (isCommunity() && Array.isArray(values.otherOperators) && values.otherOperators.length) {
         const title = document.createElement('h3');
         title.textContent = 'Autres opérateurs · contexte uniquement';
         if (!(values.comparableMs > 0)) {
@@ -518,7 +543,7 @@ const comparisonMaps = (() => {
         for (const item of values.otherOperators) {
           const row = document.createElement('li');
           row.textContent = item.label + ' · ' + (Number.isFinite(item.rate) ? percent.format(item.rate) : 'Taux indisponible')
-            + ' · ' + formatDuration(item.observedMs) + ' observées';
+            + ' · ' + formatDuration(item.observedMs) + ' rapprochables pour ce téléphone';
           list.append(row);
         }
         container.append(list);

@@ -2,7 +2,7 @@
 
 # Network Mapper
 
-Network Mapper est une application Android qui enregistre la qualité de ta connexion mobile le long d’un trajet. Retrouve sur la carte les endroits où la connexion répond, ralentit ou se coupe.
+Network Mapper enregistre la qualité de ta connexion mobile le long d’un trajet. L’application Android fonctionne sans compte. Avec un compte, tu peux aussi retrouver tes trajets sur la [carte Web](https://netmap.chaxiraxi.ch), comparer tes appareils et repérer les itinéraires sur lesquels la connexion se coupe souvent.
 
 ## Installer l’application
 
@@ -19,8 +19,9 @@ Les captures utilisent des trajets et des mesures fictifs. Fond cartographique �
 ## Enregistrer un trajet
 
 1. Dans **Enregistrer**, autorise la localisation précise, les notifications et l’accès à l’état du téléphone pour obtenir les relevés disponibles. Pour les trajets écran verrouillé, règle la gestion de la batterie de l’application sur **Sans restriction** dans Android.
-2. Démarre l’enregistrement. Tu peux l’arrêter depuis l’application ou sa notification. Les relevés restent enregistrés sur le téléphone pendant les coupures Internet.
-3. Dans **Trajets**, ouvre la session pour consulter le résumé, le tracé coloré et les graphiques de connexion, latence, débit et signal radio. Le résumé s’affiche pendant la préparation du tracé et des graphiques. Les trajets terminés se rouvrent plus vite grâce au cache local.
+2. Démarre l’enregistrement. Les relevés restent sur le téléphone pendant les coupures Internet.
+3. Sous **Arrêter l’enregistrement**, touche **Voir le trajet en cours**. La fiche s’ouvre dans **Trajets** et actualise la carte et les statistiques au fil des mesures. Tu peux revenir à la liste ou à l’écran **Enregistrer** pendant la collecte.
+4. Arrête l’enregistrement depuis l’application ou sa notification. Dans **Trajets**, ouvre la session pour consulter le résumé, le tracé coloré et les graphiques de connexion, latence, débit et signal radio.
 
 L’application demande une position GPS et un relevé du réseau chaque seconde. Les sondes HTTPS passent par le réseau mobile toutes les **2 secondes**. Si un serveur de mesure est configuré, un cycle de débit montant et descendant est lancé toutes les **60 secondes** par défaut. Ces deux intervalles sont réglables et s’appliquent à partir du trajet suivant. Les tests de débit peuvent consommer beaucoup de données, y compris en itinérance.
 
@@ -41,16 +42,26 @@ Dans **Trajets**, choisis **Sélectionner des trajets**, coche les trajets souha
 
 L’import compare les UUID, y compris entre archives. **Écraser** remplace la version retenue, **Ignorer** la conserve et **Garder les deux** attribue un nouvel UUID à la copie. **Appliquer pour tous** étend la réponse aux doublons restants. L’application mémorise la case et redemande l’action à chaque import. **Annuler** abandonne tout le lot avant la première écriture. Le bilan indique les trajets importés et les erreurs par fichier.
 
-## Serveur de mesure
+## Compte, synchronisation et confidentialité
 
-L’API HTTPS du serveur de mesure est implémentée et opérationnelle. Pour lancer les tests de débit vers un serveur compatible, ouvre **Réglages → Serveur de mesure**, puis renseigne son adresse HTTPS et le jeton Bearer si le serveur en demande un. Le GPS, les relevés radio et les sondes vers les références publiques fonctionnent aussi sans serveur configuré.
+Dans **Réglages → Compte et serveur de mesure**, connecte-toi par identifiant et mot de passe ou avec un jeton personnel. Les tests de débit sont disponibles dès la connexion. Pour synchroniser les trajets, rattache le téléphone à un appareil du compte.
+
+- **Synchroniser tout** envoie les trajets clôturés absents du serveur et restaure les trajets manquants de cet appareil. Le serveur fait foi en cas de divergence.
+- La **synchronisation automatique** est facultative. Elle traite les nouveaux trajets et les changements du serveur en respectant les suppressions locales.
+- L’**Assistant de restauration** récupère les trajets manquants sur ce téléphone sans envoyer les autres. Pour supprimer définitivement un trajet synchronisé, supprime-le sur le Web. Les téléphones du compte appliquent la suppression à leur prochaine synchronisation.
+
+Le Web regroupe tous tes appareils. Dans **Itinéraires**, les noms des localités sont calculés sur le serveur. Tu peux renommer un itinéraire et retrouver le nom automatique en vidant ce champ.
+
+La participation communautaire est facultative. Elle couvre tes mesures admissibles sur le serveur, passées et futures. Les seuils peuvent changer et descendre jusqu’à un seul compte. Consulte-les dans **Paramètres → Personnel → Participation communautaire**. La [politique de confidentialité](https://netmap.chaxiraxi.ch/confidentialite) décrit les données traitées, les services contactés et les effets d’une suspension ou d’un retrait.
+
+## Serveur de mesure
 
 Le débit mesure le chemin complet entre le téléphone et le serveur. Les sondes publiques aident à distinguer une panne propre au serveur d’un problème plus général. La latence affichée est celle des requêtes HTTPS, et la précision des coupures dépend de la cadence des sondes.
 
-Le [contrat de l’API HTTPS v1](docs/nuc-api.md) reste la référence pour mettre en place un serveur compatible. Les trajets sont stockés sur le téléphone. La [sauvegarde multi-utilisateur](docs/future-session-sync-plan.md) reste une proposition pour une évolution future.
+Consulte le [contrat de mesure HTTPS](docs/nuc-api.md), le [guide du serveur](server/README.md) et le [guide de synchronisation et de restauration Android](docs/android-v02.md).
 
 ## Développement et vérification
 
 Le projet est écrit en Java et se compile avec le SDK Android 37. Depuis PowerShell, lance `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`, puis installe l’APK avec `adb install -r app/build/outputs/apk/debug/app-debug.apk`. L’installation par-dessus une version existante nécessite une signature compatible.
 
-Pour les tests instrumentés, compile avec `.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest`. Termine tout enregistrement en cours, installe les deux APK avec `adb install -r`, puis exécute `adb shell am instrument -w ch.chaxiraxi.networkmapper.test/androidx.test.runner.AndroidJUnitRunner`. Le Wi-Fi peut rester actif pour ADB pendant que les mesures empruntent la connexion mobile.
+Pour les tests instrumentés sur un téléphone contenant des trajets personnels, suis le [guide ADB de la variante de test isolée](docs/android-v01.md#vérification-adb-sur-un-téléphone). Les scénarios de synchronisation utilisent des comptes de test sur un serveur de développement. Le Wi-Fi peut rester actif pour ADB pendant que les mesures empruntent la connexion mobile.

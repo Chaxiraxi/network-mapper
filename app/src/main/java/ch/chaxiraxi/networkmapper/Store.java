@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.SystemClock;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.lifecycle.LiveData;
 import androidx.room.*;
 import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
@@ -93,6 +94,8 @@ public final class Store {
         Session active = database.dao().active();
         return active == null ? 0 : active.id;
     }
+
+    LiveData<Long> observeActiveSessionId() { return database.dao().observeActiveSessionId(); }
 
     public synchronized void add(long sessionId, String kind, JSONObject data) {
         if (sessionId <= 0) return;
@@ -322,6 +325,8 @@ public final class Store {
         @Insert long insertSession(Session session);
         @Insert void insertEvent(Event event);
         @Query("SELECT * FROM sessions WHERE status = 'active' ORDER BY id DESC LIMIT 1") @Nullable Session active();
+        @Query("SELECT id FROM sessions WHERE status = 'active' ORDER BY id DESC LIMIT 1")
+        LiveData<Long> observeActiveSessionId();
         @Query("SELECT * FROM sessions ORDER BY id DESC") List<Session> sessions();
         @Query("SELECT * FROM sessions WHERE id = :sessionId") @Nullable Session session(long sessionId);
         @Query("SELECT * FROM sessions WHERE uuid = :uuid") @Nullable Session sessionByUuid(String uuid);

@@ -81,11 +81,8 @@ func (t *comparisonTotals) add(duration float64, outage bool) {
 
 type comparisonObservation struct {
 	account, uuid, device, model, operator string
+	motion                                 int
 	mapFragment
-}
-
-type comparisonTargetKey struct {
-	operator, model string
 }
 
 type comparisonDevice struct {
@@ -104,20 +101,23 @@ func (d *comparisonDevice) observe(f comparisonObservation, duration float64) {
 }
 
 type comparisonCellData struct {
-	target     map[comparisonTargetKey]*comparisonTotals
-	baselines  map[string]map[string]*comparisonDevice
-	trips      map[string]bool
-	hypothesis hypothesisCell
+	comparisonTotals
+	unknownOperator float64
+	trips           map[string]bool
+	matching        hypothesisCell
+	hypothesis      hypothesisCell
 }
 
 type comparisonBaseline struct {
 	rate           float64
 	lowReliability bool
+	confidence     int
 }
 
 func compareBaseline(devices map[string]*comparisonDevice, threshold int, community bool,
 	include func(*comparisonDevice) bool) (comparisonBaseline, bool) {
 	accounts := make(map[string]struct{})
+	days := make(map[int64]struct{})
 	trips := 0
 	sum := 0.0
 	count := 0
@@ -126,6 +126,9 @@ func compareBaseline(devices map[string]*comparisonDevice, threshold int, commun
 			continue
 		}
 		accounts[device.account] = struct{}{}
+		for day := range device.hypothesisDays {
+			days[day] = struct{}{}
+		}
 		trips += len(device.trips)
 		sum += device.outage / device.observed
 		count++
@@ -133,52 +136,92 @@ func compareBaseline(devices map[string]*comparisonDevice, threshold int, commun
 	if len(accounts) < threshold {
 		return comparisonBaseline{}, false
 	}
-	return comparisonBaseline{sum / float64(count), trips < 3 || (community && len(accounts) < 3)}, true
+	lowReliability := trips < 3 || (community && len(accounts) < 3)
+	confidence := 1
+	if !lowReliability && len(days) >= 2 {
+		confidence = 2
+		if len(days) >= 3 && trips >= 6 && (!community || len(accounts) >= 3) {
+			confidence = 3
+		}
+	}
+	return comparisonBaseline{sum / float64(count), lowReliability, confidence}, true
 }
 
 func anyComparisonDevice(*comparisonDevice) bool { return true }
 
 type comparisonGroup struct {
 	comparable, actual, expected float64
+	percentileSum, percentileMs  float64
+	confidence                   int
 }
 
-func (g *comparisonGroup) add(target *comparisonTotals, rate float64) {
+func (g *comparisonGroup) add(target *comparisonTotals, baseline comparisonBaseline, percentile *float64) {
 	g.comparable += target.observed
 	g.actual += target.outage
-	g.expected += target.observed * rate
+	g.expected += target.observed * baseline.rate
+	if g.confidence == 0 || baseline.confidence < g.confidence {
+		g.confidence = baseline.confidence
+	}
+	if percentile != nil {
+		g.percentileSum += target.observed * *percentile
+		g.percentileMs += target.observed
+	}
 }
 
 type comparisonGroupResponse struct {
-	ComparableMs     int64   `json:"comparableMs"`
-	ExpectedOutageMs float64 `json:"expectedOutageMs"`
-	ExcessPoints     float64 `json:"excessPoints"`
+	ComparableMs          int64    `json:"comparableMs"`
+	ReferenceRate         float64  `json:"referenceRate"`
+	Confidence            string   `json:"confidence"`
+	Informational         bool     `json:"informational"`
+	ExpectedOutageMs      *float64 `json:"expectedOutageMs,omitempty"`
+	ExcessPoints          *float64 `json:"excessPoints,omitempty"`
+	PerformancePercentile *float64 `json:"performancePercentile,omitempty"`
 }
 
-func (g comparisonGroup) response() *comparisonGroupResponse {
+func (g comparisonGroup) response(informational bool) *comparisonGroupResponse {
 	if g.comparable == 0 {
 		return nil
 	}
-	return &comparisonGroupResponse{int64(math.Round(g.comparable)), g.expected, 100 * (g.actual - g.expected) / g.comparable}
+	result := &comparisonGroupResponse{ComparableMs: int64(math.Round(g.comparable)), ReferenceRate: g.expected / g.comparable,
+		Confidence: [4]string{"", "low", "moderate", "high"}[g.confidence], Informational: informational}
+	if !informational {
+		points := 100 * (g.actual - g.expected) / g.comparable
+		result.ExpectedOutageMs = &g.expected
+		result.ExcessPoints = &points
+		result.PerformancePercentile = g.percentile()
+	}
+	return result
+}
+
+func (g comparisonGroup) percentile() *float64 {
+	if g.percentileMs <= 0 {
+		return nil
+	}
+	value := g.percentileSum / g.percentileMs
+	return &value
 }
 
 type comparisonMetrics struct {
-	Hypothesis              *comparisonHypothesis    `json:"hypothesis"`
-	ObservedMs              int64                    `json:"observedMs"`
-	OutageMs                int64                    `json:"outageMs"`
-	ComparableMs            int64                    `json:"comparableMs"`
-	ComparableOutageMs      int64                    `json:"comparableOutageMs"`
-	NonComparableMs         int64                    `json:"nonComparableMs"`
-	UnknownOperatorMs       int64                    `json:"unknownOperatorMs"`
-	OutageOnNonComparableMs int64                    `json:"outageOnNonComparableMs"`
-	ExpectedOutageMs        *float64                 `json:"expectedOutageMs"`
-	ExcessOutageMs          *float64                 `json:"excessOutageMs"`
-	ExcessPoints            *float64                 `json:"excessPoints"`
-	ExcessMinutesPerHour    *float64                 `json:"excessMinutesPerHour"`
-	Coverage                *float64                 `json:"coverage"`
-	LowReliability          bool                     `json:"lowReliability"`
-	SameModel               *comparisonGroupResponse `json:"sameModel"`
-	OtherModels             *comparisonGroupResponse `json:"otherModels"`
-	PerformancePercentile   *float64                 `json:"performancePercentile"`
+	Hypothesis               *comparisonHypothesis    `json:"hypothesis"`
+	ObservedMs               int64                    `json:"observedMs"`
+	OutageMs                 int64                    `json:"outageMs"`
+	ComparableMs             int64                    `json:"comparableMs"`
+	ComparableOutageMs       int64                    `json:"comparableOutageMs"`
+	NonComparableMs          int64                    `json:"nonComparableMs"`
+	WithoutMatchingContextMs int64                    `json:"withoutMatchingContextMs"`
+	UnknownOperatorMs        int64                    `json:"unknownOperatorMs"`
+	OutageOnNonComparableMs  int64                    `json:"outageOnNonComparableMs"`
+	ExpectedOutageMs         *float64                 `json:"expectedOutageMs"`
+	ExcessOutageMs           *float64                 `json:"excessOutageMs"`
+	ExcessPoints             *float64                 `json:"excessPoints"`
+	ExcessMinutesPerHour     *float64                 `json:"excessMinutesPerHour"`
+	Coverage                 *float64                 `json:"coverage"`
+	LowReliability           bool                     `json:"lowReliability"`
+	SameModel                *comparisonGroupResponse `json:"sameModel"`
+	OtherModels              *comparisonGroupResponse `json:"otherModels"`
+	SameModelOtherNetworks   *comparisonGroupResponse `json:"sameModelOtherNetworks"`
+	AllNetworks              *comparisonGroupResponse `json:"allNetworks"`
+	PerformancePercentile    *float64                 `json:"performancePercentile"`
 }
 
 type comparisonOperatorContext struct {
@@ -190,10 +233,9 @@ type comparisonOperatorContext struct {
 
 type comparisonRollup struct {
 	comparisonTotals
-	main, sameModel, otherModels comparisonGroup
-	unknownOperator              float64
-	lowReliability               bool
-	percentileSum, percentileMs  float64
+	main, sameModel, otherModels, sameModelOtherNetworks, allNetworks comparisonGroup
+	unknownOperator                                                   float64
+	lowReliability                                                    bool
 }
 
 func (r *comparisonRollup) merge(cell comparisonRollup) {
@@ -201,13 +243,17 @@ func (r *comparisonRollup) merge(cell comparisonRollup) {
 	r.outage += cell.outage
 	r.unknownOperator += cell.unknownOperator
 	r.lowReliability = r.lowReliability || cell.lowReliability
-	r.percentileSum += cell.percentileSum
-	r.percentileMs += cell.percentileMs
-	for _, groups := range [][2]*comparisonGroup{{&r.main, &cell.main}, {&r.sameModel, &cell.sameModel}, {&r.otherModels, &cell.otherModels}} {
+	for _, groups := range [][2]*comparisonGroup{{&r.main, &cell.main}, {&r.sameModel, &cell.sameModel}, {&r.otherModels, &cell.otherModels},
+		{&r.sameModelOtherNetworks, &cell.sameModelOtherNetworks}, {&r.allNetworks, &cell.allNetworks}} {
 		dst, src := groups[0], groups[1]
 		dst.comparable += src.comparable
 		dst.actual += src.actual
 		dst.expected += src.expected
+		dst.percentileSum += src.percentileSum
+		dst.percentileMs += src.percentileMs
+		if src.confidence != 0 && (dst.confidence == 0 || src.confidence < dst.confidence) {
+			dst.confidence = src.confidence
+		}
 	}
 }
 
@@ -215,9 +261,11 @@ func (r comparisonRollup) metrics() comparisonMetrics {
 	out := comparisonMetrics{
 		ObservedMs: int64(math.Round(r.observed)), OutageMs: int64(math.Round(r.outage)),
 		ComparableMs: int64(math.Round(r.main.comparable)), ComparableOutageMs: int64(math.Round(r.main.actual)),
-		UnknownOperatorMs: int64(math.Round(r.unknownOperator)), SameModel: r.sameModel.response(), OtherModels: r.otherModels.response(),
+		UnknownOperatorMs: int64(math.Round(r.unknownOperator)), SameModel: r.sameModel.response(false), OtherModels: r.otherModels.response(false),
+		SameModelOtherNetworks: r.sameModelOtherNetworks.response(true), AllNetworks: r.allNetworks.response(true),
 	}
 	out.NonComparableMs = max(0, out.ObservedMs-out.ComparableMs)
+	out.WithoutMatchingContextMs = max(0, out.NonComparableMs-out.UnknownOperatorMs)
 	out.OutageOnNonComparableMs = max(0, out.OutageMs-out.ComparableOutageMs)
 	if r.observed > 0 {
 		coverage := min(1, r.main.comparable/r.observed)
@@ -232,17 +280,19 @@ func (r comparisonRollup) metrics() comparisonMetrics {
 		out.ExcessPoints = &points
 		out.ExcessMinutesPerHour = &minutes
 	}
-	if r.percentileMs > 0 {
-		rank := r.percentileSum / r.percentileMs
-		out.PerformancePercentile = &rank
-	}
+	out.PerformancePercentile = r.main.percentile()
 	return out
 }
 
-func outagePercentile(target comparisonTotals, references map[string]*comparisonDevice) float64 {
+func outagePercentile(target comparisonTotals, references map[string]*comparisonDevice, include func(*comparisonDevice) bool) float64 {
 	rate := target.outage / target.observed
 	var rank float64
+	count := 0
 	for _, other := range references {
+		if !include(other) || other.observed <= 0 {
+			continue
+		}
+		count++
 		delta := other.outage/other.observed - rate
 		if math.Abs(delta) <= 1e-9 {
 			rank += .5
@@ -250,64 +300,105 @@ func outagePercentile(target comparisonTotals, references map[string]*comparison
 			rank++
 		}
 	}
-	return 100 * rank / float64(len(references))
+	return 100 * rank / float64(count)
+}
+
+func addComparisonGroup(group *comparisonGroup, target *comparisonTotals, devices map[string]*comparisonDevice,
+	threshold int, community, informational bool, include func(*comparisonDevice) bool) (comparisonBaseline, bool) {
+	baseline, ok := compareBaseline(devices, threshold, community, include)
+	if !ok {
+		return baseline, false
+	}
+	var percentile *float64
+	if community && !informational {
+		rank := outagePercentile(*target, devices, include)
+		percentile = &rank
+	}
+	group.add(target, baseline, percentile)
+	return baseline, true
 }
 
 func compareCell(cell *comparisonCellData, threshold int, community bool) (comparisonRollup, []comparisonOperatorContext) {
-	var rollup comparisonRollup
-	targetOperators := make(map[string]comparisonTotals)
-	for key, target := range cell.target {
-		rollup.observed += target.observed
-		rollup.outage += target.outage
-		if key.operator == "unknown" {
-			rollup.unknownOperator += target.observed
-			continue
-		}
-		total := targetOperators[key.operator]
-		total.observed += target.observed
-		total.outage += target.outage
-		targetOperators[key.operator] = total
-		devices := cell.baselines[key.operator]
-		if baseline, ok := compareBaseline(devices, threshold, community, anyComparisonDevice); ok {
-			rollup.main.add(target, baseline.rate)
+	rollup := comparisonRollup{comparisonTotals: cell.comparisonTotals, unknownOperator: cell.unknownOperator}
+	contexts := make(map[hypothesisContext]float64)
+	for key, personal := range cell.matching.target {
+		context, target := key.context, &personal.comparisonTotals
+		contexts[context] += target.observed
+		devices := cell.matching.reference[context]
+		baseline, mainOK := addComparisonGroup(&rollup.main, target, devices, threshold, community, false, anyComparisonDevice)
+		if mainOK {
 			rollup.lowReliability = rollup.lowReliability || baseline.lowReliability
 		}
-		if key.model == "" {
+		elsewhere := cell.matching.elsewhere(context)
+		if _, elsewhereOK := compareBaseline(elsewhere, threshold, community, anyComparisonDevice); mainOK && elsewhereOK {
+			addComparisonGroup(&rollup.allNetworks, target, cell.matching.acrossNetworks(context, true), threshold, community, true, anyComparisonDevice)
+		}
+		if key.model != "" {
+			same := func(d *comparisonDevice) bool { return d.model == key.model }
+			other := func(d *comparisonDevice) bool { return d.model != "" && d.model != key.model }
+			addComparisonGroup(&rollup.sameModel, target, devices, threshold, community, false, same)
+			addComparisonGroup(&rollup.otherModels, target, devices, threshold, community, false, other)
+			addComparisonGroup(&rollup.sameModelOtherNetworks, target, elsewhere, threshold, community, true, same)
+		}
+	}
+	operators := make(map[string]comparisonGroup)
+	for context, devices := range cell.matching.reference {
+		if contexts[context] > 0 {
 			continue
 		}
-		if baseline, ok := compareBaseline(devices, threshold, community, func(d *comparisonDevice) bool { return d.model == key.model }); ok {
-			rollup.sameModel.add(target, baseline.rate)
-		}
-		if baseline, ok := compareBaseline(devices, threshold, community, func(d *comparisonDevice) bool { return d.model != "" && d.model != key.model }); ok {
-			rollup.otherModels.add(target, baseline.rate)
-		}
-	}
-	if community {
-		for operator, target := range targetOperators {
-			references := cell.baselines[operator]
-			if _, ok := compareBaseline(references, threshold, true, anyComparisonDevice); ok {
-				rollup.percentileSum += outagePercentile(target, references) * target.observed
-				rollup.percentileMs += target.observed
+		var duration float64
+		for subject, observed := range contexts {
+			if subject.slot == context.slot && subject.motion == context.motion && subject.corridor == context.corridor {
+				duration += observed
 			}
 		}
-	}
-	contextRows := make([]comparisonOperatorContext, 0)
-	for operator, devices := range cell.baselines {
-		if _, observed := targetOperators[operator]; observed {
+		if duration <= 0 {
 			continue
 		}
 		baseline, ok := compareBaseline(devices, threshold, community, anyComparisonDevice)
 		if !ok {
 			continue
 		}
-		var duration float64
-		for _, d := range devices {
-			duration += d.observed
-		}
-		contextRows = append(contextRows, comparisonOperatorContext{operator, communityOperatorLabel(operator), baseline.rate, int64(math.Round(duration))})
+		total := operators[context.operator]
+		total.comparable += duration
+		total.expected += duration * baseline.rate
+		operators[context.operator] = total
 	}
-	sort.Slice(contextRows, func(i, j int) bool { return contextRows[i].ID < contextRows[j].ID })
-	return rollup, contextRows
+	rows := make([]comparisonOperatorContext, 0, len(operators))
+	for code, total := range operators {
+		rows = append(rows, comparisonOperatorContext{code, communityOperatorLabel(code), total.expected / total.comparable, int64(math.Round(total.comparable))})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+	return rollup, rows
+}
+
+const comparisonSlotMs = float64(4 * time.Hour / time.Millisecond)
+
+func comparisonPortions(f comparisonObservation, z int, visit func(mapCellID, comparisonObservation, hypothesisContext)) {
+	f.visitCellRanges(z, func(id mapCellID, lo, hi float64) {
+		within := sliceFragment(f.mapFragment, lo, hi)
+		for start := within.start; start < within.end; {
+			end := min(within.end, (math.Floor(start/comparisonSlotMs)+1)*comparisonSlotMs)
+			piece := f
+			piece.mapFragment = sliceFragment(within, (start-within.start)/(within.end-within.start), (end-within.start)/(within.end-within.start))
+			piece.start, piece.end = start, end
+			context := hypothesisContext{operator: f.operator, slot: int(math.Floor(start/comparisonSlotMs)) % 6, motion: f.motion}
+			if context.motion >= 2 {
+				box := id.box()
+				point := interpolateMap(piece.a, piece.b, .5)
+				cellCenter := interpolateMap(mapPoint{box.minX, box.minY}, mapPoint{box.maxX, box.maxY}, .5)
+				width := (box.maxX - box.minX) * 40075017 * math.Cos(geographic(cellCenter)[0]*math.Pi/180)
+				subdivisions := min(4, max(1, int(width/50)))
+				across := (point.y - box.minY) / (box.maxY - box.minY)
+				if context.motion%2 == 1 {
+					across = (point.x - box.minX) / (box.maxX - box.minX)
+				}
+				context.corridor = min(subdivisions-1, max(0, int(across*float64(subdivisions))))
+			}
+			visit(id, piece, context)
+			start = end
+		}
+	})
 }
 
 func readComparisonObservations(ctx context.Context, tx *sql.Tx, q comparisonQuery, box mercatorBox,
@@ -351,6 +442,10 @@ func readComparisonObservations(ctx context.Context, tx *sql.Tx, q comparisonQue
 		if f.a.x == f.b.x && f.a.x == box.maxX && box.maxX < 1 || f.a.y == f.b.y && f.a.y == box.maxY && box.maxY < 1 {
 			continue
 		}
+		if f.end <= f.start {
+			continue
+		}
+		f.motion = hypothesisContextFor(f).motion
 		if piece, ok := f.clip(box, float64(q.from), float64(q.to)); ok {
 			f.mapFragment = piece
 			f.model = strings.ToLower(strings.TrimSpace(f.model))
@@ -443,81 +538,50 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 	z := adaptiveResolution(q.resolution, view)
 	result := comparisonResponse{Resolution: z, Threshold: threshold, Cells: make([]comparisonCellResponse, 0)}
 	cells := make(map[mapCellID]*comparisonCellData)
-	observeHypothesis := func(f comparisonObservation, box mercatorBox, reference bool) {
-		if !q.community {
-			return
-		}
-		piece, ok := f.clip(box, float64(q.hypothesisFrom), float64(q.hypothesisTo))
-		if !ok {
-			return
-		}
-		f.mapFragment = piece
-		f.splitCells(z, func(id mapCellID, duration float64) {
-			if cell := cells[id]; cell != nil {
-				cell.hypothesis.observe(f, duration, reference)
+	observe := func(f comparisonObservation, reference bool) {
+		comparisonPortions(f, z, func(id mapCellID, portion comparisonObservation, matching hypothesisContext) {
+			cell := cells[id]
+			if cell == nil {
+				if reference {
+					return
+				}
+				cell = &comparisonCellData{trips: make(map[string]bool)}
+				cells[id] = cell
+			}
+			if !reference {
+				duration := portion.end - portion.start
+				cell.add(duration, portion.outage)
+				cell.trips[portion.uuid] = cell.trips[portion.uuid] || portion.outage
+				if portion.operator == "unknown" {
+					cell.unknownOperator += duration
+				}
+			}
+			cell.matching.observeContext(portion, matching, reference, false)
+			if q.community {
+				if recent, ok := portion.clip(id.box(), float64(q.hypothesisFrom), float64(q.hypothesisTo)); ok {
+					portion.mapFragment = recent
+					cell.hypothesis.observeContext(portion, matching, reference, true)
+				}
 			}
 		})
 	}
-	for _, box := range coveringCells(view, z) {
-		err := readComparisonObservations(ctx, tx, q, box, accountID, false, func(f comparisonObservation) {
-			f.splitCells(z, func(id mapCellID, duration float64) {
-				cell := cells[id]
-				if cell == nil {
-					cell = &comparisonCellData{target: make(map[comparisonTargetKey]*comparisonTotals), baselines: make(map[string]map[string]*comparisonDevice), trips: make(map[string]bool)}
-					cells[id] = cell
-				}
-				key := comparisonTargetKey{f.operator, f.model}
-				target := cell.target[key]
-				if target == nil {
-					target = &comparisonTotals{}
-					cell.target[key] = target
-				}
-				target.add(duration, f.outage)
-				cell.trips[f.uuid] = cell.trips[f.uuid] || f.outage
-			})
-			observeHypothesis(f, box, false)
-		})
-		if err != nil {
+	boxes := coveringCells(view, z)
+	for _, box := range boxes {
+		if err := readComparisonObservations(ctx, tx, q, box, accountID, false, func(f comparisonObservation) {
+			observe(f, false)
+		}); err != nil {
 			return result, err
 		}
 	}
 	var summary comparisonRollup
 	var hypothesis hypothesisEvidence
-	if len(cells) == 0 {
-		result.Summary = summary.metrics()
-		result.Diagnostic = summarizeDiagnostic(result.Summary, nil, cells)
-		if q.community {
-			result.Summary.Hypothesis = hypothesis.response()
-		}
-		return result, nil
-	}
-	for _, box := range coveringCells(view, z) {
-		if !q.community && q.reference == "" {
-			break
-		}
-		err := readComparisonObservations(ctx, tx, q, box, accountID, true, func(f comparisonObservation) {
-			f.splitCells(z, func(id mapCellID, duration float64) {
-				cell := cells[id]
-				if cell == nil {
-					return
-				}
-				devices := cell.baselines[f.operator]
-				if devices == nil {
-					devices = make(map[string]*comparisonDevice)
-					cell.baselines[f.operator] = devices
-				}
-				key := f.account + "/" + f.device
-				d := devices[key]
-				if d == nil {
-					d = &comparisonDevice{account: f.account, model: f.model, trips: make(map[string]struct{})}
-					devices[key] = d
-				}
-				d.observe(f, duration)
-			})
-			observeHypothesis(f, box, true)
-		})
-		if err != nil {
-			return result, err
+	if len(cells) > 0 && (q.community || q.reference != "") {
+		for _, box := range boxes {
+			if err := readComparisonObservations(ctx, tx, q, box, accountID, true, func(f comparisonObservation) {
+				observe(f, true)
+			}); err != nil {
+				return result, err
+			}
 		}
 	}
 	for id, cell := range cells {
