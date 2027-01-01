@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.8.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.8.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.8.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.8.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -217,3 +217,11 @@ La page permet de renommer un itinéraire, fusionner deux groupes, séparer une 
 `GET /api/v1/itineraries/unassigned` reçoit les filtres et la pagination de la liste. Les réponses de cette route, de la liste et du détail portent une révision du catalogue du compte. Le serveur vérifie cette révision et l’appartenance de chaque trajet et groupe avant d’appliquer `POST /api/v1/itineraries/actions`. Cette route réserve les actions à une session Web et accepte de 1 à 100 trajets par lot pour les affectations. Une révision périmée retourne HTTP 409 et laisse le catalogue intact. Les noms peuvent être effacés et sont limités à 80 caractères.
 
 Les corrections portent sur les associations, les sens et les noms dans des tables privées du compte. Les archives, les événements et les calculs réseau ne sont pas réécrits. Une synchronisation idempotente, un recalcul de projection et un redémarrage conservent les corrections avec le même identifiant de trajet.
+
+### Comparaison des passages V0.8.2
+
+`GET /api/v1/itineraries/{id}/comparison` compare deux ensembles de passages de cet itinéraire. Les quatre bornes Unix en millisecondes `fromMs`, `toMs`, `referenceFromMs`, `referenceToMs` sont requises. Le début du trajet détermine la période : la borne de début est incluse, la borne de fin exclue. Les mesures du passage restent entières. `direction` s’applique aux deux périodes. La référence hérite du filtre `deviceId` si `referenceDeviceId` est omis. Les périodes peuvent être identiques pour comparer deux appareils.
+
+Le taux cumulé est la durée hors ligne divisée par le temps observé. Dans la moyenne par trajet, tous les passages avec observations ont le même poids. Par exemple, 10 secondes entièrement coupées et 90 secondes entièrement en ligne donnent 10 % au cumul et 50 % en moyenne par trajet. Le temps sans observation et les trajets qui en comportent sont indiqués séparément. La fréquence utilise les heures réellement observées. La médiane est la valeur centrale ou la moyenne des deux valeurs centrales, et le P95 le rang supérieur de 95 % des durées de coupure. Ils restent indisponibles si aucune coupure n’a été observée.
+
+Le calcul utilise les interruptions enregistrées pour tout le trajet, indépendamment du nombre de segments GPS. Les intervalles qui se touchent ou se recouvrent sont fusionnés. Une interruption ne compte qu’une fois, et son rétablissement aussi, uniquement si un retour avait été confirmé dans le trajet. Les passages avec coupures et sans information historique de rétablissement sont comptés séparément.

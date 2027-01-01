@@ -96,6 +96,7 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/itineraries", s.authorized(s.itineraries))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/itineraries/unassigned", s.authorized(s.unassignedItineraryTrips))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/itineraries/{id}", s.authorized(s.itineraryDetail))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/itineraries/{id}/comparison", s.authorized(s.compareItineraryPeriods))
 	s.mux.HandleFunc("POST "+cfg.basePath+"/api/v1/itineraries/actions", s.authorized(s.updateItinerary))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/trips/{uuid}/archive", s.authorized(s.downloadTrip))
 	s.mux.HandleFunc("DELETE "+cfg.basePath+"/api/v1/trips/{uuid}", s.authorized(s.deleteTrip))

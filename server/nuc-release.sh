@@ -111,6 +111,8 @@ for _ in range(15):
             private_paths.append("/api/v1/itineraries")
         if tuple(map(int,version.split("."))) >= (0,8,1):
             private_paths.append("/api/v1/itineraries/unassigned")
+        if tuple(map(int,version.split("."))) >= (0,8,2):
+            private_paths.append("/api/v1/itineraries/00000000-0000-4000-8000-000000000000/comparison")
         for path in private_paths:
             assert fetch(path)[0] == 401 and fetch(path,token)[0] == 401
         print("HTTPS, production assets, private routes and legacy capabilities verified")

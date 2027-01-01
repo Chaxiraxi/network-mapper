@@ -49,6 +49,7 @@ const itineraryViews = (() => {
     const direction = element('itinerary-direction');
     const more = element('itinerary-more');
     const events = new AbortController();
+    const compare = itineraryComparisons.create({api, onError, signal: events.signal});
     const previews = new Map();
     const selected = new Map();
     const dialog = element('itinerary-manage');
@@ -130,6 +131,8 @@ const itineraryViews = (() => {
       const params = new URLSearchParams({offset: append ? next : 0, limit: 12});
       if (groupId && direction.value) params.set('direction', direction.value);
       const showingDetail = Boolean(groupId || unassigned);
+      if (!groupId) compare.show(null);
+      else if (!append) compare.pause();
       list.hidden = showingDetail;
       detail.hidden = !showingDetail;
       element('itinerary-unassigned').hidden = showingDetail;
@@ -161,6 +164,7 @@ const itineraryViews = (() => {
         more.hidden = next == null;
         if (groupId) {
           currentGroup = data.group;
+          compare.show(data.group, revision);
           element('itinerary-detail-title').textContent = title(data.group);
           element('itinerary-counts').textContent = counts(data.group);
           preview = data.paths;
@@ -309,13 +313,14 @@ const itineraryViews = (() => {
         if (active === nextVisible) return;
         active = nextVisible;
         if (active) load(false);
-        else { cancel(); closeManagement(); }
+        else { cancel(); closeManagement(); compare.pause(); }
       },
       refresh() { if (active) load(false); },
       dispose() {
         active = false;
         cancel();
         closeManagement();
+        compare.show(null);
         selected.clear();
         events.abort();
         previews.clear();

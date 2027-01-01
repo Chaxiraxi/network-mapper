@@ -8,9 +8,10 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.8.1">
+  <link rel="stylesheet" href="./assets/app.css?v=0.8.2">
   <script defer src="./assets/leaflet.js"></script>
-  <script defer src="./assets/itineraries.js?v=0.8.1"></script>
+  <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
+  <script defer src="./assets/itineraries.js?v=0.8.2"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
   <script defer src="./assets/personal-map.js?v=0.6.0"></script>
   <script defer src="./assets/compare-map.js?v=0.7.2"></script>
@@ -260,6 +261,26 @@
         </div>
         <label id="itinerary-direction-field">Sens <select id="itinerary-direction"><option value="">Tous les sens</option><option value="forward">Aller</option><option value="reverse">Retour</option></select></label>
         <p id="itinerary-selection" class="muted" role="status"></p>
+        <details id="itinerary-comparison" class="itinerary-comparison" hidden>
+          <summary>Comparer deux périodes</summary>
+          <form id="itinerary-comparison-form">
+            <label>Sens <select id="itinerary-comparison-direction"><option value="">Tous les sens</option><option value="forward">Aller</option><option value="reverse">Retour</option></select></label>
+            <fieldset><legend>Période étudiée</legend>
+              <label>Appareil <select id="itinerary-comparison-device"><option value="">Tous les appareils</option></select></label>
+              <label>Du (UTC) <input id="itinerary-comparison-from" type="date" required></label>
+              <label>Au (UTC) <input id="itinerary-comparison-to" type="date" required></label>
+            </fieldset>
+            <fieldset><legend>Période de référence</legend>
+              <label>Appareil <select id="itinerary-reference-device"><option value="__same">Même appareil que la période étudiée</option><option value="">Tous les appareils</option></select></label>
+              <label>Du (UTC) <input id="itinerary-reference-from" type="date" required></label>
+              <label>Au (UTC) <input id="itinerary-reference-to" type="date" required></label>
+            </fieldset>
+            <button id="itinerary-copy-period" class="secondary" type="button">Reprendre les dates de la période étudiée</button>
+            <button class="primary" type="submit">Comparer</button>
+          </form>
+          <p id="itinerary-comparison-status" class="muted" role="status"></p>
+          <section id="itinerary-comparison-results" aria-label="Statistiques comparées" hidden></section>
+        </details>
         <ul id="itinerary-trips" class="history-list"></ul>
       </section>
       <button id="itinerary-more" class="secondary" type="button" hidden>Afficher la suite</button>

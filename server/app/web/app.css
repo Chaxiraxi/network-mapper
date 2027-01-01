@@ -448,3 +448,24 @@ dialog label { margin: 10px 0 5px; }
 .itinerary-trip-row input[type='checkbox'] { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: var(--accent); }
 #itinerary-manage select { width: 100%; min-height: 42px; color: var(--ink); background: var(--surface); border: 1px solid var(--field-line); border-radius: 8px; }
 #itinerary-manage .dialog-foot { gap: .55rem; flex-wrap: wrap; }
+.itinerary-comparison { padding: .75rem 0; border-block: 1px solid var(--line); }
+.itinerary-comparison > summary { cursor: pointer; color: var(--accent); font-weight: 700; }
+#itinerary-comparison-form { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .65rem; margin-top: .6rem; }
+#itinerary-comparison-form fieldset { min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: .55rem; }
+#itinerary-comparison-form label { margin: 0 0 .35rem; font-size: .85rem; }
+#itinerary-comparison-form input,#itinerary-comparison-form select { display: block; width: 100%; min-width: 0; min-height: 42px; }
+#itinerary-comparison-form > label { grid-column: 1 / -1; }
+#itinerary-comparison-results { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(230px,100%),1fr)); gap: .55rem; margin-top: .65rem; }
+#itinerary-comparison-results > p { grid-column: 1 / -1; color: var(--muted); font-size: .85rem; }
+.itinerary-period-key { display: flex; flex-wrap: wrap; gap: .45rem 1rem; }
+.itinerary-period-key span { border-left: 3px solid var(--accent); padding-left: .35rem; }
+.itinerary-period-key span + span { border-color: var(--itinerary-return); }
+.itinerary-stat { padding: .55rem .65rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--subsurface); }
+.itinerary-stat h3 { font-size: .9rem; margin-bottom: .35rem; }
+.itinerary-stat-line { display: grid; grid-template-columns: 1fr auto; gap: .15rem .5rem; font-size: .85rem; margin-bottom: .3rem; }
+.itinerary-stat-bar { height: 7px; grid-column: 1 / -1; background: var(--line); }
+.itinerary-stat-bar i { display: block; height: 100%; background: var(--accent); }
+.itinerary-stat-line + .itinerary-stat-line i { background: var(--itinerary-return); }
+@media (max-width: 500px) {
+  #itinerary-comparison-form { grid-template-columns: minmax(0,1fr); }
+}
