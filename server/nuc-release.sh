@@ -109,6 +109,8 @@ for _ in range(15):
         private_paths = ["/api/v1/sync","/api/v1/map","/api/v1/compare/map","/api/v1/community/settings"]
         if tuple(map(int,version.split("."))) >= (0,8,0):
             private_paths.append("/api/v1/itineraries")
+        if tuple(map(int,version.split("."))) >= (0,8,1):
+            private_paths.append("/api/v1/itineraries/unassigned")
         for path in private_paths:
             assert fetch(path)[0] == 401 and fetch(path,token)[0] == 401
         print("HTTPS, production assets, private routes and legacy capabilities verified")

@@ -142,6 +142,23 @@ func initializeItineraries(db *sql.DB) error {
 			FOREIGN KEY(account_id,group_id) REFERENCES itinerary_groups(account_id,id)
 		);
 		CREATE INDEX IF NOT EXISTS itinerary_members_group ON itinerary_members(account_id,group_id,seq);
+		CREATE TABLE IF NOT EXISTS itinerary_labels (
+			account_id TEXT NOT NULL, group_id TEXT NOT NULL, name TEXT NOT NULL,
+			PRIMARY KEY(account_id,group_id),
+			FOREIGN KEY(account_id,group_id) REFERENCES itinerary_groups(account_id,id) ON DELETE CASCADE
+		);
+		CREATE TABLE IF NOT EXISTS itinerary_revisions (
+			account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+			revision INTEGER NOT NULL
+		);
+		CREATE TRIGGER IF NOT EXISTS itinerary_version_insert AFTER INSERT ON itinerary_members BEGIN
+			INSERT INTO itinerary_revisions VALUES(NEW.account_id,1)
+			ON CONFLICT(account_id) DO UPDATE SET revision=revision+1;
+		END;
+		CREATE TRIGGER IF NOT EXISTS itinerary_version_delete AFTER DELETE ON itinerary_members BEGIN
+			INSERT INTO itinerary_revisions SELECT id,1 FROM accounts WHERE id=OLD.account_id
+			ON CONFLICT(account_id) DO UPDATE SET revision=revision+1;
+		END;
 		CREATE TRIGGER IF NOT EXISTS itinerary_remove_empty_group AFTER DELETE ON itinerary_members
 		WHEN OLD.group_id IS NOT NULL BEGIN
 			DELETE FROM itinerary_groups WHERE account_id=OLD.account_id AND id=OLD.group_id
@@ -188,7 +205,7 @@ func storeItineraryProjection(ctx context.Context, tx *sql.Tx, accountID string,
 func findItineraryGroup(ctx context.Context, tx *sql.Tx, accountID string, geometry itineraryGeometry) (string, int, error) {
 	first, last := geometry.Points[0][0], geometry.Points[len(geometry.Points)-1][0]
 	rows, err := tx.QueryContext(ctx, `SELECT g.id,m.direction,m.geometry FROM itinerary_groups g
-		JOIN itinerary_members m ON m.seq=(SELECT seq FROM itinerary_members r WHERE r.account_id=g.account_id AND r.group_id=g.id ORDER BY seq LIMIT 1)
+		JOIN itinerary_members m ON m.seq=(SELECT seq FROM itinerary_members r WHERE r.account_id=g.account_id AND r.group_id=g.id AND r.geometry IS NOT NULL ORDER BY seq LIMIT 1)
 		WHERE g.account_id=? AND ((abs(m.start_lat-?)<=.002 AND abs(m.end_lat-?)<=.002)
 		OR (abs(m.start_lat-?)<=.002 AND abs(m.end_lat-?)<=.002)) ORDER BY g.id`, accountID, first, last, last, first)
 	if err != nil {

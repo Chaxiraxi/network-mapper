@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.8.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.8.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.8.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.8.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -209,3 +209,11 @@ La page Itinéraires organise les trajets du compte. Un trajet achevé et géogr
 Le serveur réduit les déplacements GPS inférieurs à 15 m avant de rééchantillonner les traces en 48 positions équidistantes. Il compare les deux extrémités à 200 m près, les distances totales avec un rapport maximal de 1,25, puis les écarts entre positions correspondantes (90e percentile à 150 m, maximum à 350 m). Le résultat ne dépend pas d’une vitesse constante. Les traces de moins de 500 m, les boucles dont les deux extrémités sont à 200 m ou moins et les enregistrements interrompus restent dans l’historique sans regroupement. La couverture GPS doit représenter environ 85 % de la durée, avec une tolérance de dix secondes. Une lacune entre 30 et 45 secondes peut être conservée pour le rapprochement si la relocalisation est à 150 m ou moins et si le total des lacunes reste limité. Les sauts GPS et les lacunes importantes écartent la trace. Ces règles ne changent ni les positions des archives ni le calcul des mesures réseau.
 
 `GET /api/v1/itineraries` et `GET /api/v1/itineraries/{id}` utilisent l’identité authentifiée, `deviceId`, `fromMs` inclusif et `toMs` exclusif, ainsi que `offset` et `limit`. Sans filtre, tout l’historique est accessible. Le détail permet un filtre `direction=forward|reverse`. Les aperçus comptent au plus 48 positions par sens. Ils proviennent d’un trajet filtré du groupe. Aucun compte tiers n’est utilisé.
+
+### Corrections privées V0.8.1
+
+La page permet de renommer un itinéraire, fusionner deux groupes, séparer une sélection de trajets et réaffecter des trajets, y compris depuis le catalogue des non classés. Une affectation manuelle peut indiquer Aller ou Retour et reste possible sans tracé affichable. Une fusion peut inverser tous les sens du groupe déplacé avant de les rattacher au groupe de destination. Une séparation conserve au moins un trajet dans le groupe source. Les groupes vides sont retirés.
+
+`GET /api/v1/itineraries/unassigned` reçoit les filtres et la pagination de la liste. Les réponses de cette route, de la liste et du détail portent une révision du catalogue du compte. Le serveur vérifie cette révision et l’appartenance de chaque trajet et groupe avant d’appliquer `POST /api/v1/itineraries/actions`. Cette route réserve les actions à une session Web et accepte de 1 à 100 trajets par lot pour les affectations. Une révision périmée retourne HTTP 409 et laisse le catalogue intact. Les noms peuvent être effacés et sont limités à 80 caractères.
+
+Les corrections portent sur les associations, les sens et les noms dans des tables privées du compte. Les archives, les événements et les calculs réseau ne sont pas réécrits. Une synchronisation idempotente, un recalcul de projection et un redémarrage conservent les corrections avec le même identifiant de trajet.

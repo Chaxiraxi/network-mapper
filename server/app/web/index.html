@@ -8,9 +8,9 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.8.0">
+  <link rel="stylesheet" href="./assets/app.css?v=0.8.1">
   <script defer src="./assets/leaflet.js"></script>
-  <script defer src="./assets/itineraries.js?v=0.8.0"></script>
+  <script defer src="./assets/itineraries.js?v=0.8.1"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
   <script defer src="./assets/personal-map.js?v=0.6.0"></script>
   <script defer src="./assets/compare-map.js?v=0.7.2"></script>
@@ -242,6 +242,7 @@
         <button id="itinerary-refresh" class="secondary" type="button">Actualiser</button>
       </div>
       <p id="itinerary-status" class="muted" role="status"></p>
+      <button id="itinerary-unassigned" class="secondary" type="button">Trajets non classés</button>
       <ul id="itinerary-list" class="itinerary-list"></ul>
       <section id="itinerary-detail" class="panel itinerary-detail" hidden>
         <button id="itinerary-back" class="secondary" type="button">Retour aux itinéraires</button>
@@ -250,7 +251,15 @@
         <canvas id="itinerary-map" aria-label="Aperçu des tracés enregistrés"></canvas>
         <p id="itinerary-no-map" class="muted" hidden>Aucun tracé représentatif disponible.</p>
         <p class="muted">Aller en trait continu, retour en pointillé. Le premier parcours du groupe détermine les sens.</p>
-        <label>Sens <select id="itinerary-direction"><option value="">Tous les sens</option><option value="forward">Aller</option><option value="reverse">Retour</option></select></label>
+        <div id="itinerary-management" class="itinerary-actions">
+          <button id="itinerary-rename" class="secondary" type="button">Renommer</button>
+          <button id="itinerary-merge" class="secondary" type="button">Fusionner</button>
+          <button id="itinerary-split" class="secondary" type="button" disabled>Séparer la sélection</button>
+          <button id="itinerary-reassign" class="secondary" type="button" disabled>Réaffecter la sélection</button>
+          <button id="itinerary-create" class="secondary" type="button" disabled hidden>Créer un groupe avec la sélection</button>
+        </div>
+        <label id="itinerary-direction-field">Sens <select id="itinerary-direction"><option value="">Tous les sens</option><option value="forward">Aller</option><option value="reverse">Retour</option></select></label>
+        <p id="itinerary-selection" class="muted" role="status"></p>
         <ul id="itinerary-trips" class="history-list"></ul>
       </section>
       <button id="itinerary-more" class="secondary" type="button" hidden>Afficher la suite</button>
@@ -304,6 +313,22 @@
     </section>
   </main>
 
+  <dialog id="itinerary-manage" aria-labelledby="itinerary-manage-title">
+    <h2 id="itinerary-manage-title"></h2>
+    <p id="itinerary-manage-description"></p>
+    <form id="itinerary-manage-form">
+      <label id="itinerary-name-field">Nom <input id="itinerary-name" maxlength="120"></label>
+      <label id="itinerary-target-field">Groupe de destination <select id="itinerary-target"></select></label>
+      <label id="itinerary-target-direction-field">Sens dans le groupe de destination
+        <select id="itinerary-target-direction"></select>
+      </label>
+      <p id="itinerary-manage-status" class="form-message" role="status"></p>
+      <div class="dialog-foot">
+        <button id="itinerary-manage-cancel" class="secondary" type="button">Annuler</button>
+        <button id="itinerary-manage-confirm" class="primary" type="submit">Confirmer</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="account-dialog" aria-labelledby="account-title">
     <div class="panel-head"><h2 id="account-title">Mon compte</h2><form method="dialog"><button class="icon-button close-button" aria-label="Fermer" type="submit">&times;</button></form></div>
     <section aria-labelledby="tokens-title">

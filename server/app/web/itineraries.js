@@ -5,7 +5,7 @@ const itineraryViews = (() => {
   const dateTime = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium', timeStyle: 'short'});
   const coordinate = new Intl.NumberFormat('fr-CH', {maximumFractionDigits: 3});
   const spot = point => point?.length === 2 ? point.map(value => coordinate.format(value)).join(' / ') : 'Position inconnue';
-  const title = group => spot(group.start) + ' → ' + spot(group.end);
+  const title = group => group.name || (group.start && group.end ? spot(group.start) + ' → ' + spot(group.end) : 'Itinéraire sans tracé');
   const count = (value, singular, plural = singular + 's') => value + ' ' + (value === 1 ? singular : plural);
   const counts = group => [count(group.trips, 'passage'), count(group.forwardTrips, 'aller'), count(group.reverseTrips, 'retour')].join(' · ');
 
@@ -50,6 +50,14 @@ const itineraryViews = (() => {
     const more = element('itinerary-more');
     const events = new AbortController();
     const previews = new Map();
+    const selected = new Map();
+    const dialog = element('itinerary-manage');
+    const form = element('itinerary-manage-form');
+    const name = element('itinerary-name');
+    const target = element('itinerary-target');
+    const targetDirection = element('itinerary-target-direction');
+    const manageStatus = element('itinerary-manage-status');
+    let unassigned = false, currentGroup, revision, action, managementRequest;
     let active = false, groupId, request, timer, next, preview, focusGroup;
 
     function cancel() {
@@ -86,13 +94,33 @@ const itineraryViews = (() => {
     }
     function renderTrip(trip) {
       const item = document.createElement('li');
-      const button = text('button', dateTime.format(trip.startedUtcMs) + ' · ' + (trip.direction === 'reverse' ? 'Retour' : 'Aller'));
+      const button = text('button', dateTime.format(trip.startedUtcMs) + (trip.direction
+        ? ' · ' + (trip.direction === 'reverse' ? 'Retour' : 'Aller') : ''));
       button.type = 'button';
       button.className = 'trip-button';
       button.append(text('span', trip.device || (trip.status === 'interrupted' ? 'Interrompu' : 'Terminé')));
       button.addEventListener('click', () => openTrip(trip.uuid));
-      item.append(button);
+      item.className = 'itinerary-trip-row';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = selected.has(trip.uuid);
+      check.setAttribute('aria-label', 'Sélectionner le trajet du ' + dateTime.format(trip.startedUtcMs));
+      check.addEventListener('change', () => {
+        if (check.checked) selected.set(trip.uuid, trip.direction || 'forward');
+        else selected.delete(trip.uuid);
+        renderSelection();
+      });
+      item.append(check, button);
       history.append(item);
+    }
+    function renderSelection() {
+      element('itinerary-rename').disabled = !currentGroup;
+      element('itinerary-merge').disabled = !currentGroup;
+      element('itinerary-selection').textContent = selected.size
+        ? count(selected.size, 'trajet sélectionné', 'trajets sélectionnés') : '';
+      element('itinerary-split').disabled = !selected.size || selected.size >= (currentGroup?.trips ?? 0);
+      element('itinerary-reassign').disabled = !selected.size;
+      element('itinerary-create').disabled = !selected.size;
     }
     async function load(append) {
       cancel();
@@ -101,25 +129,38 @@ const itineraryViews = (() => {
       request = token;
       const params = new URLSearchParams({offset: append ? next : 0, limit: 12});
       if (groupId && direction.value) params.set('direction', direction.value);
-      list.hidden = Boolean(groupId);
-      detail.hidden = !groupId;
-      if (!append && groupId) {
+      const showingDetail = Boolean(groupId || unassigned);
+      list.hidden = showingDetail;
+      detail.hidden = !showingDetail;
+      element('itinerary-unassigned').hidden = showingDetail;
+      for (const id of ['itinerary-rename','itinerary-merge','itinerary-split','itinerary-direction-field']) element(id).hidden = unassigned;
+      element('itinerary-create').hidden = !unassigned;
+      if (!append && showingDetail) {
+        selected.clear();
+        currentGroup = null;
+        renderSelection();
         history.replaceChildren();
         element('itinerary-counts').textContent = '';
-        element('itinerary-detail-title').textContent = 'Détail de l’itinéraire';
+        element('itinerary-detail-title').textContent = unassigned ? 'Trajets non classés' : 'Détail de l’itinéraire';
         element('itinerary-map').hidden = true;
         element('itinerary-no-map').hidden = true;
         preview = null;
       }
       more.hidden = true;
-      status.textContent = groupId ? 'Chargement des passages…' : 'Chargement des itinéraires…';
+      status.textContent = showingDetail ? 'Chargement des trajets…' : 'Chargement des itinéraires…';
       try {
-        const data = await api('itineraries' + (groupId ? '/' + encodeURIComponent(groupId) : '') + '?' + params,
+        const data = await api('itineraries' + (unassigned ? '/unassigned' : groupId ? '/' + encodeURIComponent(groupId) : '') + '?' + params,
           {signal: token.signal});
         if (request !== token || !active) return;
+        if (append && revision !== data.revision) {
+          load(false);
+          return;
+        }
         next = data.nextOffset;
+        revision = data.revision;
         more.hidden = next == null;
         if (groupId) {
+          currentGroup = data.group;
           element('itinerary-detail-title').textContent = title(data.group);
           element('itinerary-counts').textContent = counts(data.group);
           preview = data.paths;
@@ -127,7 +168,12 @@ const itineraryViews = (() => {
           canvas.hidden = !draw(canvas, preview);
           element('itinerary-no-map').hidden = !canvas.hidden;
           for (const trip of data.trips) renderTrip(trip);
+          renderSelection();
           status.textContent = history.children.length ? '' : 'Aucun passage pour ce sens.';
+        } else if (unassigned) {
+          for (const trip of data.trips) renderTrip(trip);
+          renderSelection();
+          status.textContent = history.children.length ? 'Ces trajets peuvent être classés même si le GPS est incomplet.' : 'Aucun trajet non classé.';
         } else {
           if (!append) {
             list.replaceChildren();
@@ -150,8 +196,108 @@ const itineraryViews = (() => {
         }
       }
     }
+    function closeManagement() {
+      managementRequest?.abort();
+      managementRequest = null;
+      action = null;
+      if (dialog.open) dialog.close();
+    }
+    async function manage(nextAction) {
+      if (!active || revision == null || dialog.open) return;
+      if (['rename','merge','split'].includes(nextAction) && !currentGroup) return;
+      if (['split','reassign','create'].includes(nextAction) && !selected.size) return;
+      action = nextAction;
+      const usesName = ['rename','split','create'].includes(action);
+      const usesTarget = ['merge','reassign'].includes(action);
+      element('itinerary-manage-title').textContent = ({
+        rename:'Renommer l’itinéraire', merge:'Fusionner deux itinéraires', split:'Séparer les trajets sélectionnés',
+        reassign:'Réaffecter les trajets sélectionnés', create:'Créer un itinéraire',
+      })[action];
+      element('itinerary-manage-description').textContent = action === 'merge'
+        ? 'Tous les trajets de cet itinéraire rejoindront le groupe choisi et ce groupe source disparaîtra. Vérifiez le sens avant de confirmer.'
+        : action === 'rename' ? '' : count(selected.size, 'trajet sélectionné', 'trajets sélectionnés');
+      element('itinerary-name-field').hidden = !usesName;
+      name.required = usesName;
+      name.value = action === 'rename' ? currentGroup.name || '' : '';
+      element('itinerary-target-field').hidden = !usesTarget;
+      target.required = usesTarget;
+      target.replaceChildren(new Option('Choisir un groupe', ''));
+      element('itinerary-target-direction-field').hidden = action === 'rename';
+      if (action === 'merge') targetDirection.replaceChildren(new Option('Garder les sens actuels','keep'), new Option('Inverser aller et retour','reverse'));
+      else targetDirection.replaceChildren(...(unassigned ? [] : [new Option('Garder les sens actuels','keep')]),
+        new Option('Tous en aller','forward'), new Option('Tous en retour','reverse'));
+      manageStatus.textContent = '';
+      element('itinerary-manage-confirm').disabled = usesTarget;
+      dialog.showModal();
+      if (usesName) name.focus();
+      if (!usesTarget) return;
+      const token = new AbortController();
+      managementRequest = token;
+      try {
+        if (action === 'reassign' && !unassigned) target.add(new Option('Trajets non classés', '__unassigned'));
+        let offset = 0;
+        while (offset !== null) {
+          const data = await api('itineraries?limit=50&offset=' + offset, {signal: token.signal});
+          if (managementRequest !== token) return;
+          for (const group of data.groups) if (group.id !== groupId) target.add(new Option(title(group), group.id));
+          if (data.nextOffset !== null && !(data.nextOffset > offset)) break;
+          offset = data.nextOffset;
+        }
+        if (target.options.length === 1) manageStatus.textContent = 'Aucun groupe de destination disponible.';
+        else element('itinerary-manage-confirm').disabled = false;
+      } catch (error) {
+        if (managementRequest === token && !token.signal.aborted) onError(error, manageStatus);
+      }
+    }
+    async function submitManagement(event) {
+      event.preventDefault();
+      if (!action || !active || !form.reportValidity()) return;
+      const confirm = element('itinerary-manage-confirm');
+      if (confirm.disabled) return;
+      const chosen = action;
+      const payload = {action: chosen, revision};
+      if (chosen === 'rename' || chosen === 'split') payload.groupId = groupId;
+      if (['rename','split','create'].includes(chosen)) payload.name = name.value.trim();
+      if (chosen === 'merge') {
+        payload.groupId = target.value;
+        payload.sourceGroupId = groupId;
+        payload.reverse = targetDirection.value === 'reverse';
+      }
+      if (chosen === 'reassign') payload.groupId = target.value === '__unassigned' ? '' : target.value;
+      if (['split','reassign','create'].includes(chosen)) payload.trips = Array.from(selected,
+        ([uuid, original]) => ({uuid, direction: targetDirection.value === 'keep' ? original : targetDirection.value}));
+      const token = new AbortController();
+      managementRequest?.abort();
+      managementRequest = token;
+      confirm.disabled = true;
+      try {
+        const result = await api('itineraries/actions', {method: 'POST', body: JSON.stringify(payload), signal: token.signal});
+        if (managementRequest !== token || !active) return;
+        closeManagement();
+        groupId = result.groupId || null;
+        unassigned = !groupId && chosen === 'reassign';
+        direction.value = '';
+        load(false);
+      } catch (error) {
+        if (managementRequest !== token || token.signal.aborted) return;
+        if (error.status === 409) {
+          manageStatus.textContent = 'Les itinéraires ont changé. Fermez cette fenêtre et sélectionnez à nouveau les trajets.';
+          load(false);
+        } else {
+          onError(error, manageStatus);
+          confirm.disabled = false;
+        }
+      }
+    }
     element('itinerary-refresh').addEventListener('click', () => load(false), {signal: events.signal});
-    element('itinerary-back').addEventListener('click', () => { groupId = null; load(false); }, {signal: events.signal});
+    element('itinerary-back').addEventListener('click', () => { groupId = null; unassigned = false; load(false); }, {signal: events.signal});
+    element('itinerary-unassigned').addEventListener('click', () => { groupId = null; unassigned = true; load(false); }, {signal: events.signal});
+    for (const item of ['rename','merge','split','reassign','create']) {
+      element('itinerary-' + item).addEventListener('click', () => manage(item), {signal: events.signal});
+    }
+    form.addEventListener('submit', submitManagement, {signal: events.signal});
+    dialog.addEventListener('close', () => { if (action && !dialog.open) closeManagement(); }, {signal: events.signal});
+    element('itinerary-manage-cancel').addEventListener('click', closeManagement, {signal: events.signal});
     direction.addEventListener('change', () => load(false), {signal: events.signal});
     more.addEventListener('click', () => load(true), {signal: events.signal});
     window.addEventListener('networkmapper-themechange', () => {
@@ -163,12 +309,14 @@ const itineraryViews = (() => {
         if (active === nextVisible) return;
         active = nextVisible;
         if (active) load(false);
-        else cancel();
+        else { cancel(); closeManagement(); }
       },
       refresh() { if (active) load(false); },
       dispose() {
         active = false;
         cancel();
+        closeManagement();
+        selected.clear();
         events.abort();
         previews.clear();
         list.replaceChildren();

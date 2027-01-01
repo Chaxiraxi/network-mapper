@@ -443,3 +443,8 @@ dialog label { margin: 10px 0 5px; }
 .itinerary-detail > button { justify-self: start; }
 .itinerary-detail select { display: block; margin-top: .25rem; min-height: 42px; }
 #itinerary-more { margin-top: .8rem; }
+.itinerary-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.itinerary-trip-row { display: grid; grid-template-columns: auto minmax(0,1fr); gap: .5rem; align-items: center; }
+.itinerary-trip-row input[type='checkbox'] { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: var(--accent); }
+#itinerary-manage select { width: 100%; min-height: 42px; color: var(--ink); background: var(--surface); border: 1px solid var(--field-line); border-radius: 8px; }
+#itinerary-manage .dialog-foot { gap: .55rem; flex-wrap: wrap; }
