@@ -195,27 +195,47 @@ func coveringCells(boxes []mercatorBox, resolution int) []mercatorBox {
 
 type mapTotals struct {
 	observed, outage float64
-	trips            map[string]bool
+	trips            map[string]mapTripDurations
 }
 
+type mapTripDurations struct{ observed, outage float64 }
+
 func (t *mapTotals) add(uuid string, duration float64, outage bool) {
+	if t.trips == nil {
+		t.trips = make(map[string]mapTripDurations)
+	}
+	trip := t.trips[uuid]
 	t.observed += duration
+	trip.observed += duration
 	if outage {
 		t.outage += duration
+		trip.outage += duration
 	}
-	if t.trips == nil {
-		t.trips = make(map[string]bool)
-	}
-	t.trips[uuid] = t.trips[uuid] || outage
+	t.trips[uuid] = trip
 }
 func (t mapTotals) affected() int {
 	count := 0
-	for _, affected := range t.trips {
-		if affected {
+	for _, trip := range t.trips {
+		if trip.outage > 0 {
 			count++
 		}
 	}
 	return count
+}
+func (t mapTotals) meanTripRate() *float64 {
+	var sum float64
+	count := 0
+	for _, trip := range t.trips {
+		if trip.observed > 0 {
+			sum += min(1, trip.outage/trip.observed)
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	result := sum / float64(count)
+	return &result
 }
 func (t mapTotals) rate() *float64 {
 	if t.observed <= 0 {
@@ -236,6 +256,7 @@ type mapDeviceSummary struct {
 	Trips         int                `json:"trips"`
 	AffectedTrips int                `json:"affectedTrips"`
 	Rate          *float64           `json:"rate"`
+	MeanTripRate  *float64           `json:"meanTripRate"`
 	Quality       *mapQualitySummary `json:"quality,omitempty"`
 }
 
@@ -248,6 +269,7 @@ type mapCellSummary struct {
 	AffectedTrips int                `json:"affectedTrips"`
 	Devices       int                `json:"devices"`
 	Rate          *float64           `json:"rate"`
+	MeanTripRate  *float64           `json:"meanTripRate"`
 	Quality       *mapQualitySummary `json:"quality,omitempty"`
 }
 type mapDeviceTotals struct {
@@ -257,6 +279,28 @@ type mapDeviceTotals struct {
 type mapCellTotals struct {
 	mapTotals
 	devices map[string]*mapDeviceTotals
+}
+
+type mapRateAccumulator struct {
+	cumulative, meanTrips float64
+	devices               int
+}
+
+func (a *mapRateAccumulator) add(cumulative, meanTrips *float64) {
+	if cumulative != nil && meanTrips != nil {
+		a.cumulative += *cumulative
+		a.meanTrips += *meanTrips
+		a.devices++
+	}
+}
+
+func (a mapRateAccumulator) rates() (cumulative, meanTrips *float64) {
+	if a.devices > 0 {
+		rate := a.cumulative / float64(a.devices)
+		mean := a.meanTrips / float64(a.devices)
+		return &rate, &mean
+	}
+	return nil, nil
 }
 
 func (cell *mapCellTotals) addPiece(piece mapTripFragment, duration float64) {
@@ -282,25 +326,22 @@ func (cell *mapCellTotals) summarize(id mapCellID) (mapCellSummary, []mapDeviceS
 	result := mapCellSummary{ID: id.String(), Bounds: id.bounds(), ObservedMs: observed, OutageMs: outage,
 		Trips: len(cell.trips), AffectedTrips: cell.affected()}
 	devices := make([]mapDeviceSummary, 0, len(cell.devices))
-	sum := 0.0
+	var total mapRateAccumulator
 	for deviceID, device := range cell.devices {
 		observed, outage := device.rounded()
-		rate := device.rate()
+		rate, mean := device.rate(), device.meanTripRate()
 		id := deviceID
 		if id == "" {
 			id = "unknown"
-			rate = nil
-		} else if rate != nil {
-			result.Devices++
-			sum += *rate
+			rate, mean = nil, nil
+		} else {
+			total.add(rate, mean)
 		}
 		devices = append(devices, mapDeviceSummary{ID: id, Label: deviceLabel(deviceID, device.label),
-			ObservedMs: observed, OutageMs: outage, Trips: len(device.trips), AffectedTrips: device.affected(), Rate: rate})
+			ObservedMs: observed, OutageMs: outage, Trips: len(device.trips), AffectedTrips: device.affected(), Rate: rate, MeanTripRate: mean})
 	}
-	if result.Devices > 0 {
-		rate := sum / float64(result.Devices)
-		result.Rate = &rate
-	}
+	result.Rate, result.MeanTripRate = total.rates()
+	result.Devices = total.devices
 	sort.Slice(devices, func(i, j int) bool { return devices[i].ID < devices[j].ID })
 	return result, devices
 }

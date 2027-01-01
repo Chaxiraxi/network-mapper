@@ -180,9 +180,10 @@ const comparisonMaps = (() => {
     }
 
     function clearMap() {
+      selector.disabled = true;
       clearSelection();
       layer?.remove();
-      renderer?.remove();
+      routeLayers.removeCanvas(renderer);
       layer = null;
       renderer = null;
       zones.clear();
@@ -213,12 +214,14 @@ const comparisonMaps = (() => {
       }
       const key = params.toString();
       if (!isCommunity() && key === currentKey && currentSummary) {
+        selector.disabled = !zones.size;
         renderSummary(currentSummary);
         renderDiagnosis();
         return;
       }
       cancelMap();
       clearSelection();
+      selector.disabled = true;
       const request = new AbortController();
       mapRequest = request;
       const shared = isCommunity();
@@ -247,6 +250,7 @@ const comparisonMaps = (() => {
     }
 
     function queue() {
+      selector.disabled = true;
       clearTimeout(timer);
       timer = setTimeout(fetchViewport, settleMs);
     }
@@ -263,6 +267,7 @@ const comparisonMaps = (() => {
     function startMove() {
       if (!visible()) return;
       moved = true;
+      selector.disabled = true;
       cancelMap();
       clearSelection();
       element('compare-summary').hidden = true;
@@ -304,7 +309,7 @@ const comparisonMaps = (() => {
       const lng = map.getCenter().lng;
       const palette = getComputedStyle(map.getContainer());
       layer = L.layerGroup().addTo(map);
-      renderer = L.canvas({pane: 'comparisonZones', padding: .15});
+      renderer = routeLayers.canvasRenderer({pane: 'comparisonZones', padding: .15});
       const options = [new Option('Sélectionner une zone', '')];
       for (const cell of cells) {
         if (!personalMaps.overlaps(personalMaps.shiftBounds(cell.bounds, center), view)) continue;
@@ -320,6 +325,7 @@ const comparisonMaps = (() => {
         options.push(new Option('Zone ' + zones.size + ' · ' + label.textContent, cell.id));
       }
       selector.replaceChildren(...options);
+      selector.disabled = !zones.size;
       element('compare-zones').hidden = !zones.size;
     }
 
@@ -605,7 +611,7 @@ const comparisonMaps = (() => {
     }
 
     function pick(id) {
-      if (!visible() || moved || mapRequest) return;
+      if (!visible() || selector.disabled || moved || mapRequest) return;
       clearSelection();
       const item = zones.get(id);
       if (!item) return;

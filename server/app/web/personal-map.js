@@ -36,8 +36,8 @@ const personalMaps = (() => {
     return formatCount.format(cell.affectedTrips) + ' sur ' + formatCount.format(cell.trips);
   }
 
-  function publicCell({id, bounds, observedMs, outageMs, rate, trips, affectedTrips, accounts, historical, lowReliability}) {
-    return {id, bounds, observedMs, outageMs, rate, trips, affectedTrips, accounts, historical, lowReliability};
+  function publicCell({id, bounds, observedMs, outageMs, rate, meanTripRate, trips, affectedTrips, accounts, historical, lowReliability, windowStartMs, windowEndMs}) {
+    return {id, bounds, observedMs, outageMs, rate, meanTripRate, trips, affectedTrips, accounts, historical, lowReliability, windowStartMs, windowEndMs};
   }
 
   function overlaps(a, b) {
@@ -131,10 +131,16 @@ const personalMaps = (() => {
     function visible() { return active && shown && !destroyed && !(community() && communityPaused); }
 
     function qualityMode() { return !community() && indicator.value === 'quality'; }
+    const pickedRate = cell => indicator.value === 'mean' ? cell.meanTripRate : cell.rate;
+    const periodDay = new Intl.DateTimeFormat('fr-CH', {dateStyle:'medium', timeZone:'UTC'});
 
     function showIndicator() {
       const show = visible() && qualityMode();
       element('quality-legend').hidden = !show;
+      element('zone-rate-method').hidden = !visible();
+      const name = indicator.value === 'mean' ? 'Moyenne des taux par trajet' : 'Temps sans Internet';
+      element('zone-rate-legend-title').textContent = name;
+      element('zone-legend').setAttribute('aria-label', name + ' par zone');
       element('map').closest('.map-panel').classList.toggle('quality-mode', show);
     }
 
@@ -151,7 +157,7 @@ const personalMaps = (() => {
         if (quality?.estimated) labels.push('Estimation');
         return labels.join(' · ');
       }
-      const labels = [rateText(cell.rate), 'trajets touchés ' + recurrence(cell)];
+      const labels = [rateText(pickedRate(cell)), 'trajets touchés ' + recurrence(cell)];
       if (community() && cell.historical) labels.push('Historique');
       if (community() && cell.lowReliability) labels.push('Données insuffisantes');
       return labels.join(' · ');
@@ -217,16 +223,17 @@ const personalMaps = (() => {
       deviceList.replaceChildren();
       zoneStatus.textContent = '';
       renderQuality(null, 0, false);
-      for (const id of ['zone-rate', 'zone-observed', 'zone-outage', 'zone-recurrence', 'zone-accounts']) element(id).textContent = '';
+      for (const id of ['zone-rate', 'zone-mean-rate', 'zone-observed', 'zone-outage', 'zone-recurrence', 'zone-accounts']) element(id).textContent = '';
     }
 
     function clearLayers() {
+      selector.disabled = true;
       clearSelection();
       detachRoutes?.();
       detachRoutes = null;
       shapes?.remove();
       shapes = null;
-      renderer?.remove();
+      routeLayers.removeCanvas(renderer);
       renderer = null;
       current = null;
       zones.clear();
@@ -305,12 +312,18 @@ const personalMaps = (() => {
       const view = viewport(map);
       const resolution = Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 3));
       const shared = community();
+      if (!shared && current?.filterKey === key && current.resolution === resolution && !current.data.indexing
+          && current.view?.every((coordinate, index) => coordinate === view[index])) {
+        paint(current);
+        return;
+      }
       const hit = shared ? null : cached(view, resolution, key);
       if (hit) {
         paint(hit);
         return;
       }
       cancelMeasure();
+      selector.disabled = true;
       clearSelection();
       const request = new AbortController();
       measureRequest = request;
@@ -336,17 +349,26 @@ const personalMaps = (() => {
           cache.set(params.toString(), entry);
           if (cache.size > cacheLimit) cache.delete(cache.keys().next().value);
         }
+        if (!shared && !data.indexing && initialFit) {
+          initialFit = false;
+          if (data.extent) {
+            map.fitBounds([[data.extent[1], data.extent[0]], [data.extent[3], data.extent[2]]],
+              {padding: [24, 24], maxZoom: 15, animate: false});
+            const fitted = viewport(map);
+            if (resolution !== Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 3))
+                || fitted.some((coordinate, index) => coordinate !== view[index])) {
+              paint(entry, false);
+              queue();
+              return;
+            }
+            clearTimeout(timer);
+          }
+        }
         paint(entry);
         if (!shared && data.indexing) {
           status.textContent = 'Préparation de la carte…'
             + (data.pendingTrips > 0 ? ' Trajets restants · ' + formatCount.format(data.pendingTrips) : '');
           timer = setTimeout(requestViewport, 1000);
-        } else if (!shared && initialFit) {
-          initialFit = false;
-          if (data.extent) {
-            map.fitBounds([[data.extent[1], data.extent[0]], [data.extent[3], data.extent[2]]],
-              {padding: [24, 24], maxZoom: 15, animate: false});
-          }
         }
         if (!data.indexing) loadFilters();
       } catch (error) {
@@ -358,6 +380,7 @@ const personalMaps = (() => {
     }
 
     function queue() {
+      selector.disabled = true;
       clearTimeout(timer);
       timer = setTimeout(requestViewport, idleDelay);
     }
@@ -366,6 +389,7 @@ const personalMaps = (() => {
       if (!visible()) return;
       initialFit = false;
       moving = true;
+      selector.disabled = true;
       cancelMeasure();
       clearSelection();
       if (current) status.textContent = 'Aperçu des dernières zones chargées.';
@@ -377,14 +401,14 @@ const personalMaps = (() => {
       queue();
     }
 
-    function paint(entry) {
+    function paint(entry, stable = true) {
       const reference = map.getCenter().lng;
       const world = Math.floor((reference + 180) / 360);
       if (current !== entry || drawnWorld !== world) {
         clearLayers();
         current = entry;
         drawnWorld = world;
-        renderer = L.canvas({pane: 'personalZones', padding: .2});
+        renderer = routeLayers.canvasRenderer({pane: 'personalZones', padding: .2});
         shapes = L.layerGroup().addTo(map);
         const theme = getComputedStyle(map.getContainer());
         for (const cell of entry.data.cells) {
@@ -393,7 +417,6 @@ const personalMaps = (() => {
             ...zoneStyle(cell, false, theme), pane: 'personalZones', renderer, bubblingMouseEvents: false,
           }).addTo(shapes);
           shape.on('click', () => {
-            if (!visible() || moving || measureRequest || current?.data.indexing) return;
             selectCell(cell.id);
           });
           const caption = document.createElement('span');
@@ -413,9 +436,12 @@ const personalMaps = (() => {
       selector.replaceChildren(new Option('Sélectionner une zone', ''), ...inView.map((cell, index) =>
         new Option('Zone ' + (index + 1) + ' · ' + cellSummary(cell), cell.id)));
       if (visibleSelection) selector.value = visibleSelection;
-      selector.disabled = Boolean(entry.data.indexing);
+      selector.disabled = !stable || Boolean(entry.data.indexing) || !inView.length;
+      if (stable) entry.view = view;
       zonePanel.hidden = !inView.length;
-      if (!inView.length) {
+      if (!stable) {
+        status.textContent = 'Aperçu · actualisation des zones…';
+      } else if (!inView.length) {
         status.textContent = community() ? 'Aucune zone publiée dans cette vue pour ces filtres.'
           : entry.data.extent ? 'Aucune zone mesurée dans cette vue.' : 'Aucune mesure géolocalisée pour ces filtres.';
       } else {
@@ -433,7 +459,7 @@ const personalMaps = (() => {
     function zoneStyle(cell, focused = false, theme = getComputedStyle(map.getContainer())) {
       const quality = qualityMode() && cell.observedMs > 0 ? cell.quality : null;
       const name = qualityMode() ? qualityPalette[scoreBand(quality?.score)]
-        : paletteNames[category(cell.rate)];
+        : paletteNames[category(pickedRate(cell))];
       const fill = theme.getPropertyValue(name).trim();
       const dark = document.documentElement.dataset.theme === 'dark';
       const style = focused
@@ -487,7 +513,7 @@ const personalMaps = (() => {
     }
 
     async function selectCell(id) {
-      if (!visible() || moving || measureRequest || current?.data.indexing) return;
+      if (!visible() || selector.disabled || moving || measureRequest || current?.data.indexing) return;
       clearSelection();
       const zone = zones.get(id);
       if (!zone) return;
@@ -502,14 +528,18 @@ const personalMaps = (() => {
       ]);
       details.hidden = false;
       element('zone-rate').textContent = rateText(zone.cell.rate);
+      element('zone-mean-rate').textContent = rateText(zone.cell.meanTripRate);
       element('zone-observed').textContent = formatDuration(zone.cell.observedMs);
       element('zone-outage').textContent = formatDuration(zone.cell.outageMs);
       element('zone-recurrence').textContent = recurrence(zone.cell);
       if (qualityMode()) renderQuality(zone.cell.quality, zone.cell.observedMs, true);
       if (community()) {
         element('zone-accounts').textContent = formatCount.format(zone.cell.accounts);
+        const {windowStartMs, windowEndMs, historical} = zone.cell;
+        const historicalPeriod = historical && Number.isFinite(windowStartMs) && Number.isFinite(windowEndMs) && windowEndMs > windowStartMs
+          ? ' Du ' + periodDay.format(windowStartMs) + ' au ' + periodDay.format(windowEndMs - 1) + ' (UTC).' : '';
         zoneStatus.textContent = [
-          zone.cell.historical ? 'Données historiques. Pas de résultat récent publiable dans cette zone.' : '',
+          historical ? 'Données historiques.' + historicalPeriod : '',
           zone.cell.lowReliability ? 'Données insuffisantes. Le volume d’observations est trop faible pour tirer une conclusion fiable.' : '',
         ].filter(Boolean).join(' ');
         return;
@@ -532,7 +562,7 @@ const personalMaps = (() => {
           const label = document.createElement('strong');
           label.textContent = item.label;
           const detail = document.createElement('span');
-          detail.textContent = rateText(item.rate) + ' · ' + formatDuration(item.observedMs)
+          detail.textContent = 'Temps hors ligne ' + rateText(item.rate) + ' · Moyenne par trajet ' + rateText(item.meanTripRate) + ' · ' + formatDuration(item.observedMs)
             + ' observées · trajets touchés ' + recurrence(item);
           if (qualityMode() && item.quality) {
             detail.textContent += ' · Qualité ' + scoreText(item.quality.score)
@@ -610,7 +640,7 @@ const personalMaps = (() => {
 
     function setMode(next) {
       if (mode === next) return;
-      const fields = [device, operator, period, from, to];
+      const fields = [device, operator, period, from, to, indicator];
       if (!community()) {
         savedPersonal = fields.map(input => input.value);
         personalCatalogue = catalogue;
@@ -627,7 +657,9 @@ const personalMaps = (() => {
       setOptions(operator, catalogue?.operators || [], 'Tous les opérateurs');
       for (const [i, field] of fields.entries()) field.value = shared ? '' : savedPersonal?.[i] || '';
       element('map-device-field').hidden = shared;
-      element('map-indicator-field').hidden = shared;
+      const quality = indicator.querySelector('option[value="quality"]');
+      quality.hidden = quality.disabled = shared;
+      if (!indicator.value) indicator.value = 'outage';
       filterForm.classList.toggle('community-filters', shared);
       element('map-date-range').hidden = period.value !== 'custom';
       element('personal-route-legend').hidden = shared;
@@ -683,6 +715,8 @@ const personalMaps = (() => {
       cache.clear();
       filterForm.reset();
       element('map-indicator-field').hidden = false;
+      const quality = indicator.querySelector('option[value="quality"]');
+      quality.hidden = quality.disabled = false;
       element('map-device-field').hidden = false;
       filterForm.classList.remove('community-filters');
       element('personal-route-legend').hidden = false;

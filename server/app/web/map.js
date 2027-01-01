@@ -1,6 +1,24 @@
 'use strict';
 
 const routeLayers = (() => {
+  const ManagedCanvas = L.Canvas.extend({
+    _redraw() {
+      // Leaflet flushes a deleted path on the next frame, which can outlive its canvas.
+      if (!this._ctx) {
+        this._redrawRequest = null;
+        return;
+      }
+      L.Canvas.prototype._redraw.call(this);
+    },
+  });
+
+  const canvasRenderer = options => new ManagedCanvas(options);
+
+  function removeCanvas(renderer) {
+    if (!renderer) return;
+    renderer.remove();
+    renderer._redrawRequest = null;
+  }
   const colorNames = ['--unknown', '--route', '--outage'];
   const widths = [4, 5, 6];
   const casingWidth = 3;
@@ -125,7 +143,7 @@ const routeLayers = (() => {
   }
 
   function canvasRoute(map, geometry, overview) {
-    const renderer = L.canvas({padding: .25, pane: routePane});
+    const renderer = canvasRenderer({padding: .25, pane: routePane});
     const palette = readPalette(map, overview);
     const weights = overview ? [1.4, 2.1, 2.4] : widths;
     const lines = (casing) => geometry.segments.map((segments, i) => L.polyline(segments, {
@@ -144,7 +162,7 @@ const routeLayers = (() => {
     return () => {
       window.removeEventListener('networkmapper-themechange', recolor);
       layer.remove();
-      renderer.remove();
+      removeCanvas(renderer);
     };
   }
 
@@ -252,6 +270,6 @@ const routeLayers = (() => {
     };
   }
 
-  return {draw, routeGeometry};
+  return {draw, routeGeometry, canvasRenderer, removeCanvas};
 })();
 

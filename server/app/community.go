@@ -371,8 +371,11 @@ type communityCell struct {
 	AffectedTrips  int        `json:"affectedTrips"`
 	Accounts       int        `json:"accounts"`
 	Rate           *float64   `json:"rate"`
+	MeanTripRate   *float64   `json:"meanTripRate"`
 	Historical     bool       `json:"historical"`
 	LowReliability bool       `json:"lowReliability"`
+	WindowStartMs  int64      `json:"windowStartMs"`
+	WindowEndMs    *int64     `json:"windowEndMs"`
 }
 
 type communityCellTotals struct {
@@ -389,50 +392,69 @@ func (t *communityCellTotals) add(account string, f mapTripFragment, duration fl
 	t.addPiece(f, duration)
 }
 
-func (t *communityCellTotals) summarize(id mapCellID, historical bool) communityCell {
+func (t *communityCellTotals) summarize(id mapCellID, window communityCellWindow, historical bool) communityCell {
 	observed, outage := t.rounded()
-	var rate *float64
-	var total float64
-	var devices int
+	var totals mapRateAccumulator
 	for key, device := range t.devices {
-		if key != "" && device.observed > 0 {
-			devices++
-			total += device.outage / device.observed
+		if key != "" {
+			totals.add(device.rate(), device.meanTripRate())
 		}
 	}
-	if devices > 0 {
-		value := total / float64(devices)
-		rate = &value
+	rate, mean := totals.rates()
+	var windowEnd *int64
+	if window.end != maxMapTime {
+		windowEnd = &window.end
 	}
 	return communityCell{ID: id.String(), Bounds: id.bounds(), ObservedMs: observed, OutageMs: outage,
-		Trips: len(t.trips), AffectedTrips: t.affected(), Accounts: len(t.accounts), Rate: rate,
+		Trips: len(t.trips), AffectedTrips: t.affected(), Accounts: len(t.accounts), Rate: rate, MeanTripRate: mean,
+		WindowStartMs: window.start, WindowEndMs: windowEnd,
 		Historical: historical, LowReliability: len(t.accounts) < 3 || len(t.trips) < 3 || rate == nil}
 }
 
-type communityCellPair struct {
-	recent, historical *communityCellTotals
+const communityWindowMs = 90 * communityDayMs
+
+type communityCellWindow struct {
+	start, end int64
+	totals     *communityCellTotals
 }
 
 type communityQueryError struct{ error }
 
-func addCommunityPiece(cells map[mapCellID]communityCellPair, z int, account string, f mapTripFragment, historical bool) {
-	f.splitCells(z, func(id mapCellID, duration float64) {
-		pair := cells[id]
-		target := &pair.recent
-		if historical {
-			target = &pair.historical
+func addCommunityPiece(cells map[mapCellID]communityCellWindow, z int, account string, f mapTripFragment, query mapQuery, defaultPeriod bool) {
+	f.visitCellRanges(z, func(id mapCellID, lo, hi float64) {
+		piece := sliceFragment(f.mapFragment, lo, hi)
+		start, end := query.from, query.to
+		if defaultPeriod {
+			// The last instant before piece.end belongs to the newest
+			// window touched by this spatial portion. Exact boundaries
+			// belong to the earlier window for an ending portion.
+			age := max(0, float64(query.to)-piece.end)
+			index := int64(age / float64(communityWindowMs))
+			end = query.to - index*communityWindowMs
+			start = end - communityWindowMs
 		}
-		if *target == nil {
-			*target = &communityCellTotals{mapCellTotals: mapCellTotals{devices: make(map[string]*mapDeviceTotals)}, accounts: make(map[string]struct{})}
-			cells[id] = pair
+		window := cells[id]
+		if window.totals != nil && window.end > end {
+			return
 		}
-		(*target).add(account, f, duration)
+		span := f.end - f.start
+		from := max(lo, (float64(start)-f.start)/span)
+		to := min(hi, (float64(end)-f.start)/span)
+		duration := (to - from) * span
+		if duration <= 0 {
+			return
+		}
+		if window.totals == nil || window.end < end {
+			window = communityCellWindow{start, end, &communityCellTotals{mapCellTotals: mapCellTotals{devices: make(map[string]*mapDeviceTotals)}, accounts: make(map[string]struct{})}}
+			cells[id] = window
+		}
+		window.totals.add(account, f, duration)
 	})
 }
 
 const knownCommunityOperator = `length(m.operator_id) BETWEEN 5 AND 6 AND m.operator_id NOT GLOB '*[^0-9]*'`
 
-func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box mercatorBox, z int, historicalBefore int64, cells map[mapCellID]communityCellPair) error {
+func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box mercatorBox, z int, defaultPeriod bool, cells map[mapCellID]communityCellWindow) error {
 	condition := ""
 	args := []any{query.to, query.from, box.maxX, box.minX, box.maxY, box.minY}
 	switch query.operator {
@@ -462,16 +484,9 @@ func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box 
 		if f.a.x == f.b.x && f.a.x == box.maxX && box.maxX < 1 || f.a.y == f.b.y && f.a.y == box.maxY && box.maxY < 1 {
 			continue
 		}
-		if piece, ok := f.clip(box, float64(max(historicalBefore, query.from)), float64(query.to)); ok {
-			recent := f
-			recent.mapFragment = piece
-			addCommunityPiece(cells, z, account, recent, false)
-		}
-		if historicalBefore > query.from {
-			if piece, ok := f.clip(box, float64(query.from), float64(historicalBefore)); ok {
-				f.mapFragment = piece
-				addCommunityPiece(cells, z, account, f, true)
-			}
+		if piece, ok := f.clip(box, float64(query.from), float64(query.to)); ok {
+			f.mapFragment = piece
+			addCommunityPiece(cells, z, account, f, query, defaultPeriod)
 		}
 	}
 	return rows.Err()
@@ -532,25 +547,21 @@ func (s *service) communityMap(w http.ResponseWriter, r *http.Request, auth cred
 			view = query.bbox.project()
 		}
 		z := adaptiveResolution(query.resolution, view)
-		historicalBefore := int64(0)
 		if !period {
 			today := time.Now().UnixMilli() / communityDayMs * communityDayMs
 			query.to = today + communityDayMs
-			historicalBefore = query.to - 90*communityDayMs
 		}
-		cells := make(map[mapCellID]communityCellPair)
+		cells := make(map[mapCellID]communityCellWindow)
 		for _, box := range coveringCells(view, z) {
-			if err := collectCommunityCells(ctx, tx, query, box, z, historicalBefore, cells); err != nil {
+			if err := collectCommunityCells(ctx, tx, query, box, z, !period, cells); err != nil {
 				return nil, err
 			}
 		}
 		threshold := thresholds.selected(query.operator != "", period)
 		result := make([]communityCell, 0, len(cells))
-		for id, pair := range cells {
-			if pair.recent != nil && len(pair.recent.accounts) >= threshold {
-				result = append(result, pair.recent.summarize(id, false))
-			} else if pair.recent == nil && pair.historical != nil && len(pair.historical.accounts) >= threshold {
-				result = append(result, pair.historical.summarize(id, true))
+		for id, window := range cells {
+			if len(window.totals.accounts) >= threshold {
+				result = append(result, window.totals.summarize(id, window, !period && window.end < query.to))
 			}
 		}
 		sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })

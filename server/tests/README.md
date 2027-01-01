@@ -22,3 +22,13 @@ node server/tests/itineraries-smoke.cjs
 ```
 
 Sous Windows, Brave installé dans le profil local est choisi par défaut si `BROWSER_PATH` est absent. Le test démarre un serveur local et un profil navigateur temporaire avec des trajets fictifs ; il ne lit aucun compte ni secret et bloque les tuiles OpenStreetMap. Il vérifie l’onglet, les tracés, les sens, le retour depuis un trajet, le thème sombre, le mobile et l’état vide.
+
+## Suspension et fermeture de la carte
+
+Avec les mêmes prérequis et depuis la racine du dépôt :
+
+```powershell
+node server/tests/community-suspension-race.cjs
+```
+
+Le navigateur utilise un profil temporaire et un serveur local à données fictives. Le test vérifie la première sélection pendant le cadrage initial, la revalidation communautaire à cadrage inchangé, les réponses tardives après fermeture de la carte ou suspension, une reprise avec les seuils affichés, puis le retrait complet. Il provoque aussi un rappel Canvas après suppression du calque et contrôle l’absence d’exception JavaScript.

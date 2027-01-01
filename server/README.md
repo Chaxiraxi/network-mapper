@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.10.5 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.5`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.10.6 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.6`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -619,3 +619,43 @@ Sur la copie isolée des 25 trajets, la reconstruction a pris 41 s à
 une médiane de 15,0 s, un P95 de 70,7 s et une latence moyenne au repos
 de 279,17 ms. L’oracle indépendant a retrouvé la note absolue de 42,94/100.
 Les volumes et les index préexistants ont conservé leurs comptages.
+
+## Deux taux et ancienneté communautaire V0.10.6
+
+Les cellules personnelles et communautaires présentent deux taux. Le champ
+historique `rate` est le temps total hors ligne divisé par le temps total
+observé. Le champ `meanTripRate` est la moyenne des taux propres à chaque
+trajet observé. Un trajet qui repasse dans la zone cumule ses portions
+dans cette zone, puis compte une seule fois dans la moyenne. Dans les deux
+cas, le serveur calcule d’abord un taux par appareil identifié, puis leur
+moyenne à poids égal. La carte personnelle conserve les durées des trajets
+sans appareil et leur affiche un taux inconnu. Ils ne donnent aucun poids
+aux taux. La carte communautaire les exclut.
+
+La carte communautaire commence par une fenêtre de 90 jours UTC qui se
+termine au prochain minuit. Dans chaque zone, si aucun segment admissible
+n’est présent après filtrage, elle retient la première fenêtre antérieure
+de 90 jours contenant des mesures. Les fenêtres sont demi-ouvertes et
+contiguës. Le serveur découpe les portions de chaque zone aux limites de
+la fenêtre retenue. Les seuils portent uniquement sur les comptes
+contributeurs distincts de cette fenêtre. Une fenêtre sous le seuil masque
+la zone, même si une fenêtre plus ancienne franchissait le seuil. Deux
+trajets de comptes différents restent distincts en cas d’UUID identique.
+
+Les bornes `windowStartMs` et `windowEndMs` correspondent aux jours UTC
+de la fenêtre et servent à afficher une fourchette d’ancienneté. Elles ne
+décrivent pas l’heure d’une mesure. Une période explicite sélectionne
+uniquement les données demandées, sans repli historique. Une fin de période
+explicite laissée ouverte est représentée par `windowEndMs:null`. La
+comparaison et les hypothèses n’utilisent pas ce repli.
+
+Le serveur parcourt les portions admissibles sans requête par période et
+conserve un seul agrégat de fenêtre par cellule. La vérification des droits,
+les révocations, les filtres et les seuils de publication restent en vigueur.
+
+Sur une copie isolée de 25 trajets, la vue du monde pour l’unique appareil
+observé affiche 20,6713 % de temps hors ligne et 24,8087 % en moyenne par
+trajet, pour 59 140 079 ms observées et 12 225 038 ms hors ligne. Les
+131 cellules isolées au zoom 15 comprennent 102 cellules à plusieurs
+trajets et 11 cellules où les taux diffèrent de plus de dix points.
+Les sommes affichées par cellule sont arrondies à la milliseconde.

@@ -12,9 +12,9 @@
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
   <script defer src="./assets/itineraries.js?v=0.10.2"></script>
-  <script defer src="./assets/map.js?v=0.3.0"></script>
-  <script defer src="./assets/personal-map.js?v=0.10.2"></script>
-  <script defer src="./assets/compare-map.js?v=0.10.5"></script>
+  <script defer src="./assets/map.js?v=0.10.6-2"></script>
+  <script defer src="./assets/personal-map.js?v=0.10.6-3"></script>
+  <script defer src="./assets/compare-map.js?v=0.10.6-3"></script>
   <script defer src="./assets/community.js?v=0.10.3"></script>
   <script defer src="./assets/portability.js?v=0.8.3"></script>
   <script defer src="./assets/registration.js?v=0.9.0"></script>
@@ -85,6 +85,7 @@
           <label id="map-indicator-field">Indicateur
             <select id="map-indicator">
               <option value="outage">Temps hors ligne (%)</option>
+              <option value="mean">Moyenne des taux par trajet (%)</option>
               <option value="quality">Qualité absolue</option>
             </select>
           </label>
@@ -160,7 +161,7 @@
           </details>
         </div>
         <div id="zone-legend" class="map-legend zone-legend" aria-label="Temps sans Internet par zone">
-          <strong>Temps sans Internet</strong>
+          <strong id="zone-rate-legend-title">Temps sans Internet</strong>
           <span><i class="zone-swatch zone-clear"></i>0 %</span>
           <span><i class="zone-swatch zone-low"></i>&gt; 0–5 %</span>
           <span><i class="zone-swatch zone-medium"></i>&gt; 5–15 %</span>
@@ -171,6 +172,11 @@
           <span id="community-history-legend" hidden><i class="zone-swatch zone-historical"></i>Historique</span>
           <span id="community-confidence-legend" hidden><i class="zone-swatch zone-unreliable"></i>Données insuffisantes</span>
         </div>
+        <details id="zone-rate-method" class="score-method" hidden>
+          <summary>Comprendre les deux taux</summary>
+          <p>Dans une même zone, 10 secondes hors ligne suivies de 90 secondes en ligne donnent 10 % du temps sans Internet. Si ces deux passages appartiennent au même trajet, la moyenne par trajet vaut aussi 10 %. Sur deux trajets distincts, elle vaut 50 %, soit la moyenne de 100 % et 0 %.</p>
+          <p>Chaque téléphone identifié a le même poids dans les deux taux. Les trajets sans appareil identifié restent inclus dans vos durées personnelles. Ils sont exclus des deux taux et de la carte communautaire.</p>
+        </details>
         <div id="trip-legend" class="map-legend" aria-label="Légende du trajet" hidden>
           <span><i class="legend-line"></i>Connectivité observée</span>
           <span><i class="legend-line outage"></i>Coupure</span>
@@ -217,6 +223,7 @@
           <div id="zone-details" hidden>
             <dl class="metrics zone-metrics">
               <div><dt>Part sans Internet</dt><dd id="zone-rate"></dd></div>
+              <div><dt>Moyenne des taux par trajet</dt><dd id="zone-mean-rate"></dd></div>
               <div><dt>Durée observée</dt><dd id="zone-observed"></dd></div>
               <div><dt>Durée sans Internet</dt><dd id="zone-outage"></dd></div>
               <div><dt>Trajets touchés</dt><dd id="zone-recurrence"></dd></div>
