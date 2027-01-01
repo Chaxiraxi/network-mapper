@@ -3,9 +3,23 @@
 const itineraryViews = (() => {
   const date = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium'});
   const dateTime = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium', timeStyle: 'short'});
-  const coordinate = new Intl.NumberFormat('fr-CH', {maximumFractionDigits: 3});
-  const spot = point => point?.length === 2 ? point.map(value => coordinate.format(value)).join(' / ') : 'Position inconnue';
-  const title = group => group.name || (group.start && group.end ? spot(group.start) + ' → ' + spot(group.end) : 'Itinéraire sans tracé');
+  function endpointName(group, end) {
+    const city = (end ? group.endCity : group.startCity)?.trim();
+    return city && (end ? group.endCityNearby : group.startCityNearby) ? 'près de ' + city : city;
+  }
+
+  function directionName(group, reverse = false) {
+    const start = endpointName(group, reverse);
+    const end = endpointName(group, !reverse);
+    if (start && end && start === end) return start + ' · trajet local';
+    if (start || end) return (start || 'Départ inconnu') + ' → ' + (end || 'Arrivée inconnue');
+    return '';
+  }
+
+  function title(group) {
+    return group.name?.trim() || directionName(group)
+      || (group.start || group.end ? 'Ville de départ et d’arrivée inconnues' : 'Itinéraire sans tracé');
+  }
   const count = (value, singular, plural = singular + 's') => value + ' ' + (value === 1 ? singular : plural);
   const counts = group => [count(group.trips, 'passage'), count(group.forwardTrips, 'aller'), count(group.reverseTrips, 'retour')].join(' · ');
 
@@ -167,6 +181,12 @@ const itineraryViews = (() => {
           compare.show(data.group, revision);
           element('itinerary-detail-title').textContent = title(data.group);
           element('itinerary-counts').textContent = counts(data.group);
+          const forwardLabel = directionName(data.group);
+          const reverseLabel = directionName(data.group, true);
+          for (const select of [direction, element('itinerary-comparison-direction')]) {
+            select.options[1].textContent = forwardLabel ? 'Aller · ' + forwardLabel : 'Aller';
+            select.options[2].textContent = reverseLabel ? 'Retour · ' + reverseLabel : 'Retour';
+          }
           preview = data.paths;
           const canvas = element('itinerary-map');
           canvas.hidden = !draw(canvas, preview);
@@ -219,9 +239,9 @@ const itineraryViews = (() => {
       })[action];
       element('itinerary-manage-description').textContent = action === 'merge'
         ? 'Tous les trajets de cet itinéraire rejoindront le groupe choisi et ce groupe source disparaîtra. Vérifiez le sens avant de confirmer.'
-        : action === 'rename' ? '' : count(selected.size, 'trajet sélectionné', 'trajets sélectionnés');
+        : action === 'rename' ? 'Laissez le champ vide pour rétablir le nom automatique.' : count(selected.size, 'trajet sélectionné', 'trajets sélectionnés');
       element('itinerary-name-field').hidden = !usesName;
-      name.required = usesName;
+      name.required = usesName && action !== 'rename';
       name.value = action === 'rename' ? currentGroup.name || '' : '';
       element('itinerary-target-field').hidden = !usesTarget;
       target.required = usesTarget;

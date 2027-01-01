@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.10.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.10.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -406,3 +406,78 @@ la largeur de l’enveloppe d’incertitude. Les bornes temporelles nominales et
 l’enveloppe GPS de la projection permettent de rapprocher un autre indicateur
 sur la même portion lors d’une future calibration. Les formules de score
 actuelles sont conservées.
+
+## Calibration du débit descendant V0.10.2
+
+Lorsqu’une zone manque de mesure de réception, la carte prend la médiane
+des échantillons observés dans les huit cellules voisines admissibles.
+Elle utilise en priorité les échantillons du même trajet à 30 minutes au
+plus. Si ce niveau est vide, elle utilise les autres trajets du même
+appareil à sept jours au plus. Les candidats se trouvent à 1 km au plus
+et partagent un PLMN connu et une période filtrée. Chaque échantillon
+compte une fois, même quand plusieurs portions cibles l’admettent. Les
+estimations précédentes ne fournissent jamais de candidats. Pour
+l’envoi, le choix du voisin le plus proche reste en vigueur. Les seuils,
+les courbes et les pondérations du score sont identiques à V0.10.1.
+
+### Mesures reproductibles
+
+Depuis le dossier serveur, exécuter `python3 tests/quality-oracle.py
+/chemin/vers/une-copie-sqlite-coherente`. Le script ouvre une sauvegarde
+hors ligne en lecture seule et affiche des résultats agrégés. Il masque
+la cellule cible et exclut, dans le même trajet, les mesures à moins de
+21 secondes susceptibles de provenir de la même phase. Les courbes
+utilisées pour comparer les estimateurs sont celles du produit.
+
+Sur une sauvegarde de 25 trajets, l’erreur est mesurée sur les paires où
+un échantillon voisin est disponible.
+
+| Zoom | Paires DL | Erreur moyenne composante DL /100 | Erreur médiane Mbit/s |
+| --- | ---: | ---: | ---: |
+| 15 | 2 749 | 5,97 → 4,79 | 102,32 → 101,96 |
+| 17 | 2 551 | 5,33 → 4,46 | 102,78 → 100,87 |
+| 19 | 1 660 | 6,34 → 4,80 | 115,90 → 112,46 |
+
+Sur le tiers temporel le plus récent, la composante passe de 3,40 à
+2,03, de 4,45 à 2,29 et de 4,50 à 3,81 selon le zoom. En limitant les
+candidats aux mesures strictement antérieures, le gain de composante
+subsiste (3,68 → 2,61, 4,73 → 3,82 et 4,13 → 4,03), tandis qu’au zoom
+15 l’erreur médiane brute augmente de 144,64 à 164,50 Mbit/s. Ce
+rééchantillonnage est biaisé par un seul appareil, des trajets répétés et
+la saturation des courbes. Les paires d’envoi sont peu nombreuses
+(63, 67 et 39) et ne montrent aucun gain de composante.
+
+Limiter le rayon à 300 m supprime toutes les paires au zoom 15. Réduire
+les âges à 15 minutes et trois jours ramène les paires DL à 2 597,
+2 265 et 1 395 sans avantage systématique. Pour le signal, le 95e
+centile d’ancienneté est de 541 s. Le contrôle exige un relevé de trois
+secondes au plus, un opérateur connu et la même technologie radio. Le
+filtre de différence de 15 dB ne donne pas de gain stable sur la
+composante DL (4,57 → 4,68, 3,60 → 3,66 et 4,32 → 4,23 sur les paires
+concernées). Le signal n’entre pas dans l’estimation V0.10.2.
+
+Sur trois cadrages privés de 21 × 21 cellules à ces zooms, les deux versions
+ont fourni le même nombre de zones avec une réception (41, 31, 32), dont le
+même nombre estimé (7, 9, 17). Les requêtes chaudes sur un conteneur d’essai
+limité à 0,75 cœur ont pris environ 1 à 1,2 s dans les deux versions
+(huit appels par cadrage et version).
+
+## Localités des itinéraires V0.10.2
+
+Le serveur résout les extrémités d’itinéraires privés à l’aide d’un
+catalogue embarqué. Les localités officielles suisses et
+liechtensteinoises utilisent les périmètres © swisstopo, simplifiés
+topologiquement à 10 m. Le repli GeoNames indique une proximité jusqu’à
+5 km à partir d’un relevé filtré et quantifié. Une extrémité sans position
+ou sans localité suffisamment proche reste inconnue. Aucun envoi de
+coordonnées à un service externe. Le texte choisi manuellement pour un
+itinéraire reste prioritaire.
+
+Sur la copie privée d’essai, les 28 extrémités des 14 itinéraires ont trouvé
+un périmètre officiel dans un conteneur coupé du réseau.
+
+Les fichiers sources et leurs empreintes sont épinglés dans
+`app/tools/import-itinerary-localities.py` pour reproduire le catalogue.
+[Répertoire officiel © swisstopo](https://www.swisstopo.admin.ch/en/official-directory-of-towns-and-cities) ·
+[Données GeoNames](https://www.geonames.org/export/) ·
+[Licence GeoNames CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)

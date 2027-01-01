@@ -463,7 +463,7 @@ const personalMaps = (() => {
         if (!Number.isFinite(data?.score)) labels.push('Aucune note disponible pour cette zone.');
         if (data?.score === 0 && data.availability === 0) labels.push('Coupure pendant toute la durée observée.');
         if (data?.partial) labels.push(data.availabilityOnly ? 'Note partielle, disponibilité seule.' : 'Note partielle, composantes manquantes.');
-        if (data?.estimated) labels.push('La note utilise une estimation du débit.');
+        if (data?.estimated) labels.push('La note utilise un débit estimé qui peut différer fortement de la situation sur place.');
       }
       element('zone-quality-status').textContent = labels.join(' ');
       element('zone-quality-availability').textContent = Number.isFinite(data?.availability) ? rateText(data.availability) : '—';

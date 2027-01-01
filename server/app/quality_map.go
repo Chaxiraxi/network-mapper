@@ -224,6 +224,7 @@ func (a *qualityAreas) estimate(id mapCellID, device, kind string, area *quality
 	center := interpolateMap(mapPoint{box.minX, box.minY}, mapPoint{box.maxX, box.maxY}, .5)
 	var value *float64
 	bestPriority, bestDistance, bestAge := 2, math.Inf(1), math.Inf(1)
+	var downloads []float64
 	for offset := -1; offset <= 1; offset++ {
 		x := (id.x + n + offset) % n
 		for y := max(0, id.y-1); y <= min(n-1, id.y+1); y++ {
@@ -240,6 +241,7 @@ func (a *qualityAreas) estimate(id mapCellID, device, kind string, area *quality
 					continue
 				}
 				mid := float64(sample.start) + float64(sample.end-sample.start)/2
+				samplePriority, sampleAge := 2, math.Inf(1)
 				for scope, spans := range area.windows {
 					if scope.operator != sample.operator {
 						continue
@@ -254,15 +256,35 @@ func (a *qualityAreas) estimate(id mapCellID, device, kind string, area *quality
 					} else if age > qualityOtherTripAgeMs {
 						continue
 					}
-					if priority < bestPriority || priority == bestPriority &&
-						(distance < bestDistance || distance == bestDistance && age < bestAge) {
-						observed := sample.value
-						value = &observed
-						bestPriority, bestDistance, bestAge = priority, distance, age
+					if priority < samplePriority || priority == samplePriority && age < sampleAge {
+						samplePriority, sampleAge = priority, age
 					}
+				}
+				if samplePriority > bestPriority || samplePriority == 2 {
+					continue
+				}
+				if kind == qualityDownload {
+					if samplePriority < bestPriority {
+						downloads = downloads[:0]
+						bestPriority = samplePriority
+					}
+					downloads = append(downloads, sample.value)
+				} else if samplePriority < bestPriority || distance < bestDistance || distance == bestDistance && sampleAge < bestAge {
+					observed := sample.value
+					value = &observed
+					bestPriority, bestDistance, bestAge = samplePriority, distance, sampleAge
 				}
 			}
 		}
+	}
+	if len(downloads) > 0 {
+		sort.Float64s(downloads)
+		middle := len(downloads) / 2
+		median := downloads[middle]
+		if len(downloads)%2 == 0 {
+			median = (downloads[middle-1] + median) / 2
+		}
+		return &median
 	}
 	return value
 }

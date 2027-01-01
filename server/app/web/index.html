@@ -11,9 +11,9 @@
   <link rel="stylesheet" href="./assets/app.css?v=0.9.2">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
-  <script defer src="./assets/itineraries.js?v=0.8.2"></script>
+  <script defer src="./assets/itineraries.js?v=0.10.2"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
-  <script defer src="./assets/personal-map.js?v=0.6.0"></script>
+  <script defer src="./assets/personal-map.js?v=0.10.2"></script>
   <script defer src="./assets/compare-map.js?v=0.7.2"></script>
   <script defer src="./assets/community.js?v=0.9.1"></script>
   <script defer src="./assets/portability.js?v=0.8.3"></script>
@@ -151,7 +151,8 @@
             <summary>Comment la qualité absolue est calculée</summary>
             <p>La disponibilité multiplie la moyenne du débit (50 %), de la latence au repos (30 %) et de la stabilité (20 %). Les poids s’ajustent aux composantes disponibles. Avec la disponibilité seule, la note partielle vaut le pourcentage de temps en ligne.</p>
             <p>Les cibles de débit sont 50 Mbit/s en réception et 10 en envoi. La latence est notée selon une cible de 30 ms et la stabilité selon la fréquence des coupures. Une coupure pendant toute la durée observée vaut 0/100. Sans observation, il n’y a pas de note.</p>
-            <p>Le détail indique si le débit en réception ou en envoi est estimé à partir de zones voisines. La latence reste une mesure locale.</p>
+            <p>Un débit estimé donne un ordre de grandeur. Il peut différer fortement de la situation sur place.</p>
+            <p>En réception, l’estimation utilise la médiane des mesures voisines admissibles au niveau de proximité le plus élevé, en privilégiant le même trajet. En envoi, l’estimation reste fondée sur une seule mesure voisine. Sans référence admissible, le débit reste indisponible. La latence reste mesurée sur place.</p>
           </details>
         </div>
         <div id="zone-legend" class="map-legend zone-legend" aria-label="Temps sans Internet par zone">
@@ -272,6 +273,7 @@
         <button id="itinerary-refresh" class="secondary" type="button">Actualiser</button>
       </div>
       <p id="itinerary-status" class="muted" role="status"></p>
+      <p class="muted" id="itinerary-locality-credits">Localités · <a href="https://www.swisstopo.admin.ch/fr/repertoire-officiel-des-localites" target="_blank" rel="noopener noreferrer">© swisstopo</a> (contours simplifiés) · <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>, points filtrés et quantifiés). « Près de » signale une proximité.</p>
       <button id="itinerary-unassigned" class="secondary" type="button">Trajets non classés</button>
       <ul id="itinerary-list" class="itinerary-list"></ul>
       <section id="itinerary-detail" class="panel itinerary-detail" hidden>

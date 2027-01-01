@@ -78,18 +78,27 @@ type itineraryPath struct {
 }
 
 type itinerarySummary struct {
-	ID           string          `json:"id"`
-	Name         string          `json:"name"`
-	FirstMs      int64           `json:"firstMs"`
-	LastMs       int64           `json:"lastMs"`
-	Trips        int             `json:"trips"`
-	ForwardTrips int             `json:"forwardTrips"`
-	ReverseTrips int             `json:"reverseTrips"`
-	ObservedMs   int64           `json:"observedMs"`
-	OutageMs     int64           `json:"outageMs"`
-	Start        *itineraryPoint `json:"start"`
-	End          *itineraryPoint `json:"end"`
-	Paths        []itineraryPath `json:"paths"`
+	ID              string          `json:"id"`
+	Name            string          `json:"name"`
+	FirstMs         int64           `json:"firstMs"`
+	LastMs          int64           `json:"lastMs"`
+	Trips           int             `json:"trips"`
+	ForwardTrips    int             `json:"forwardTrips"`
+	ReverseTrips    int             `json:"reverseTrips"`
+	ObservedMs      int64           `json:"observedMs"`
+	OutageMs        int64           `json:"outageMs"`
+	Start           *itineraryPoint `json:"start"`
+	StartCity       string          `json:"startCity,omitempty"`
+	EndCity         string          `json:"endCity,omitempty"`
+	StartCityNearby bool            `json:"startCityNearby,omitempty"`
+	EndCityNearby   bool            `json:"endCityNearby,omitempty"`
+	End             *itineraryPoint `json:"end"`
+	Paths           []itineraryPath `json:"paths"`
+}
+
+func (group *itinerarySummary) nameEndpoints() {
+	group.StartCity, group.StartCityNearby = findItineraryCity(group.Start)
+	group.EndCity, group.EndCityNearby = findItineraryCity(group.End)
 }
 
 func itineraryDirection(direction int) string {
@@ -196,6 +205,9 @@ func (s *service) itineraries(w http.ResponseWriter, r *http.Request, auth crede
 	if pending > 0 {
 		s.requestMapIndex(auth.ID)
 	}
+	for i := range groups[:min(query.limit, len(groups))] {
+		groups[i].nameEndpoints()
+	}
 	writeJSON(w, 200, struct {
 		Groups          []itinerarySummary `json:"groups"`
 		UnassignedTrips int                `json:"unassignedTrips"`
@@ -285,6 +297,7 @@ func (s *service) itineraryDetail(w http.ResponseWriter, r *http.Request, auth c
 		s.storageError(w, err)
 		return
 	}
+	groups[0].nameEndpoints()
 	writeJSON(w, 200, struct {
 		Group      itinerarySummary `json:"group"`
 		Paths      []itineraryPath  `json:"paths"`
