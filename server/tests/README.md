@@ -23,6 +23,22 @@ node server/tests/itineraries-smoke.cjs
 
 Sous Windows, Brave installé dans le profil local est choisi par défaut si `BROWSER_PATH` est absent. Le test démarre un serveur local et un profil navigateur temporaire avec des trajets fictifs ; il ne lit aucun compte ni secret et bloque les tuiles OpenStreetMap. Il vérifie l’onglet, les tracés, les sens, le retour depuis un trajet, le thème sombre, le mobile et l’état vide.
 
+## Préférences et largeur des filtres
+
+Dans les mêmes conditions, lancer
+
+```powershell
+node server/tests/map-preferences-responsive.cjs
+```
+
+Le test simule une lecture lente des préférences, un changement pendant l’enregistrement et un refus du serveur. Il mesure la place occupée par les libellés à 320, 390, 768, 1 024 et 1 280 pixels, liste des appareils fermée puis ouverte, et vérifie que la page ne défile pas horizontalement.
+
+Rejouer la commande avec une seule de ces variables d’environnement à la fois.
+
+- `MAP_PREF_MANUAL=1` vérifie qu’un changement manuel d’indicateur reste prioritaire sur les préférences reçues entre-temps.
+- `MAP_PREF_TRIP=1` ouvre un trajet avant l’arrivée des préférences et vérifie l’indicateur au retour.
+- `MAP_PREF_SAME=1` vérifie que la réception d’un indicateur déjà sélectionné ne déclenche pas de requête cartographique supplémentaire.
+
 ## Suspension et fermeture de la carte
 
 Avec les mêmes prérequis et depuis la racine du dépôt :

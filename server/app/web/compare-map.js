@@ -70,6 +70,7 @@ const comparisonMaps = (() => {
     let catalogue, facetRequest, mapRequest, timer, layer, renderer, currentKey, currentSummary, selected;
     let threshold;
     let diagnosis;
+    let missingStyle = 'gray';
 
     function isCommunity() { return reference.value === 'community'; }
     function hasReference() { return isCommunity() || Boolean(otherDevice.value); }
@@ -301,7 +302,8 @@ const comparisonMaps = (() => {
       const strength = unmeasured ? 0 : Math.min(1, Math.abs(points) / 20);
       return {color: focused ? palette.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill,
         opacity: focused ? 1 : .9, weight: focused ? 3 : 1.3, fillOpacity: unmeasured ? .06 : .37 + strength * .25,
-        dashArray: unmeasured ? '6 4' : lowReliability ? '2 3' : null};
+        dashArray: unmeasured ? '6 4' : lowReliability ? '2 3' : null,
+        ...routeLayers.missingStyle(unmeasured ? missingStyle : 'gray', focused)};
     }
 
     function draw(cells) {
@@ -727,6 +729,7 @@ const comparisonMaps = (() => {
     map.on('movestart zoomstart', startMove);
     map.on('moveend zoomend resize', endMove);
     return {enter, leave, setVisible, setCommunityAccess, pauseCommunity, refresh,
+      preferences(value) { missingStyle = value.missingStyle; recolor(); },
       dispose() {
         leave();
         bindings.abort();

@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.10.7 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.7`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.11.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.11.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -668,3 +668,10 @@ Dans `/api/v1/compare/map`, la synthèse et chaque cellule donnent les deux taux
 `referenceRate` et `referenceMeanTripRate` donnent les deux taux de la référence principale sur les seules portions comparables. Dans chaque contexte compatible, les portions d’un trajet sont regroupées par téléphone. Le taux cumulé et la moyenne des taux par trajet sont calculés pour chaque téléphone, puis moyennés avec le même poids par téléphone. Les résultats par contexte sont pondérés par le temps observé du sujet avant l’agrégation sur la vue. Ce calcul s’applique aussi aux quatre groupes publiables et aux lignes `otherOperators`, qui gardent `rate` pour le taux cumulé. La ligne tous réseaux regroupe les portions d’un même trajet même si son opérateur a changé.
 
 Le taux cumulé moyen de référence continue à déterminer le temps attendu et l’écart. Le percentile de performance est le rang du taux personnel parmi les taux cumulés des téléphones de référence, avec une demi-voix par égalité, pondéré par le temps comparable du sujet. Les autres réseaux restent informatifs. Les groupes et opérateurs sont soumis aux mêmes droits, filtres et seuils avant publication.
+
+
+## Préférences privées et appareils de la carte personnelle V0.11.0
+
+`GET /api/v1/map/preferences` lit les préférences privées du compte. Sans ligne enregistrée, l’indicateur initial est le taux cumulé et les mesures manquantes sont grises. `PUT` reçoit les deux valeurs, `indicator` (`cumulative`, `meanTripRate`, `quality`) et `missingStyle` (`gray`, `transparent`, `hatched`). Il enregistre la paire atomiquement et la renvoie. La lecture et la mutation exigent une authentification de compte et utilisent `Cache-Control: no-store`. Les valeurs persistent après redémarrage et l’ancienne version du serveur ignore la table ajoutée.
+
+La carte personnelle s’ouvre sur l’historique de tous les téléphones. Sur `/map` et `/map/cell`, une sélection temporaire se transmet avec des paramètres `deviceId` répétés, jusqu’à 16 occurrences, UUID ou `unknown`. Les doublons sont dédupliqués. Omettre ce paramètre sélectionne tous les appareils. Une valeur vide, invalide ou un encodage invalide sont refusés. Un UUID valide d’un autre compte ne donne accès à aucune donnée de cet appareil. Le même filtre s’applique à l’étendue, aux cellules, aux tracés et aux mesures de qualité. Les trajets sans appareil restent dans les durées privées et sont exclus des moyennes et de la qualité. La carte communautaire interdit ce filtre. Comparaison garde un seul téléphone sujet et une période initiale de 90 jours UTC.

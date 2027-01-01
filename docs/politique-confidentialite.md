@@ -83,7 +83,9 @@ Le serveur est hébergé en Suisse. Le responsable et les personnes autorisées 
 
 Des copies de restauration sont conservées localement en Suisse. Les sauvegardes distantes sont chiffrées avant leur envoi à Francfort, en Allemagne. La suppression d’un trajet du service actif ne l’efface pas immédiatement des sauvegardes. Certaines anciennes copies locales n’ont pas d’expiration automatique.
 
-Le site utilise un cookie de session pour maintenir votre connexion. Le navigateur conserve aussi vos préférences d’affichage et peut enregistrer un signal technique pour actualiser les onglets après un changement de participation. Vous pouvez effacer ces éléments dans votre navigateur.
+Le site utilise un cookie de session pour maintenir votre connexion. Le navigateur conserve votre choix de thème et peut enregistrer un signal technique pour actualiser les onglets après un changement de participation. Vous pouvez effacer ces éléments dans votre navigateur.
+
+Lorsque vous personnalisez votre carte, le serveur enregistre dans votre compte l’indicateur affiché à l’ouverture et la manière de représenter les mesures manquantes. Ces préférences sont privées et modifiables dans vos paramètres personnels. Elles restent disponibles quand vous changez de navigateur. Le site ouvre toujours votre carte personnelle sur tout l’historique de tous vos appareils.
 
 Pour assurer le fonctionnement du service et diagnostiquer les erreurs, le serveur conserve des journaux techniques. Les journaux d’accès peuvent comprendre l’adresse IP, l’heure, le navigateur, le chemin demandé et ses paramètres, qui peuvent indiquer une zone de carte, une période ou un identifiant. Le journal actif change de fichier en fonction du volume. La [rotation des journaux d’accès](https://caddyserver.com/docs/caddyfile/directives/log) conserve jusqu’à dix anciens fichiers et écarte ceux de plus de 90 jours lors du nettoyage. Cette limite ne fixe pas la durée du fichier actif, des journaux applicatifs ou des sauvegardes.
 

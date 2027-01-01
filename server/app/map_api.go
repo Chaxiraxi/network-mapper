@@ -9,17 +9,19 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 const (
-	maxMapZoom         = 22
-	maxVisibleMapCells = 1536
-	maxMapPaths        = 48
-	maxMapPathPoints   = 8000
-	maxMapTime         = 253402300799999
+	maxMapZoom          = 22
+	maxVisibleMapCells  = 1536
+	maxMapPaths         = 48
+	maxMapDeviceFilters = 16
+	maxMapPathPoints    = 8000
+	maxMapTime          = 253402300799999
 )
 
 type mapBox struct{ west, south, east, north float64 }
@@ -28,6 +30,7 @@ type mapQuery struct {
 	resolution           int
 	bbox                 *mapBox
 	device, operator     string
+	deviceIDs            []string
 	from, to             int64
 	paths                bool
 	quality              bool
@@ -95,6 +98,34 @@ func parseMapQuery(q url.Values) (mapQuery, error) {
 	return query, nil
 }
 
+func parsePersonalMapQuery(r *http.Request) (mapQuery, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return mapQuery{}, errors.New("paramètres de carte invalides")
+	}
+	query, err := parseMapQuery(values)
+	if err != nil {
+		return query, err
+	}
+	requested := values["deviceId"]
+	if len(requested) > maxMapDeviceFilters {
+		return query, errors.New("trop d’appareils sélectionnés")
+	}
+	for _, value := range requested {
+		device := strings.ToLower(value)
+		switch {
+		case value == "unknown":
+			device = ""
+		case !validUUID(device):
+			return query, errors.New("appareil invalide")
+		}
+		if !slices.Contains(query.deviceIDs, device) {
+			query.deviceIDs = append(query.deviceIDs, device)
+		}
+	}
+	return query, nil
+}
+
 func (box mapBox) project() []mercatorBox {
 	top, bottom := mercator(box.north, 0).y, mercator(box.south, 0).y
 	width := box.east - box.west
@@ -116,7 +147,12 @@ func (box mapBox) project() []mercatorBox {
 func (query mapQuery) conditions(accountID string) (string, []any) {
 	condition := "m.account_id=? AND m.start_ms < ? AND m.end_ms > ?"
 	args := []any{accountID, query.to, query.from}
-	if query.device != "" {
+	if len(query.deviceIDs) > 0 {
+		condition += " AND m.device_id IN (?" + strings.Repeat(",?", len(query.deviceIDs)-1) + ")"
+		for _, device := range query.deviceIDs {
+			args = append(args, device)
+		}
+	} else if query.device != "" {
 		device := query.device
 		if device == "unknown" {
 			device = ""
@@ -543,7 +579,7 @@ func qualityIndexState(ctx context.Context, tx *sql.Tx, accountID string, state 
 }
 
 func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth credential) {
-	query, err := parseMapQuery(r.URL.Query())
+	query, err := parsePersonalMapQuery(r)
 	if err != nil {
 		reject(w, r, 400, err.Error())
 		return
@@ -670,7 +706,7 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 }
 
 func (s *service) personalMapCell(w http.ResponseWriter, r *http.Request, auth credential) {
-	query, err := parseMapQuery(r.URL.Query())
+	query, err := parsePersonalMapQuery(r)
 	if err != nil {
 		reject(w, r, 400, err.Error())
 		return

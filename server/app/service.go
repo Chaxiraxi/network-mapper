@@ -99,6 +99,8 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map", s.authorized(s.personalMap))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/filters", s.authorized(s.personalMapFilters))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/cell", s.authorized(s.personalMapCell))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/map/preferences", s.authorized(s.personalMapPreferences))
+	s.mux.HandleFunc("PUT "+cfg.basePath+"/api/v1/map/preferences", s.authorized(s.savePersonalMapPreferences))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/settings", s.authorized(s.communityRead(s.communitySettings)))
 	s.mux.HandleFunc("PUT "+cfg.basePath+"/api/v1/community/settings", s.authorized(s.setCommunityConsent))
 	s.mux.HandleFunc("PUT "+cfg.basePath+"/api/v1/community/thresholds", s.authorized(s.setCommunityThresholds))

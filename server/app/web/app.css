@@ -10,19 +10,19 @@
   --ink: #172633;
   --muted: #526574;
   --line: #dae3e8;
-  --field-line: #b8c7d1;
+  --field-line: #798c99;
   --accent: #124f77;
   --on-accent: #fff;
   --accent-hover: #0b4163;
   --button: #fff;
   --button-ink: #172633;
-  --button-border: #bdccd5;
+  --button-border: #778896;
   --button-hover: #e9f3f9;
-  --button-hover-border: #7ea7c0;
+  --button-hover-border: #427b9b;
   --icon-hover: #eef5fa;
   --row-hover: #f2f7fa;
   --selected: #e8f3fa;
-  --selected-border: #69a0bd;
+  --selected-border: #427b9b;
   --selected-muted: #526574;
   --avatar-surface: #e3f0f6;
   --login-glow: #e0eef5;
@@ -232,14 +232,13 @@ dialog label { margin: 10px 0 5px; }
   --zone-ring: #e1ece7;
   --overview-route: #9fbbff;
 }
-.map-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; padding: 0 19px 12px; }
+.map-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); align-items: start; gap: .6rem; padding: 0 19px 12px; }
 .map-filters label { display: grid; min-width: 0; gap: .25rem; font-size: .8rem; color: var(--muted); }
 .map-filters select,.map-filters input,.zone-head select {
   width: 100%; min-width: 0; padding: .45rem .55rem; min-height: 42px; border: 1px solid var(--field-line);
   border-radius: 8px; color: var(--ink); background: var(--surface); font: inherit;
 }
-.map-filters:not(.community-filters) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.map-date-range { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+.map-date-range { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: .6rem; }
 #map-filter-status { grid-column: 1 / -1; }
 .zone-legend { gap: 6px 12px; }
 .zone-legend strong { font-size: .84rem; }
@@ -262,7 +261,6 @@ dialog label { margin: 10px 0 5px; }
 .zone-devices span { color: var(--muted); }
 .map-modes { display: inline-flex; gap: .25rem; align-items: center; flex-wrap: wrap; }
 .map-modes button[aria-pressed="true"] { border-color: var(--selected-border); background: var(--selected); color: var(--accent); }
-.map-filters.community-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .zone-historical { border: 1px dashed var(--muted); background: transparent; }
 .zone-unreliable { border: 2px dotted var(--muted); background: transparent; }
 .quality-mode #zone-legend { display: none; }
@@ -371,13 +369,11 @@ dialog label { margin: 10px 0 5px; }
   .zone-panel { padding-inline: 12px; }
   .compare-controls { padding-inline: 12px; }
   .score-method { padding-inline: 12px; }
-  .map-filters:not(.community-filters) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #map { height: clamp(250px, 44dvh, 460px); }
 }
 @media (max-width: 450px) {
   .compare-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .map-modes button { padding-inline: .55rem; font-size: .86rem; }
-  .map-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .community-threshold-form button,.community-threshold-form .form-message { grid-column: 1 / -1; }
 }
 @media (max-width: 410px) {
@@ -514,3 +510,17 @@ dialog label { margin: 10px 0 5px; }
 .device-profiles-list dl { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .35rem .75rem; margin: 0; }
 .device-profiles-list dt { color: var(--muted); font-size: .85rem; }
 .device-profiles-list dd { margin: 0; font-size: .9rem; }
+
+#map-device-field { min-width: 0; }
+#map-device-field[open] { grid-column: 1 / -1; }
+#map-device-field summary { padding: .45rem .55rem; border: 1px solid var(--field-line); border-radius: .5rem; cursor: pointer; overflow-wrap: anywhere; }
+#map-device { min-width: 0; border: 1px solid var(--field-line); padding: .4rem; margin: .4rem 0; max-height: 15rem; overflow: auto; }
+#map-device label { display: flex; gap: .45rem; align-items: baseline; margin: .25rem 0; overflow-wrap: anywhere; }
+#map-device input { width: auto; min-height: auto; flex: 0 0 auto; }
+:root[data-missing-style='transparent'] .missing-style-swatch { background: transparent; }
+:root[data-missing-style='hatched'] .missing-style-swatch { background: repeating-linear-gradient(135deg, transparent 0 3px, var(--muted) 3px 5px); }
+@media (max-width: 390px) {
+  .account-bar { min-width: 0; }
+  .account-button { max-width: 100%; }
+  .map-filters select { font-size: .85rem; height: 42px; }
+}

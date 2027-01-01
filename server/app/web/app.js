@@ -160,6 +160,8 @@ for (const [index, tab] of workspaceTabs.entries()) {
 }
 
 function showLogin(message = '') {
+  mapPreferencesForm.reset();
+  mapPreferencesStatus.textContent = '';
   devices?.dispose();
   devices = null;
   registration.setAccount(null);
@@ -228,6 +230,7 @@ function showAccount(account) {
   personalMap = personalMaps.create({map, api, onError: showError, onCommunityDenied: denyCommunity, formatDuration: duration});
   comparison?.dispose();
   comparison = comparisonMaps.create({map, api, onError: showError, onDenied: denyCommunity, formatDuration: duration});
+  loadMapPreferences(account);
   itineraries?.dispose();
   itineraries = itineraryViews.create({api, onError: showError, openTrip: id => {
     selectWorkspaceTab(workspaceTabs[0]);
@@ -246,6 +249,61 @@ function showAccount(account) {
   showOverview();
   loadHistory(false);
 }
+
+const mapPreferencesForm = element('map-preferences-form');
+const mapPreferencesButton = mapPreferencesForm.querySelector('button');
+const mapPreferencesStatus = element('map-preferences-status');
+let mapPreferencesDraft = 0;
+mapPreferencesForm.addEventListener('change', () => { mapPreferencesDraft++; });
+function applyMapPreferences(value, initial, fillForm = true) {
+  document.documentElement.dataset.missingStyle = value.missingStyle;
+  if (fillForm) {
+    element('map-default-indicator').value = value.indicator;
+    element('map-missing-style').value = value.missingStyle;
+  }
+  personalMap?.preferences(value, initial);
+  comparison?.preferences(value);
+}
+
+async function loadMapPreferences(account) {
+  const draft = ++mapPreferencesDraft;
+  applyMapPreferences({indicator:'cumulative', missingStyle:'gray'}, true);
+  mapPreferencesButton.disabled = true;
+  mapPreferencesStatus.textContent = 'Chargement des préférences…';
+  try {
+    const value = await api('map/preferences');
+    if (currentAccount !== account) return;
+    applyMapPreferences(value, true, draft === mapPreferencesDraft);
+    mapPreferencesStatus.textContent = draft === mapPreferencesDraft ? '' : 'Vos modifications sont prêtes à être enregistrées.';
+  } catch (error) {
+    if (currentAccount === account) showError(error, mapPreferencesStatus);
+  } finally {
+    if (currentAccount === account) mapPreferencesButton.disabled = false;
+  }
+}
+
+mapPreferencesForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!currentAccount || mapPreferencesButton.disabled) return;
+  const account = currentAccount;
+  const draft = mapPreferencesDraft;
+  mapPreferencesButton.disabled = true;
+  mapPreferencesStatus.textContent = 'Enregistrement des préférences…';
+  try {
+    const value = await api('map/preferences', {method:'PUT', body:JSON.stringify({
+      indicator:element('map-default-indicator').value,
+      missingStyle:element('map-missing-style').value,
+    })});
+    if (account !== currentAccount) return;
+    applyMapPreferences(value, false, draft === mapPreferencesDraft);
+    mapPreferencesStatus.textContent = draft === mapPreferencesDraft ? 'Préférences enregistrées.'
+      : 'Préférences enregistrées. Vos dernières modifications restent à enregistrer.';
+  } catch (error) {
+    if (account === currentAccount) showError(error, mapPreferencesStatus);
+  } finally {
+    if (account === currentAccount) mapPreferencesButton.disabled = false;
+  }
+});
 
 function showError(error, target) {
   if (error.status === 401) showLogin('Votre session a expiré.');

@@ -12,6 +12,11 @@ import (
 
 func initializeMap(db *sql.DB) error {
 	_, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS map_preferences (
+			account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			indicator TEXT NOT NULL CHECK (indicator IN ('cumulative','meanTripRate','quality')),
+			missing_style TEXT NOT NULL CHECK (missing_style IN ('gray','transparent','hatched'))
+		);
 		CREATE TABLE IF NOT EXISTS map_projections (
 			account_id TEXT NOT NULL, uuid TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY(account_id,uuid),

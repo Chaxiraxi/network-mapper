@@ -107,6 +107,38 @@ const personalMaps = (() => {
     const filterForm = element('map-filters');
     const indicator = element('map-indicator');
     const device = element('map-device');
+    const selectedDevices = new Set();
+    let missingStyle = 'gray';
+    let indicatorTouched = false;
+    const deviceSummary = () => selectedDevices.size
+      ? selectedDevices.size + (selectedDevices.size === 1 ? ' appareil sélectionné' : ' appareils sélectionnés') : 'Tous les appareils';
+    function renderDevices(devices) {
+      for (const id of selectedDevices) if (!devices.some(item => item.id === id)) selectedDevices.delete(id);
+      device.replaceChildren();
+      for (const item of [{id:'', label:'Tous les appareils'}, ...devices]) {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = item.id;
+        input.checked = item.id ? selectedDevices.has(item.id) : !selectedDevices.size;
+        label.append(input, item.id === 'unknown' ? 'Trajets non attribués' : item.label);
+        device.append(label);
+      }
+      element('map-device-summary').textContent = deviceSummary();
+    }
+    function chooseDevices(event) {
+      event.stopPropagation();
+      const {value, checked} = event.target;
+      if (!value) selectedDevices.clear();
+      else if (!checked) selectedDevices.delete(value);
+      else if (selectedDevices.size < 16) selectedDevices.add(value);
+      element('map-device-message').textContent = checked && value && !selectedDevices.has(value) ? 'Maximum 16 appareils.' : '';
+      const summary = element('map-device-summary');
+      for (const input of device.querySelectorAll('input')) input.checked = input.value ? selectedDevices.has(input.value) : !selectedDevices.size;
+      summary.textContent = deviceSummary();
+      changeFilters();
+    }
+    device.addEventListener('change', chooseDevices);
     const operator = element('map-operator');
     const period = element('map-period');
     const from = element('map-from');
@@ -165,13 +197,13 @@ const personalMaps = (() => {
 
     function caption() {
       if (community()) return 'Agrégats des contributeurs, vous compris';
-      return device.value || operator.value || period.value ? 'Trajets filtrés' : 'Tous vos trajets';
+      return selectedDevices.size || operator.value || period.value ? 'Trajets filtrés' : 'Tous vos trajets';
     }
 
     function filters() {
       const params = new URLSearchParams();
       if (qualityMode()) params.set('quality', '1');
-      if (!community() && device.value) params.set('deviceId', device.value);
+      if (!community()) for (const id of Array.from(selectedDevices).sort()) params.append('deviceId', id);
       const chosenOperator = operator.value || (community() ? pendingOperator : '');
       if (chosenOperator) params.set('operator', chosenOperator);
       if (period.value === 'custom') {
@@ -256,7 +288,7 @@ const personalMaps = (() => {
         if (!visible() || filterRequest !== request) return;
         const previous = filters()?.toString();
         if (!data.indexing) catalogue = data;
-        if (!community()) setOptions(device, data.devices, 'Tous les appareils');
+        if (!community()) renderDevices(data.devices);
         setOptions(operator, data.operators, 'Tous les opérateurs');
         if (community() && pendingOperator) {
           if (data.operators.some(option => option.id === pendingOperator)) operator.value = pendingOperator;
@@ -273,7 +305,8 @@ const personalMaps = (() => {
       }
     }
 
-    function changeFilters() {
+    function changeFilters(event) {
+      if (event?.target === indicator) indicatorTouched = true;
       element('map-date-range').hidden = period.value !== 'custom';
       filterStatus.textContent = '';
       filterStatus.hidden = true;
@@ -470,7 +503,8 @@ const personalMaps = (() => {
       if (community() && cell.lowReliability) dashes.push(2, 3);
       if (quality?.estimated) dashes.push(5, 4);
       if (quality?.partial) dashes.push(2, 3);
-      return {...style, color: focused ? theme.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill,
+      const missing = qualityMode() ? !Number.isFinite(quality?.score) : !Number.isFinite(pickedRate(cell));
+      return {...style, ...routeLayers.missingStyle(missing ? missingStyle : 'gray', focused), color: focused ? theme.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill,
         dashArray: dashes.length ? dashes.join(' ') : null};
     }
 
@@ -640,7 +674,7 @@ const personalMaps = (() => {
 
     function setMode(next) {
       if (mode === next) return;
-      const fields = [device, operator, period, from, to, indicator];
+      const fields = [operator, period, from, to, indicator];
       if (!community()) {
         savedPersonal = fields.map(input => input.value);
         personalCatalogue = catalogue;
@@ -653,7 +687,7 @@ const personalMaps = (() => {
       initialFit = false;
       const shared = community();
       catalogue = shared ? null : personalCatalogue;
-      setOptions(device, catalogue?.devices || [], 'Tous les appareils');
+      if (!shared && catalogue) renderDevices(catalogue.devices);
       setOptions(operator, catalogue?.operators || [], 'Tous les opérateurs');
       for (const [i, field] of fields.entries()) field.value = shared ? '' : savedPersonal?.[i] || '';
       element('map-device-field').hidden = shared;
@@ -666,7 +700,7 @@ const personalMaps = (() => {
       element('community-history-legend').hidden = !shared;
       element('community-confidence-legend').hidden = !shared;
       element('zone-community-accounts').hidden = !shared;
-      period.options[0].textContent = shared ? '90 derniers jours · repli historique' : 'Tout l’historique';
+      period.options[0].textContent = shared ? '90 j ou avant' : 'Historique';
       element('trip-caption').textContent = caption();
       feedbackReset();
       showIndicator();
@@ -723,12 +757,16 @@ const personalMaps = (() => {
       element('community-history-legend').hidden = true;
       element('community-confidence-legend').hidden = true;
       element('zone-community-accounts').hidden = true;
-      period.options[0].textContent = 'Tout l’historique';
-      setOptions(device, [], 'Tous les appareils');
+      period.options[0].textContent = 'Historique';
+      selectedDevices.clear();
+      renderDevices([]);
+      element('map-device-field').open = false;
+      element('map-device-message').textContent = '';
       setOptions(operator, [], 'Tous les opérateurs');
       element('map-date-range').hidden = true;
       filterStatus.hidden = true;
       filterForm.removeEventListener('change', changeFilters);
+      device.removeEventListener('change', chooseDevices);
       filterForm.removeEventListener('submit', submit);
       selector.removeEventListener('change', changeZone);
       window.removeEventListener('networkmapper-themechange', recolor);
@@ -736,7 +774,19 @@ const personalMaps = (() => {
       map.off('moveend zoomend resize', onMoveEnd);
     }
 
-    return {setVisible, enterDetail, leaveDetail, invalidate, setMode, pauseCommunity, dispose};
+    return {setVisible, enterDetail, leaveDetail, invalidate, setMode, pauseCommunity, dispose,
+      preferences(value, initial) {
+        missingStyle = value.missingStyle;
+        if (initial && !indicatorTouched) {
+          const preferred = {cumulative:'outage', meanTripRate:'mean', quality:'quality'}[value.indicator];
+          if (community()) savedPersonal[4] = preferred;
+          else if (indicator.value !== preferred) {
+            indicator.value = preferred;
+            if (visible()) changeFilters();
+          }
+        }
+        recolor();
+      }};
   }
 
   return {create, viewport, shiftBounds, overlaps};

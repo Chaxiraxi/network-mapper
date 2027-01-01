@@ -2,6 +2,24 @@
 
 const routeLayers = (() => {
   const ManagedCanvas = L.Canvas.extend({
+    _fillStroke(ctx, layer) {
+      const options = layer.options;
+      const fill = options.fillColor;
+      if (!options.hatched) return L.Canvas.prototype._fillStroke.call(this, ctx, layer);
+      const tile = document.createElement('canvas');
+      tile.width = tile.height = 8;
+      const brush = tile.getContext('2d');
+      brush.strokeStyle = fill;
+      brush.lineWidth = 2;
+      brush.beginPath();
+      brush.moveTo(-2, 2); brush.lineTo(2, -2);
+      brush.moveTo(-2, 10); brush.lineTo(10, -2);
+      brush.moveTo(6, 10); brush.lineTo(10, 6);
+      brush.stroke();
+      options.fillColor = ctx.createPattern(tile, 'repeat') || fill;
+      try { L.Canvas.prototype._fillStroke.call(this, ctx, layer); }
+      finally { options.fillColor = fill; }
+    },
     _redraw() {
       // Leaflet flushes a deleted path on the next frame, which can outlive its canvas.
       if (!this._ctx) {
@@ -13,6 +31,11 @@ const routeLayers = (() => {
   });
 
   const canvasRenderer = options => new ManagedCanvas(options);
+  function missingStyle(style, focused) {
+    if (style === 'transparent') return {hatched:false, fillOpacity:0, opacity:focused ? 1 : 0};
+    if (style === 'hatched') return {hatched:true, fillOpacity:.95};
+    return {hatched:false};
+  }
 
   function removeCanvas(renderer) {
     if (!renderer) return;
@@ -270,6 +293,6 @@ const routeLayers = (() => {
     };
   }
 
-  return {draw, routeGeometry, canvasRenderer, removeCanvas};
+  return {draw, routeGeometry, canvasRenderer, removeCanvas, missingStyle};
 })();
 

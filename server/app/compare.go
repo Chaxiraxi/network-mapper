@@ -26,7 +26,7 @@ func parseComparisonQuery(r *http.Request, now time.Time) (comparisonQuery, erro
 	}
 	input := comparisonQuery{mapQuery: query, reference: strings.ToLower(values.Get("referenceDeviceId"))}
 	input.unidentifiedOperator = query.operator == "unknown"
-	if !validUUID(query.device) || values.Has("paths") {
+	if len(values["deviceId"]) != 1 || !validUUID(query.device) || values.Has("paths") {
 		return input, errors.New("un appareil à comparer est requis")
 	}
 	switch values.Get("mode") {
