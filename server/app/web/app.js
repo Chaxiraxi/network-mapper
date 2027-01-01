@@ -1,0 +1,366 @@
+'use strict';
+
+const element = id => document.getElementById(id);
+const accountDialog = element('account-dialog');
+const tilesDialog = element('tiles-dialog');
+const deleteDialog = element('delete-dialog');
+const historyList = element('history-list');
+const incidentList = element('incident-list');
+const historyStatus = element('history-status');
+const mapStatus = element('map-status');
+const dates = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium', timeStyle: 'short'});
+const apiRoot = './api/v1/';
+const defaultCenter = [46.8, 8.2];
+let map, tiles, detachRoute, locationMarkers, highlight;
+let currentAccount, currentTrip, nextOffset, detailRequest;
+let historyRequest = 0;
+
+async function api(path, options = {}) {
+  const headers = {'X-Network-Mapper-Web': '1'};
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(apiRoot + path, {...options, headers});
+  if (response.status === 204) return null;
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error(result?.error || 'Le serveur est temporairement indisponible.');
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+function duration(ms) {
+  const seconds = Math.round(ms / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds % 3600 / 60);
+  const rest = seconds % 60;
+  if (ms > 0 && seconds === 0) return '< 1 s';
+  return [hours && hours + ' h', minutes && minutes + ' min', (rest || !seconds) && rest + ' s'].filter(Boolean).join(' ');
+}
+
+function child(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function initMap() {
+  if (!map) {
+    map = L.map('map', {preferCanvas: true, zoomAnimation: false, minZoom: 2, maxZoom: 19})
+      .setView(defaultCenter, 7);
+    L.control.scale({imperial: false}).addTo(map);
+  }
+  map.invalidateSize();
+}
+
+function setTiles(enabled) {
+  if (!map) return;
+  if (enabled && !tiles) {
+    tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
+    }).addTo(map);
+  } else if (!enabled && tiles) {
+    tiles.remove();
+    tiles = null;
+  }
+  element('map-background').setAttribute('aria-pressed', String(Boolean(tiles)));
+}
+
+function clearTrip() {
+  if (deleteDialog.open) deleteDialog.close();
+  detailRequest?.abort();
+  detailRequest = null;
+  detachRoute?.();
+  detachRoute = null;
+  locationMarkers?.remove();
+  locationMarkers = null;
+  highlight = null;
+  currentTrip = null;
+  incidentList.replaceChildren();
+  element('incident-status').textContent = '';
+  element('trip-metrics').hidden = true;
+  element('trip-caption').textContent = 'Sélectionnez un trajet pour l’afficher.';
+  mapStatus.textContent = '';
+}
+
+function showLogin(message = '') {
+  currentAccount = null;
+  historyRequest++;
+  clearTrip();
+  setTiles(false);
+  map?.setView(defaultCenter, 7, {animate: false});
+  historyList.replaceChildren();
+  tokenList.replaceChildren();
+  clearNewToken();
+  element('workspace').hidden = true;
+  element('account-bar').hidden = true;
+  if (accountDialog.open) accountDialog.close();
+  if (tilesDialog.open) tilesDialog.close();
+  element('access').hidden = false;
+  element('login-error').textContent = message;
+}
+
+function showAccount(account) {
+  currentAccount = account;
+  element('access').hidden = true;
+  element('workspace').hidden = false;
+  element('account-bar').hidden = false;
+  element('account-name').textContent = account.username;
+  document.querySelector('.avatar').textContent = account.username.slice(0, 2);
+  initMap();
+  map.setView(defaultCenter, 7, {animate: false});
+  loadHistory(false);
+}
+
+function showError(error, target) {
+  if (error.status === 401) showLogin('Votre session a expiré.');
+  else target.textContent = error.message;
+}
+
+async function loadHistory(append) {
+  const request = ++historyRequest;
+  const offset = append ? nextOffset : 0;
+  historyStatus.textContent = 'Chargement des trajets…';
+  element('more-trips').disabled = true;
+  try {
+    const page = await api('trips?offset=' + offset);
+    if (request !== historyRequest || !currentAccount) return;
+    if (!append) historyList.replaceChildren();
+    for (const trip of page.trips) {
+      const item = child('li', '');
+      const button = child('button', '', 'trip-button');
+      button.type = 'button';
+      button.dataset.trip = trip.uuid;
+      if (trip.uuid === currentTrip) button.setAttribute('aria-current', 'true');
+      const trouble = trip.outageCount === 0 ? 'Aucune coupure' : trip.outageCount + ' coupure' + (trip.outageCount > 1 ? 's' : '');
+      const info = [trip.device, trip.status === 'interrupted' ? 'Interrompu' : 'Terminé'].filter(Boolean).join(' · ');
+      button.append(child('strong', dates.format(trip.startedUtcMs)), child('span', info),
+        child('span', trip.observedMs > 0 ? trouble + ' · ' + duration(trip.observedMs) + ' observées' : 'Connectivité inconnue',
+          trip.outageCount > 0 ? 'trip-issue' : ''));
+      button.addEventListener('click', () => loadTrip(trip.uuid));
+      item.append(button);
+      historyList.append(item);
+    }
+    nextOffset = page.nextOffset;
+    element('more-trips').hidden = nextOffset === null;
+    historyStatus.textContent = historyList.children.length ? '' : 'Envoyez un trajet clôturé depuis Android pour le consulter ici.';
+    if (!currentTrip && !append && page.trips.length) loadTrip(page.trips[0].uuid);
+  } catch (error) {
+    if (request === historyRequest) showError(error, historyStatus);
+  } finally {
+    if (request === historyRequest) element('more-trips').disabled = false;
+  }
+}
+
+async function loadTrip(id) {
+  clearTrip();
+  currentTrip = id;
+  for (const button of historyList.querySelectorAll('button')) {
+    if (button.dataset.trip === id) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
+  mapStatus.textContent = 'Chargement du trajet…';
+  const request = new AbortController();
+  detailRequest = request;
+  try {
+    const trip = await api('trips/' + encodeURIComponent(id), {signal: request.signal});
+    if (detailRequest !== request || !currentAccount) return;
+    showTrip(trip);
+  } catch (error) {
+    if (detailRequest === request && error.name !== 'AbortError') showError(error, mapStatus);
+  }
+}
+
+function showTrip(trip) {
+  const geometry = routeLayers.routeGeometry(trip);
+  element('trip-caption').textContent = [dates.format(trip.startedUtcMs), trip.status === 'interrupted' ? 'Interrompu' : 'Terminé'].join(' · ');
+  element('observed-duration').textContent = trip.observedMs > 0 ? duration(trip.observedMs) : 'Inconnue';
+  element('outage-duration').textContent = trip.observedMs > 0 ? duration(trip.outageMs) : '—';
+  element('outage-count').textContent = trip.observedMs > 0 ? trip.outageCount : '—';
+  element('trip-metrics').hidden = false;
+  mapStatus.textContent = geometry.positions.length ? '' : 'Aucune position GPS exploitable pour ce trajet.';
+  if (!geometry.positions.length) map.setView(defaultCenter, 7);
+  else {
+    const bounds = L.latLngBounds(geometry.positions);
+    map.fitBounds(bounds, {padding: [34, 34], maxZoom: 17, animate: false});
+  }
+  detachRoute = routeLayers.draw(map, geometry);
+  locationMarkers = L.layerGroup().addTo(map);
+  if (geometry.positions.length) {
+    const first = geometry.positions[0];
+    const last = geometry.positions.at(-1);
+    L.circleMarker(first, {radius: 5, color: '#fff', fillColor: '#126f9f', fillOpacity: 1, weight: 2})
+      .bindTooltip('Première position').addTo(locationMarkers);
+    if (last !== first && (last[0] !== first[0] || last[1] !== first[1])) {
+      L.circleMarker(last, {radius: 5, color: '#fff', fillColor: '#243e55', fillOpacity: 1, weight: 2})
+        .bindTooltip('Dernière position').addTo(locationMarkers);
+    }
+  }
+  element('incident-status').textContent = trip.observedMs === 0 ? 'Connectivité indéterminée.' :
+    trip.outages.length === 0 ? 'Aucune coupure pendant la durée observée.' : '';
+  for (const [index, span] of trip.outages.entries()) {
+    const label = 'Coupure ' + (index + 1) + ' · ' + duration(span[1] - span[0]);
+    const button = child('button', label);
+    button.type = 'button';
+    const position = geometry.markers[index];
+    button.addEventListener('click', () => focusOutage(position, button));
+    const item = child('li', '');
+    item.append(button);
+    incidentList.append(item);
+    if (position) L.circleMarker(position, {radius: 5, fillColor: '#c94446', color: '#fff', weight: 2, fillOpacity: 1})
+      .bindTooltip(label).on('click', () => focusOutage(position, button)).addTo(locationMarkers);
+  }
+}
+
+function focusOutage(position, button) {
+  for (const candidate of incidentList.querySelectorAll('button')) candidate.removeAttribute('aria-current');
+  button.setAttribute('aria-current', 'true');
+  if (highlight) locationMarkers.removeLayer(highlight);
+  highlight = null;
+  element('incident-status').textContent = position ? '' : 'Aucune position GPS exploitable pendant cette coupure.';
+  if (position) {
+    map.setView(position, Math.max(map.getZoom(), 14), {animate: false});
+    highlight = L.circleMarker(position, {radius: 12, color: '#872838', weight: 2, fill: false, interactive: false})
+      .addTo(locationMarkers);
+  }
+}
+
+element('login-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button');
+  element('login-error').textContent = '';
+  button.disabled = true;
+  try {
+    const {username, password} = Object.fromEntries(new FormData(form));
+    const account = await api('auth/login', {method: 'POST', body: JSON.stringify({username, password})});
+    form.reset();
+    showAccount(account);
+  } catch (error) {
+    element('login-error').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+element('delete-trip').addEventListener('click', () => {
+  if (!currentAccount || !currentTrip) return;
+  element('delete-error').textContent = '';
+  deleteDialog.showModal();
+});
+element('confirm-delete-trip').addEventListener('click', async event => {
+  if (!currentAccount || !currentTrip) return;
+  const owner = currentAccount;
+  const trip = currentTrip;
+  const button = event.currentTarget;
+  button.disabled = true;
+  element('delete-error').textContent = '';
+  try {
+    await api('trips/' + encodeURIComponent(trip), {method: 'DELETE', body: JSON.stringify({confirm: true})});
+    if (currentAccount !== owner) return;
+    if (currentTrip === trip) clearTrip();
+    await loadHistory(false);
+  } catch (error) {
+    if (currentAccount === owner && currentTrip === trip && deleteDialog.open) {
+      showError(error, element('delete-error'));
+    }
+  } finally {
+    button.disabled = false;
+  }
+});
+
+element('refresh-history').addEventListener('click', () => loadHistory(false));
+element('more-trips').addEventListener('click', () => loadHistory(true));
+element('map-background').addEventListener('click', () => tiles ? setTiles(false) : tilesDialog.showModal());
+element('enable-tiles').addEventListener('click', () => { setTiles(true); tilesDialog.close(); });
+
+const tokenStatus = element('token-status');
+const tokenList = element('token-list');
+const tokenOutput = element('token-output');
+const tokenPanel = element('new-token');
+
+function clearNewToken() {
+  tokenOutput.value = '';
+  tokenPanel.hidden = true;
+}
+accountDialog.addEventListener('close', clearNewToken);
+element('account-menu').addEventListener('click', () => {
+  tokenStatus.textContent = '';
+  loadTokens();
+  accountDialog.showModal();
+});
+
+async function loadTokens() {
+  const owner = currentAccount;
+  try {
+    const tokens = await api('auth/tokens');
+    if (owner !== currentAccount) return;
+    tokenList.replaceChildren();
+    for (const token of tokens) {
+      const item = child('li', token.label);
+      const button = child('button', 'Révoquer', 'secondary');
+      button.type = 'button';
+      button.addEventListener('click', async () => {
+        try {
+          button.disabled = true;
+          await api('auth/tokens/' + encodeURIComponent(token.id), {method: 'DELETE'});
+          if (owner !== currentAccount) return;
+          clearNewToken();
+          await loadTokens();
+        } catch (error) {
+          button.disabled = false;
+          if (owner === currentAccount) showError(error, tokenStatus);
+        }
+      });
+      item.append(button);
+      tokenList.append(item);
+    }
+  } catch (error) { if (owner === currentAccount) showError(error, tokenStatus); }
+}
+
+element('token-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button');
+  button.disabled = true;
+  tokenStatus.textContent = '';
+  const openingAccount = currentAccount;
+  try {
+    const {label} = Object.fromEntries(new FormData(form));
+    const result = await api('auth/tokens', {method: 'POST', body: JSON.stringify({label})});
+    if (openingAccount !== currentAccount) return;
+    form.reset();
+    if (accountDialog.open) {
+      tokenOutput.value = result.token;
+      tokenPanel.hidden = false;
+    }
+    await loadTokens();
+  } catch (error) {
+    if (openingAccount === currentAccount) showError(error, tokenStatus);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+element('copy-token').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(tokenOutput.value);
+    tokenStatus.textContent = 'Jeton copié.';
+  } catch {
+    tokenOutput.select();
+    tokenStatus.textContent = 'Sélectionnez le jeton pour le copier.';
+  }
+});
+
+element('logout').addEventListener('click', async () => {
+  try {
+    await api('auth/logout', {method: 'POST'});
+    showLogin();
+  } catch (error) { showError(error, tokenStatus); }
+});
+
+api('auth/me').then(showAccount).catch(error => showLogin(error.status === 401 ? '' : error.message));
+
+

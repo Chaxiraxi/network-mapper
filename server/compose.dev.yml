@@ -1,0 +1,63 @@
+name: network-mapper-v01-dev
+
+x-go-dev: &go-dev
+  image: golang:1.27-alpine
+  working_dir: /src
+  user: "${NM_DEV_UID:-1000}:${NM_DEV_GID:-1000}"
+  environment:
+    GOMAXPROCS: "2"
+    GOMEMLIMIT: 480MiB
+    GOPATH: /cache/modules
+    GOCACHE: /cache/build
+    GOTMPDIR: /cache/work
+    CGO_ENABLED: "0"
+  cpus: 1
+  mem_limit: 768m
+  pids_limit: 128
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: ["/tmp:rw,nosuid,nodev,size=128m"]
+  volumes:
+    - ./app:/src:ro
+    - ./out:/out
+    - ./go-cache:/cache
+
+services:
+  compile:
+    <<: *go-dev
+    profiles: [tools]
+    command: ["go", "build", "-p=2", "-o", "/out/network-mapper", "."]
+
+  tests:
+    <<: *go-dev
+    profiles: [tools]
+    command: ["go", "test", "-p=2", "-count=1", "-v", "./..."]
+
+  app:
+    image: network-mapper-v01-dev:local
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    user: "${NM_DEV_UID:-1000}:${NM_DEV_GID:-1000}"
+    environment:
+      SERVER_ID: network-mapper-v01-nuc-dev
+      NM_DATA_DIR: /data
+      NM_LISTEN: "0.0.0.0:18443"
+      NM_TLS_CERT: /tls/localhost.pem
+      NM_TLS_KEY: /tls/localhost-key.pem
+      GOMAXPROCS: "2"
+      GOMEMLIMIT: 320MiB
+    ports: ["127.0.0.1:18443:18443"]
+    volumes:
+      - ./data:/data
+      - ./tls:/tls:ro
+    cpus: 0.75
+    mem_limit: 512m
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=32m"]
+    stop_grace_period: 30s
+

@@ -1,0 +1,16 @@
+/data/
+/app/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+*.pem
+*.key
+*.pfx
+.env
+.env.*
+*.exe
+upload-*.tmp
+/out/
+/go-cache/
+/tls/

@@ -1,0 +1,3 @@
+FROM scratch
+COPY out/network-mapper /network-mapper
+ENTRYPOINT ["/network-mapper"]

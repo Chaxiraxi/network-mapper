@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fafbfc">
+  <title>Network Mapper</title>
+  <link rel="stylesheet" href="./assets/leaflet.css">
+  <link rel="stylesheet" href="./assets/app.css">
+  <script defer src="./assets/leaflet.js"></script>
+  <script defer src="./assets/map.js"></script>
+  <script defer src="./assets/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <a class="brand" href="./"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>Network Mapper</a>
+    <div id="account-bar" class="account-bar" hidden>
+      <button id="account-menu" class="account-button" type="button" aria-haspopup="dialog"><span class="avatar" aria-hidden="true"></span><span id="account-name"></span><span class="chevron" aria-hidden="true"></span></button>
+    </div>
+  </header>
+
+  <main id="access" class="access" hidden>
+    <section class="login-card" aria-labelledby="login-title">
+      <h1 id="login-title">Vos trajets, en détail</h1>
+      <p>Connectez-vous pour retrouver vos trajets et les coupures Internet enregistrées.</p>
+      <form id="login-form">
+        <label for="login-user">Identifiant</label>
+        <input required id="login-user" name="username" autocomplete="username" maxlength="48">
+        <label for="login-pass">Mot de passe</label>
+        <input required id="login-pass" name="password" type="password" autocomplete="current-password" maxlength="1024">
+        <button class="primary" type="submit">Se connecter</button>
+        <p class="form-message" id="login-error" role="status"></p>
+      </form>
+    </section>
+  </main>
+
+  <main id="workspace" class="workspace" hidden>
+    <aside class="panel history" aria-labelledby="history-title">
+      <div class="panel-head">
+        <h1 id="history-title">Mes trajets</h1>
+        <button id="refresh-history" class="icon-button" type="button" title="Actualiser l’historique" aria-label="Actualiser l’historique">&#x21BB;</button>
+      </div>
+      <p id="history-status" class="muted" role="status"></p>
+      <ul id="history-list" class="history-list"></ul>
+      <button id="more-trips" class="secondary more-trips" type="button" hidden>Afficher plus de trajets</button>
+    </aside>
+
+    <section class="map-panel" aria-labelledby="map-title">
+      <div class="map-head">
+        <div><h2 id="map-title">Carte personnelle</h2><p id="trip-caption" class="muted">Sélectionnez un trajet pour l’afficher.</p></div>
+        <button id="map-background" class="secondary" type="button" aria-pressed="false">Fond OpenStreetMap</button>
+      </div>
+      <div id="map" aria-label="Carte interactive du trajet"></div>
+      <div class="map-legend" aria-label="Légende de la carte">
+        <span><i class="legend-line"></i>Connectivité observée</span>
+        <span><i class="legend-line outage"></i>Coupure</span>
+        <span><i class="legend-line unknown"></i>Mesure inconnue</span>
+      </div>
+      <p id="map-status" class="muted map-status" role="status"></p>
+      <div id="trip-metrics" class="trip-metrics" hidden>
+        <dl class="metrics">
+          <div><dt>Connectivité observée</dt><dd id="observed-duration"></dd></div>
+          <div><dt>Temps sans Internet</dt><dd id="outage-duration"></dd></div>
+          <div><dt>Coupures</dt><dd id="outage-count"></dd></div>
+        </dl>
+        <section id="incidents" aria-labelledby="incidents-title">
+          <h3 id="incidents-title">Coupures du trajet</h3>
+          <p id="incident-status" class="muted" role="status"></p>
+          <ul id="incident-list" class="incident-list"></ul>
+        </section>
+        <button id="delete-trip" class="secondary danger trip-delete" type="button">Supprimer ce trajet du serveur</button>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="account-dialog" aria-labelledby="account-title">
+    <div class="panel-head"><h2 id="account-title">Mon compte</h2><form method="dialog"><button class="icon-button close-button" aria-label="Fermer" type="submit">&times;</button></form></div>
+    <section aria-labelledby="tokens-title">
+      <h3 id="tokens-title">Jetons personnels</h3>
+      <p class="muted">Un jeton permet de connecter Android à ce compte. Conservez-le comme un mot de passe.</p>
+      <form id="token-form">
+        <label for="token-label">Nom du jeton</label>
+        <div class="form-row"><input id="token-label" name="label" required maxlength="80" placeholder="Téléphone"><button type="submit" class="primary">Créer</button></div>
+      </form>
+      <div id="new-token" hidden>
+        <label for="token-output">Copiez ce jeton. Il est affiché une seule fois.</label>
+        <div class="form-row"><input id="token-output" readonly><button id="copy-token" class="secondary" type="button">Copier</button></div>
+      </div>
+      <p id="token-status" class="form-message" role="status"></p>
+      <ul id="token-list" class="token-list"></ul>
+    </section>
+    <div class="dialog-foot"><button id="logout" class="secondary" type="button">Se déconnecter</button></div>
+  </dialog>
+
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <div class="panel-head"><h2 id="delete-title">Supprimer définitivement ce trajet ?</h2></div>
+    <p>Le trajet sera supprimé du serveur. Toutes ses copies seront supprimées de vos téléphones lors de leur prochaine synchronisation.</p>
+    <p id="delete-error" class="form-message" role="status"></p>
+    <div class="dialog-foot">
+      <form method="dialog"><button class="secondary" type="submit" autofocus>Annuler</button></form>
+      <button id="confirm-delete-trip" class="primary danger" type="button">Supprimer définitivement</button>
+    </div>
+  </dialog>
+
+  <dialog id="tiles-dialog" aria-labelledby="tiles-title">
+    <div class="panel-head"><h2 id="tiles-title">Fond OpenStreetMap</h2><form method="dialog"><button class="icon-button close-button" aria-label="Fermer" type="submit">&times;</button></form></div>
+    <p>Les requêtes de fond de carte communiquent les zones affichées à OpenStreetMap.</p>
+    <div class="dialog-foot"><button id="enable-tiles" class="primary" type="button">Afficher le fond</button></div>
+  </dialog>
+</body>
+</html>
+

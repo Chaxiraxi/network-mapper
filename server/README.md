@@ -1,0 +1,120 @@
+# Network Mapper · serveur
+
+L’instance de test réunit la connexion Android, les tests de débit NUC, l’envoi manuel d’un trajet clôturé et l’espace personnel Web. L’administrateur crée les comptes en ligne de commande. Depuis le Web, chaque membre peut aussi créer et révoquer ses jetons personnels.
+
+## Lancer une instance d’essai distincte
+
+Prérequis sous Windows : Go 1.27 et PowerShell 7. Utiliser un dossier de données privé, accessible au seul compte qui lance le serveur. Garder distincts les données, le nom d’instance, les comptes et le certificat de chaque environnement.
+
+Depuis la racine du dépôt, compiler le binaire local.
+
+```powershell
+Push-Location server/app
+go build -o "$env:TEMP/network-mapper-v01.exe" .
+Pop-Location
+```
+
+Pour configurer HTTPS, fournir à un nouveau serveur un certificat et une clé privée au format PEM. Le certificat de test doit couvrir le nom d’hôte ou l’adresse de boucle locale choisis. Réserver un certificat autosigné aux essais. Pour Android, faire approuver la CA de test uniquement par le client d’instrumentation ou la copie de débogage isolée, comme décrit dans le [guide Android](../docs/android-v01.md).
+
+```powershell
+$env:NM_DATA_DIR = Join-Path $env:TEMP 'network-mapper-v01-data'
+$env:SERVER_ID = 'network-mapper-v01-test'
+$env:NM_LISTEN = '127.0.0.1:18443'
+$env:NM_TLS_CERT = 'C:/chemin-local/localhost.pem'
+$env:NM_TLS_KEY = 'C:/chemin-local/localhost-key.pem'
+Read-Host 'Mot de passe de test Alice' -MaskInput | & "$env:TEMP/network-mapper-v01.exe" create-user alice
+Read-Host 'Mot de passe de test Bob' -MaskInput | & "$env:TEMP/network-mapper-v01.exe" create-user bob
+& "$env:TEMP/network-mapper-v01.exe"
+```
+
+Ou ouvrir l’[instance locale](https://127.0.0.1:18443/) lorsqu’elle est déjà lancée. Vérifier avec `curl.exe --cacert "$env:NM_TLS_CERT" https://127.0.0.1:18443/`. Pour essayer depuis un téléphone physique connecté, utiliser `adb reverse tcp:18443 tcp:18443` et configurer `https://127.0.0.1:18443` dans la copie Android isolée.
+
+Le mode `NM_TLS_PROXY=1` délègue TLS à un proxy HTTPS. Dans ce mode, réserver le port HTTP d’origine à la boucle locale ou au réseau privé du proxy. Le mode `NM_INSECURE_LOOPBACK=1` sert aux essais HTTP et exige une adresse IP de boucle locale. `BASE_PATH` peut contenir un préfixe commun aux routes Web, REST et débit. `PORT` définit le port par défaut lorsque `NM_LISTEN` est absent. `SERVER_ID` est un identifiant stable et obligatoire au démarrage du service.
+
+## Contrat REST V0.1
+
+Les API Android utilisent `Authorization: Bearer <jeton>`. Les jetons de connexion expirent au bout de 30 jours. Les jetons personnels restent valables jusqu’à révocation. Le Web utilise un cookie HttpOnly, SameSite=Strict et Secure en HTTPS. Les mutations Web par cookie exigent l’en-tête `X-Network-Mapper-Web: 1`.
+
+| Méthode et route | Requête et réponse |
+| --- | --- |
+| `POST /api/v1/auth/login` | JSON `{username,password}`. Retourne `{accountId,username,token}` pour Android. La variante Web utilise le cookie et omet le jeton de la réponse. |
+| `GET /api/v1/auth/me` | Retourne `{accountId,username}` où `accountId` est un UUID stable. |
+| `POST /api/v1/auth/logout` | Révoque le jeton de session et renvoie 204, y compris après expiration. Un jeton personnel se révoque dans le panneau du compte Web. |
+| `GET, POST /api/v1/auth/tokens` | Cookie Web et en-tête Web. GET liste les jetons. POST reçoit `{label}` et renvoie `{token}` une seule fois. |
+| `DELETE /api/v1/auth/tokens/{id}` | Révoque un jeton personnel du compte via le Web. |
+| `POST /api/v1/trips` | Envoie un ZIP Android `application/zip` au format d’export v1, avec un seul trajet `completed` ou `interrupted`. L’en-tête optionnel `X-Device-Id` contient un UUID d’installation. |
+| `GET /api/v1/trips?offset=0` | Retourne `{trips,nextOffset}` avec 50 trajets par page, dans l’ordre décroissant des départs. `nextOffset` vaut `null` à la dernière page. |
+| `GET /api/v1/trips/{uuid}` | Retourne le détail d’un trajet du compte, avec ses points GPS et ses intervalles observés et de coupure. Un trajet hors compte retourne 404. |
+| `GET /v1/ping`, `GET /v1/capabilities`, `GET /v1/download`, `POST /v1/upload` | Reprend le protocole de débit NUC existant avec le jeton du compte. `apiVersion` reste à 1. |
+
+Un envoi réussi retourne 201 et `{uuid,status:"created"}`. Si le même compte renvoie des mesures identiques pour ce UUID, il reçoit 200 et `{uuid,status:"already_exists"}`. Si les mesures ou métadonnées diffèrent, le serveur garde la version validée et renvoie 409 et `{uuid,status:"conflict",error}`. Les identifiants SQLite locaux, l’ordre des clés JSON et les métadonnées techniques du ZIP sont exclus de la comparaison. Le premier appareil renseigné est conservé pour un trajet validé.
+
+La taille maximale du ZIP est de 256 Mio, avec 1 Mio de métadonnées et 256 Mio d’observations décompressées. Un ZIP incomplet ou invalide ne crée aucun trajet. Le serveur valide puis enregistre l’original et sa projection Web dans la même transaction SQLite. Les tentatives simultanées peuvent recevoir 429 avec `Retry-After`. Les réponses de carte et d’historique acceptent gzip.
+
+Les dates de départ et de fin sont des timestamps Unix en millisecondes. Un point de carte est un triplet `[tempsRelatifMs,latitude,longitude]` et les intervalles observés et de coupure prennent la forme `[débutRelatifMs,finRelativeMs]`. Ils se réfèrent à `timeOriginMs` sur l’horloge monotone des mesures. Le calcul distingue la durée totale du trajet, la connectivité effectivement observée et la durée sans Internet. La fin d’un enregistrement interrompu ne crée pas de coupure.
+
+## Vérifications
+
+Depuis `server/app`, exécuter `go test -count=1 -v ./...` et `go vet ./...`. La suite couvre le protocole de débit, les sessions et jetons, l’isolation intercompte, le renvoi et la divergence d’un UUID, la reprise depuis la base, les trajets invalides et l’annulation de la transaction en cas d’échec. Pour l’essai physique, voir le [guide Android](../docs/android-v01.md).
+
+Pour vérifier la carte, ouvrir un trajet comportant des positions et une coupure, puis sélectionner la coupure et comparer ses durées à Android. Ouvrir ensuite un compte distinct pour vérifier que son historique et le cadrage de la carte sont indépendants. Le tracé utilise WebGL avec repli sur Canvas. Il reste interactif sans fond tiers. Si le membre active le fond OpenStreetMap, son navigateur communique les zones affichées au fournisseur de tuiles.
+
+Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les agrégats communautaires, les restitutions de trajets et la synchronisation automatique relèvent des versions suivantes. Les calculs de durée de cette version sont préparés par le serveur pendant la validation du trajet. Le navigateur charge un détail par trajet et ne fait aucune requête de données pendant le déplacement sur la carte.
+
+## Production
+
+La V0.2.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.2.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v02/`. Le script `rollback-production` rétablit l’image V0.1 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+
+## Essai de développement sur le NUC
+
+Le service public de production est [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le projet Docker `network-mapper-v01-dev` tourne séparément sur `chaxiraxi@192.168.1.100` dans `/home/chaxiraxi/network-mapper-dev-v01`. Il possède son propre réseau, sa base, ses comptes synthétiques et son certificat d’essai. Le port HTTPS lié à la boucle locale du NUC est `127.0.0.1:18443`. Le conteneur cible est limité à 0,75 cœur, 512 Mio et 64 processus.
+
+Le dossier de développement contient `app/`, `compose.dev.yml`, `Dockerfile.dev` et `Dockerfile.dev.dockerignore`. Pour préparer une nouvelle copie, créer sous ce dossier privé les sous-dossiers `data`, `tls`, `out` et `go-cache/work` avec l’UID/GID du compte SSH. Utiliser un certificat de test PEM avec les SAN `localhost` et `127.0.0.1`. La clé privée reste dans `tls/localhost-key.pem` sur le NUC. Les commandes suivantes s’exécutent depuis la racine de cette copie SSH.
+
+```sh
+cd /home/chaxiraxi/network-mapper-dev-v01
+docker compose -f compose.dev.yml run --rm --no-deps compile
+docker compose -f compose.dev.yml build app
+docker compose -f compose.dev.yml up -d --no-deps app
+docker compose -f compose.dev.yml run --rm --no-deps tests
+```
+
+Pour ajouter un compte fictif, transmettre le mot de passe à l’entrée standard de `docker compose -f compose.dev.yml run --rm --no-deps -T app create-user IDENTIFIANT`. Les commandes `compile` et `tests` utilisent une image Go et sont limitées à un cœur et 768 Mio.
+
+Sur le PC, récupérer seulement `tls/localhost.pem` via SCP et conserver la vérification normale de la clé SSH. Ouvrir deux terminaux locaux.
+
+```powershell
+# Terminal 1 — tunnel HTTPS
+ssh -NT -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:28443:127.0.0.1:18443 chaxiraxi@192.168.1.100
+
+# Terminal 2, depuis la racine du dépôt — démo Web locale
+node server/web-tunnel.mjs C:/chemin-local/localhost.pem
+```
+
+Ouvrir la [démo Web NUC](http://localhost:28080/). Son relais de boucle locale vérifie le certificat HTTPS d’essai du tunnel. Pour Android, lancer `adb reverse tcp:28443 tcp:28443` et utiliser `https://127.0.0.1:28443` dans le client d’instrumentation qui approuve le certificat de test. Les deux accès utilisent la même base NUC. Pour vérifier le débit en développement, limiter les transferts à des sondes courtes, sans mesure de charge sur le NUC.
+
+Pour arrêter le projet isolé depuis le NUC, utiliser `docker compose -f compose.dev.yml down` dans sa copie de développement. Pour fermer les accès PC, arrêter les deux processus locaux et utiliser `adb reverse --remove tcp:28443`. Les bases de développement sont conservées sur le NUC.
+
+
+
+## Synchronisation V0.2
+
+L’API de synchronisation garde le format ZIP Network Mapper v1. L’application Android appelle les routes de synchronisation avec le jeton Bearer du compte et `X-Device-Id` égal à l’UUID persistant de son installation. L’identifiant d’appareil ne remplace pas l’authentification.
+
+| Route | Comportement |
+| --- | --- |
+| `GET /api/v1/sync?since=0` | Manifeste complet. Pour les mises à jour, transmettre le dernier `cursor` dans `since`. La réponse `{version:1,changes,cursor,hasMore}` contient jusqu’à 200 entrées par page, triées par révision. Continuer tant que `hasMore` vaut true. |
+| `GET /api/v1/trips/{uuid}/archive` | Restitue les octets ZIP originaux du trajet actif rattaché à cette installation, ainsi que `X-Trip-Revision` et `X-Trip-Digest`. Un trajet actif absent ou d’un autre appareil renvoie 404. Un trajet supprimé explicitement dans ce compte renvoie 410 avec sa preuve de suppression. |
+| `POST /api/v1/trips` | Conserve les codes 201, 200 et 409. La réponse comporte la révision serveur et le digest lorsque le trajet correspond à l’appareil. Un UUID supprimé explicitement dans ce compte renvoie 410. |
+| `DELETE /api/v1/trips/{uuid}` | Réservé à la session Web et protégé par l’en-tête Web. Reçoit `{"confirm":true}`. Retire l’archive et son historique dans la même transaction que l’enregistrement de la suppression. |
+
+Une entrée du manifeste contient `{uuid,deviceId,deleted,revision,digest}`. `digest` est le SHA-256 hexadécimal canonique utilisé pour vérifier l’idempotence des archives. Une révision est monotone au sein du compte. Une répétition identique conserve la révision initiale. L’archivage est atomique et le serveur garde la version existante en cas de divergence. Pour un UUID actif rattaché à un autre appareil, la réponse de conflit n’expose pas ses mesures ni sa révision.
+
+Les entrées actives sont filtrées par appareil. Chaque suppression Web explicite est diffusée à tous les appareils du même compte lors de leur prochaine synchronisation complète ou incrémentale. Elle conserve uniquement l’UUID, l’identifiant d’origine, la révision et le digest du trajet supprimé. Un 404 ou l’absence d’un UUID dans un manifeste ne constitue pas une suppression. Les anciens trajets V0.1 qui n’ont pas d’identifiant d’appareil restent consultables sur le Web.
+
+Pour l’essai V0.2 sur le NUC, la copie isolée se trouve dans `/home/chaxiraxi/network-mapper-dev-v02` et utilise `docker compose -f compose.dev.yml run --rm --no-deps tests`. Son port HTTPS NUC est `127.0.0.1:19443`. Le tunnel PC utilise `127.0.0.1:29443` et la démo Web locale `http://localhost:29080/`. Pour relancer le relais Web, passer les ports `29080 29443` après le PEM au script `server/web-tunnel.mjs`.
+
+Le redémarrage V0.2 reprend les trajets V0.1 dans le manifeste sans réécrire leurs ZIP. En cas de retour arrière applicatif, conserver le volume SQLite vivant avec les nouvelles archives et les suppressions. La base empêche le binaire V0.1 de recréer un UUID supprimé. Au retour en V0.2, le manifeste reprend aussi les nouveaux trajets enregistrés par la V0.1 pendant le retour arrière.
+
