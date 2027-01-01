@@ -61,7 +61,7 @@ Pour vérifier la carte, ouvrir un trajet comportant des positions et une coupur
 
 Le manifeste de synchronisation et les ZIP Android conservent la version de format 1. Le binaire annonce sa version dans `GET /v1/capabilities` et conserve `apiVersion: 1`. Pour une réinstallation, conserver le dossier de données et `SERVER_ID`. Reprendre l’installation Android connue ou rattacher explicitement une nouvelle installation au téléphone historique avant de restaurer ses trajets.
 
-Le lot serveur V0.12.1 ne requiert pas de mise à niveau de l’APK. Le prochain APK V1.0.0 est prévu avec le `versionCode` 14 après la version Android V0.11.3 de code 13.
+L’APK V1.0.0 porte le `versionCode` 14 après l’APK Android V0.11.3 de code 13. Une mise à niveau sur place conserve l’installation, les réglages et l’historique local. Pour remplacer une installation ou un appareil, suivre la procédure de rattachement et de restauration du [guide Android](../docs/android-v02.md).
 
 ## Production
 
@@ -72,13 +72,13 @@ Le lot serveur V0.12.1 ne requiert pas de mise à niveau de l’APK. Le prochain
 Depuis `~/Stack/network-mapper-dev`, avec Bash, Docker Compose, Python 3, Git, `flock` et les outils Linux de contrôle d’intégrité :
 
 ```sh
-bash nuc-release.sh check 0.12.1
+bash nuc-release.sh check 1.0.0
 # Si un retour applicatif est décidé :
 bash nuc-release.sh rollback
-bash nuc-release.sh check 0.12.0
-# Pour reprendre la version qui était active avant ce retour :
-bash nuc-release.sh resume 0.12.1
 bash nuc-release.sh check 0.12.1
+# Pour reprendre la version qui était active avant ce retour :
+bash nuc-release.sh resume 1.0.0
+bash nuc-release.sh check 1.0.0
 ```
 
 Adapter les versions aux deux images réellement concernées. Le retour et la reprise utilisent le même verrou exclusif que le déploiement. Le contrôle lit le tag Docker et l’ID de l’image en service puis vérifie la version annoncée, le HTML et les routes protégées. Les images récentes portent le SHA-256 HTML exact dans un label. Pour les anciennes images, le contrôle lit le HTML du tag Git correspondant et normalise les fins de ligne LF/CRLF.
@@ -770,9 +770,9 @@ Le banc Linux opt-in `NM_RUN_MAP_WORKLOAD=1 NM_MAP_COMMUNITY_QUALITY=1 NM_MAP_TR
 
 Relevé NUC sur ce jeu synthétique, en tuiles. Les carrés passent de 586 ms (taux seul) à 688 ms (qualité) à froid. Les hexagones passent de 1 145 à 1 370 ms. Les médianes à chaud restent inférieures à 1 ms. La cellule dense regroupant les 124 800 intervalles répond en 473 ms à froid et 0,19 ms à chaud. Le pic RSS du processus est de 34 784 Kio sur ce passage.
 
-## Recette intégrée V0.12.0
+## Recette intégrée V1.0.0
 
-Le serveur annonce `serverVersion: "0.12.0"` dans les capacités de débit et conserve `apiVersion: 1`. Le manifeste de synchronisation conserve son format version 1 et ses curseurs. La recette vérifie ces réponses sur une copie SQLite cohérente hors réseau, avant et après redémarrage du candidat. Les compteurs, les archives et leur taille annoncée restent identiques. L’identifiant opaque de cache privé change au redémarrage pour invalider une vue ouverte.
+Le serveur annonce `serverVersion: "1.0.0"` dans les capacités de débit et conserve `apiVersion: 1`. Le manifeste de synchronisation conserve son format version 1 et ses curseurs. La recette vérifie ces réponses sur une copie SQLite cohérente hors réseau, avant et après redémarrage du candidat. Les compteurs, les archives et leur taille annoncée restent identiques. L’identifiant opaque de cache privé change au redémarrage pour invalider une vue ouverte. Les procédures de récupération et de reprise sont vérifiées entre V0.12.1 et V1.0.0 dans des bacs synthétiques.
 
 Le contrôle de la carte compare la synthèse privée sur tout l’historique à `tests/diagnostic-oracle.py --compare`. Les charges de 124 800 et 330 000 intervalles s’exécutent séparément dans des bases temporaires fictives. La vérification de la synchronisation mobile et de la participation réciproque se fait avec des comptes synthétiques dédiés à l’instance DEV TLS.
 

@@ -27,6 +27,49 @@ La recette du 1ᵉʳ janvier 2027 a utilisé le NUC et un téléphone Android 16
 - Sous verrou constaté avant et après, les notifications, les actions, le refus de permission et la persistance locale ont été exercés. Après deux premiers essais lancés par commande ciblée, un autre essai avec une fenêtre d’observation de 120 secondes a synchronisé le trajet spontanément en moins de neuf secondes. Ce résultat ne constitue pas un délai garanti par Android.
 - Le navigateur et le NUC ont donné les mêmes résultats sur les vingt vues de comparaison avec l’API classique. Le Worker en a traité seize, le NUC les quatre autres. Le [test de glissement](performances-cartes.md#pendant-le-glissement) a également été contrôlé en WebGL et en Canvas. Les sept tailles de la vue Comparaison ont conservé la position du haut de carte pendant les 5 923 images observées.
 
+## Restauration et reprise en V0.12.1
+
+Le [guide serveur](../server/README.md) décrit les commandes. Les deux [scénarios de reprise](../server/tests/README.md) utilisent uniquement des données fictives dans des volumes Docker isolés du service public.
+
+1. Sur une installation vierge, vérifier la création d’un compte, l’accès privé, les inscriptions fermées et le protocole historique de débit. Créer des trajets, contrôler les archives et faire une sauvegarde SQLite cohérente.
+2. Restaurer la sauvegarde sur un autre volume. Relire les octets du fichier restauré avant de lancer le service. Vérifier son empreinte, son intégrité, les clés étrangères et les archives de ce premier état.
+3. Sur le volume actif de test, changer de version, ajouter un compte et un trajet, en supprimer un autre, modifier des préférences et suspendre le partage. Remettre l’image précédente puis reprendre l’image récente. À chaque étape, contrôler que les nouvelles écritures, la suppression et le refus d’accès communautaire sont toujours effectifs.
+4. Vérifier que le script refuse une configuration altérée, un mauvais identifiant d’image, une liste d’empreintes incomplète, une opération concurrente et une reprise devenue obsolète après rotation.
+
+Le passage de la V0.12.0 à la V0.12.1 puis le retour ont été vérifiés sur le NUC dans les deux scénarios. Une installation vierge en HTTPS direct sur Windows a également passé deux démarrages avec le même dossier de données. Aucun retour arrière n’a été effectué sur la base de production.
+
+## Vérifications pour la livraison V1.0.0
+
+Sur le NUC, reprendre les scénarios ci-dessous et les [mesures de navigation](performances-cartes.md) sur l’image candidate. Vérifier les réponses visibles du navigateur avec l’utilisateur connecté, puis les routes privées sans session. Comparer en HTTPS les octets de la page et des ressources avec ceux du candidat. Confirmer la version déclarée par le service, l’image réellement lancée, l’empreinte du binaire, la sauvegarde et les compteurs de données. L’ancien client doit encore pouvoir se connecter.
+
+Pour le téléphone, l’APK de la V1.0.0 porte le code 14. L’APK précédent de la refonte est la V0.11.3 de code 13. Les changements attendus dans la configuration de production Android se limitent à ces deux valeurs de version. Vérifier les sources, les ressources, les permissions demandées, les paquets et le signataire. Tester l’interopérabilité dans la variante isolée sur téléphone physique. Contrôler l’[inventaire privé](android-inventory.md), la sauvegarde et l’absence de trajet en cours avant l’installation en place. Après installation, comparer l’empreinte de l’APK, l’inventaire et la date d’installation initiale. Les vérifications d’interface de la V0.12.0 restent pertinentes pour les écrans et les fonctions dont les sources et les ressources sont identiques.
+
+Les [indicateurs du guide](guide-web.md#comprendre-une-note-de-qualité) ont été vérifiés sur plusieurs populations de test. Une seule personne a contribué sur l’instance de production lors de la recette. La comparaison indépendante exclut son compte et ne peut donc pas y conclure à une panne de son téléphone. La [politique de confidentialité](politique-confidentialite.md) décrit aussi les risques de déduction lorsque les seuils descendent à un compte.
+
+### Rejouer les tests Android sur les deux variantes
+
+La configuration de compilation habituelle n’expose pas la tâche `testReleaseUnitTest`. Pour la faire apparaître uniquement lors de la recette, enregistrer le bloc suivant dans le fichier temporaire `%TEMP%\enable-release-unit-tests.init.gradle`, à l’extérieur du dépôt.
+
+```groovy
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.androidComponents.beforeVariants(project.androidComponents.selector().withBuildType('release')) {
+                it.enableUnitTest = true
+            }
+        }
+    }
+}
+```
+
+Depuis la racine du projet et avec le chemin du fichier temporaire, lancer les deux jeux de tests et les analyses Lint. Le bloc n’installe rien sur le téléphone.
+
+```powershell
+.\gradlew.bat -I "$env:TEMP\enable-release-unit-tests.init.gradle" :app:testDebugUnitTest :app:testReleaseUnitTest :app:lintDebug :app:lintRelease
+```
+
+Les rapports XML de la V1.0.0 indiquent 78 tests réussis par variante, sans échec ni test ignoré. Lint a relevé 28 avertissements par variante et aucune erreur. Les avertissements concernent les textes d’interface, les commutateurs et les versions de dépendances. Pour l’APK livré, contrôler séparément le [paquet et le certificat](android-inventory.md) sur le fichier signé.
+
 ## Compte et synchronisation
 
 ### Inscription et authentification

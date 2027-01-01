@@ -6,6 +6,8 @@ Network Mapper enregistre la qualité de ta connexion mobile le long d’un traj
 
 ## Installer l’application
 
+L’APK de la refonte **V1.0.0** porte le code de version Android **14**. Le serveur V1.0.0 utilise toujours le format ZIP v1 et l’API de mesure v1. La V0.11.3 de l’application, code 13, reste compatible avec le serveur. Pour le détail des essais, voir la [recette de livraison](docs/recette-v1.md#vérifications-pour-la-livraison-v100).
+
 L’application demande **Android 16 ou une version ultérieure**. Utilise l’APK signé de la refonte fourni par le responsable de ton instance. Sur le téléphone, ouvre le fichier et choisis la mise à jour de l’application existante. Si Android signale une signature incompatible, garde ton installation et demande un APK signé avec la même clé. Une désinstallation supprimerait les trajets locaux.
 
 Les [publications GitHub](https://github.com/Chaxiraxi/network-mapper/releases) peuvent aussi proposer les anciennes versions autonomes 1.1.0 et 1.2.0. La numérotation de la refonte a repris à 0.1.0. Le code de version Android, lui, continue d’augmenter. Pour trouver les fonctions de la refonte, vérifie la présence de **Compte et serveur de mesure** dans les réglages.

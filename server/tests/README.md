@@ -7,8 +7,8 @@ les deux images locales ainsi que `python:3.14-alpine` :
 
 ```sh
 python3 tests/nuc-ops-independent.py \
-  --old-image network-mapper:v0.12.0 --old-version 0.12.0 \
-  --new-image network-mapper-dev:local --new-version 0.12.1
+  --old-image network-mapper:v0.12.1 --old-version 0.12.1 \
+  --new-image network-mapper-dev:local --new-version 1.0.0
 ```
 
 L'oracle crée deux volumes et des conteneurs aux noms aléatoires, sans réseau ni port
@@ -23,7 +23,7 @@ Ce contrôle métier indépendant ne lance pas le script de déploiement de prod
 Le test du script d’exploitation exerce ses fonctions de contrôle et de reprise sur un second bac synthétique :
 
 ```sh
-bash tests/nuc-release-smoke.sh 0.12.0 network-mapper:v0.12.0 0.12.1 network-mapper-dev:local
+bash tests/nuc-release-smoke.sh 0.12.1 network-mapper:v0.12.1 1.0.0 network-mapper-dev:local
 ```
 
 Il lit les deux images locales et crée ses propres tags, volumes et configuration temporaires. Aucun port n’est publié. Il vérifie le démarrage à blanc, la restauration de la sauvegarde dans un second volume, le retour et la reprise sur le volume vivant. Il contrôle la configuration, le verrou, la rotation atomique, le refus d’un mauvais tag ou d’un état de reprise obsolète et la préservation des écritures après changement d’image.
@@ -145,6 +145,8 @@ précision avant cet arrondi.
 Le dernier test démarre un serveur HTTP local et un profil Brave temporaire. Il exécute le Worker réel, puis teste l'absence de Worker, une panne et une réponse tardive après annulation. `BROWSER_PATH` permet de choisir un navigateur Chromium. Par défaut, le test utilise Brave sous Windows. Aucun compte, trajet réel ni service distant ne sont utilisés.
 
 Pour vérifier la stabilité des filtres et de la synthèse pendant les chargements, erreurs et réponses tardives, exécuter `node server/tests/map-layout-independent.cjs`. Le test simule également une révocation et contrôle les largeurs 320 à 1920 pixels en clair et sombre. `NM_CAPTURE_DIR` peut désigner un dossier existant hors dépôt pour conserver les captures fictives.
+
+Rejouer aussi avec `NM_LAYOUT_AUTH_DELAY=1` pour retarder la première réponse `auth/me`, puis vérifier que l’affichage et la mesure des filtres attendent la reprise. Sous PowerShell, définir `$env:NM_LAYOUT_AUTH_DELAY = '1'` avant la commande et supprimer la variable après l’essai. Sous Linux, lancer `NM_LAYOUT_AUTH_DELAY=1 node server/tests/map-layout-independent.cjs`.
 
 Relancer ce test avec `NM_LAYOUT_GRAPH=1` pour vérifier les 25 trajets fictifs non triés, les trois pages du graphique, la revalidation privée, les changements de portée et de compte et une réponse de version arrivée après déconnexion.
 
