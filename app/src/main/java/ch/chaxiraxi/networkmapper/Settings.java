@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -91,6 +92,44 @@ public final class Settings {
     void saveIntervals(long probeMs, long speedMs) {
         validateIntervals(probeMs, speedMs);
         commit(preferences.edit().putLong("probe_interval_ms", probeMs).putLong("speed_interval_ms", speedMs));
+    }
+
+    static final class StationaryPolicy {
+        static final long MAX_DELAY_MINUTES = TimeUnit.NANOSECONDS.toMinutes(Long.MAX_VALUE) / 2;
+        final boolean reminder, autoStop, trim;
+        final long firstMinutes, secondMinutes;
+
+        StationaryPolicy(boolean reminder, boolean autoStop, boolean trim, long firstMinutes, long secondMinutes) {
+            this.reminder = reminder;
+            this.autoStop = autoStop;
+            this.trim = trim;
+            this.firstMinutes = firstMinutes;
+            this.secondMinutes = secondMinutes;
+        }
+
+        static boolean validDelay(long minutes) { return minutes > 0 && minutes <= MAX_DELAY_MINUTES; }
+
+        private static long storedDelay(Object value, long fallback) {
+            if (value instanceof Number && validDelay(((Number) value).longValue())) return ((Number) value).longValue();
+            return fallback;
+        }
+    }
+
+    StationaryPolicy stationaryPolicy() {
+        Map<String, ?> values = preferences.getAll();
+        return new StationaryPolicy(Boolean.TRUE.equals(values.get("stationary_reminder")),
+                Boolean.TRUE.equals(values.get("stationary_auto_stop")), Boolean.TRUE.equals(values.get("stationary_trim")),
+                StationaryPolicy.storedDelay(values.get("stationary_first_minutes"), 15),
+                StationaryPolicy.storedDelay(values.get("stationary_second_minutes"), 30));
+    }
+
+    void saveStationaryPolicy(StationaryPolicy policy) {
+        if (!StationaryPolicy.validDelay(policy.firstMinutes) || !StationaryPolicy.validDelay(policy.secondMinutes)) {
+            throw new IllegalArgumentException("Saisis deux délais en minutes entières positives.");
+        }
+        commit(preferences.edit().putBoolean("stationary_reminder", policy.reminder)
+                .putBoolean("stationary_auto_stop", policy.autoStop).putBoolean("stationary_trim", policy.trim)
+                .putLong("stationary_first_minutes", policy.firstMinutes).putLong("stationary_second_minutes", policy.secondMinutes));
     }
 
     AccountApi.Identity account() {

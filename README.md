@@ -25,6 +25,18 @@ Les captures utilisent des trajets et des mesures fictifs. Fond cartographique �
 
 L’application demande une position GPS et un relevé du réseau chaque seconde. Les sondes HTTPS passent par le réseau mobile toutes les **2 secondes**. Si un serveur de mesure est configuré, un cycle de débit montant et descendant est lancé toutes les **60 secondes** par défaut. Ces deux intervalles sont réglables et s’appliquent à partir du trajet suivant. Les tests de débit peuvent consommer beaucoup de données, y compris en itinérance.
 
+### Éviter d’oublier un enregistrement
+
+Dans **Réglages → Immobilité GPS**, choisis tes options puis touche **Enregistrer les réglages d’immobilité**. Elles s’appliquent au prochain trajet. Elles sont désactivées par défaut, y compris lors d’une mise à jour.
+
+- **Rappel** — après 15 minutes au même endroit, une notification propose **Arrêter** ou **Continuer**. Arrêter conserve les mesures jusqu’au clic. Continuer garde le trajet en cours et suspend le rappel et l’arrêt automatique jusqu’à un nouveau déplacement.
+- **Arrêt automatique** — après 30 minutes supplémentaires sans réponse, le téléphone termine le trajet si des positions fiables confirment toujours l’immobilité. Tu peux activer cet arrêt seul. Dans ce cas, le premier délai s’écoule silencieusement.
+- **Suppression du second délai** — si le téléphone arrête le trajet automatiquement, il retire les mesures de la période de réponse et fixe l’heure de fin au début de cette période. Un arrêt manuel ou une interruption conserve toutes les mesures.
+
+Les deux délais sont réglables en minutes. Par exemple, si tu arrives à 14 h et que tu restes sur place, les délais proposés donnent un rappel vers 14 h 15 et un arrêt automatique vers 14 h 45. Si tu actives aussi la suppression, le trajet conservé se termine vers 14 h 15. Avec le rappel seul, l’enregistrement continue jusqu’à ton intervention.
+
+Le téléphone utilise les positions déjà recueillies pendant le trajet. Repartir annule le compte à rebours. Un GPS imprécis ou interrompu peut retarder le rappel ou empêcher l’arrêt. La localisation précise est nécessaire. Si tu as demandé un rappel et qu’Android bloque ses notifications, le trajet continue pour éviter une suppression inattendue. Utilise **Continuer** pour refuser l’arrêt, car balayer la notification laisse le décompte actif.
+
 ## Carte et trajets
 
 - Télécharge le fond suisse depuis **Réglages** pour afficher la carte hors ligne. Tu peux aussi importer un fichier Mapsforge `.map`.

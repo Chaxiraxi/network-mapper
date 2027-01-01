@@ -315,9 +315,10 @@ final class TripPresentation implements Serializable {
         latestPosition = latest;
     }
 
-    Selection refreshSelection(Selection selected) {
-        if (selected == null || selected.sessionId != chart.sessionId || selectionById == null) return selected;
-        return selectionById.getOrDefault(selected.eventId, selected);
+    Selection refreshSelection(Selection selected, boolean dropMissing) {
+        if (selected == null || selected.sessionId != chart.sessionId) return selected;
+        if (selectionById == null) return dropMissing ? null : selected;
+        return selectionById.getOrDefault(selected.eventId, dropMissing ? null : selected);
     }
 
     /** Share unchanged chunks so the map can retain their existing polyline layers. */

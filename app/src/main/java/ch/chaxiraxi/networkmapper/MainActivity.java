@@ -20,7 +20,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -33,6 +35,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
+import android.widget.Switch;
 import android.widget.ArrayAdapter;
 import android.widget.AdapterView;
 import android.widget.TextView;
@@ -215,7 +218,10 @@ public final class MainActivity extends AppCompatActivity {
         boolean reopenRestore = saved != null && saved.getBoolean("restoreAssistant");
         pendingRestoreReattach = reopenRestore;
         io.execute(() -> {
-            if (!RecordingService.isRunning()) store.recoverInterrupted();
+            if (!RecordingService.isRunning()) {
+                store.recoverInterrupted();
+                if (!RecordingService.isRunning()) StationaryReminder.clear(this);
+            }
             SyncJob.configure(getApplication(), account.automatic(), !reopenRestore);
             ready = true;
             postUi(() -> {
@@ -810,9 +816,10 @@ public final class MainActivity extends AppCompatActivity {
                 while (report.getChildCount() > trip.summary.groups.size() + 2) report.removeViewAt(report.getChildCount() - 1);
                 timelines.get(i).update(presentation.chart);
                 eventLists.get(i).update(presentation.eventRows);
-                selectedObservation = presentation.refreshSelection(selectedObservation);
+                selectedObservation = presentation.refreshSelection(selectedObservation, trip.stationaryTrimmed);
             }
-            if (selectedObservation != null && (filtersChanged || !selectedObservation.extended || oldSelection.start != selectedObservation.start
+            if (oldSelection != null && selectedObservation == null) map.clearSelection();
+            else if (selectedObservation != null && (filtersChanged || !selectedObservation.extended || oldSelection.start != selectedObservation.start
                     || oldSelection.end != selectedObservation.end)) map.renderSelection(selectedObservation, false);
             for (TripMapPanel.Timeline timeline : timelines) timeline.selectEvent(selectedObservation);
             shown = next;
@@ -856,6 +863,8 @@ public final class MainActivity extends AppCompatActivity {
             for (int i = 0; i < shown.trips.size(); i++) {
                 PendingTrip trip = shown.trips.get(i);
                 String status = trip.finished ? (trip.session.status.equals("interrupted") ? "Interrompu" : "Terminé") : "En cours";
+                if (trip.stationaryStop) status = trip.stationaryTrimmed
+                        ? "Arrêté après immobilité · délai d’attente retiré" : "Arrêté après immobilité";
                 long duration = trip.startedElapsedNanos <= 0 || trip.finished ? trip.duration
                         : Math.max(trip.duration, (android.os.SystemClock.elapsedRealtimeNanos() - trip.startedElapsedNanos) / 1_000_000);
                 setText(statuses.get(i), status + " · " + SessionAnalytics.duration(duration)
@@ -900,6 +909,7 @@ public final class MainActivity extends AppCompatActivity {
         final Store.Session session;
         final long revision;
         final boolean finished;
+        final boolean stationaryStop, stationaryTrimmed;
         final String key;
         final TripPresentation.Summary summary;
         final long startedElapsedNanos, duration;
@@ -912,10 +922,12 @@ public final class MainActivity extends AppCompatActivity {
             revision = head.revision;
             finished = !session.status.equals("active");
             key = TripCache.key(session, revision, operator, technology);
-            long start = 0;
-            try { start = new JSONObject(session.profile).optLong("startedElapsedNanos"); }
-            catch (org.json.JSONException ignored) { }
-            startedElapsedNanos = start;
+            JSONObject profile;
+            try { profile = new JSONObject(session.profile); }
+            catch (org.json.JSONException ignored) { profile = new JSONObject(); }
+            startedElapsedNanos = profile.optLong("startedElapsedNanos");
+            stationaryStop = finished && "stationary_timeout".equals(profile.optString("stopReason"));
+            stationaryTrimmed = stationaryStop && profile.optBoolean("stationaryTrimmed");
             TripPresentation cached = finished ? store.tripCache.get(key, true) : null;
             if (cached != null) {
                 prepared = cached;
@@ -925,7 +937,7 @@ public final class MainActivity extends AppCompatActivity {
                 android.util.Log.d("TripDetail", "cache_hit");
                 return;
             }
-            TripHistory loaded = previous == null ? null : previous.history;
+            TripHistory loaded = previous == null || stationaryTrimmed ? null : previous.history;
             if (loaded == null || loaded.revision > revision) loaded = new TripHistory();
             long readingAt = android.os.SystemClock.elapsedRealtime();
             if (loaded.revision < revision) {
@@ -939,7 +951,7 @@ public final class MainActivity extends AppCompatActivity {
             SessionAnalytics analytics = new SessionAnalytics(input, duration, operator, technology);
             summary = new TripPresentation.Summary(analytics, input.ordered, operator);
             prepared = new TripPresentation(session.id, session.startedUtc, summary, input, analytics, duration, operator, technology);
-            if (previous != null) prepared.reuseRoute(previous.prepared);
+            if (previous != null && !stationaryTrimmed) prepared.reuseRoute(previous.prepared);
             needsSave = finished;
         }
 
@@ -1174,6 +1186,7 @@ public final class MainActivity extends AppCompatActivity {
                 catch (Exception error) { error(error); }
             });
         });
+        stationarySettings();
         heading("Carte suisse hors ligne");
         paragraph(settings.mapFile().isFile() ? "Carte installée · " + settings.mapFile().length() / 1048576 + " Mio" : "Prévoir environ 320 Mio pour le fond suisse.");
         paragraph("La carte est conservée sur le téléphone. Sa préparation est disponible hors session d’enregistrement.");
@@ -1190,6 +1203,104 @@ public final class MainActivity extends AppCompatActivity {
         paragraph("Fond vectoriel Mapsforge · © OpenStreetMap contributors · licence ODbL");
         button("Autorisations et batterie", () -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))));
         resetScroll();
+    }
+
+    private void stationarySettings() {
+        heading("Immobilité GPS");
+        ch.chaxiraxi.networkmapper.Settings.StationaryPolicy policy = settings.stationaryPolicy();
+        Switch reminder = settingsSwitch("Rappeler après une immobilité", policy.reminder);
+        Switch autoStop = settingsSwitch("Arrêter automatiquement après le second délai", policy.autoStop);
+        Switch trim = settingsSwitch("Supprimer les mesures du second délai lors de l’arrêt automatique", policy.trim);
+        trim.setEnabled(autoStop.isChecked());
+
+        EditText first = stationaryDelay("Premier délai d’immobilité (minutes)", policy.firstMinutes);
+        EditText second = stationaryDelay("Second délai avant l’arrêt automatique (minutes)", policy.secondMinutes);
+        TextView total = text("", 15);
+        body.addView(total);
+        Runnable updateTotal = () -> {
+            try {
+                long firstMinutes = parseStationaryDelayMinutes(first.getText().toString());
+                long minutes = firstMinutes + parseStationaryDelayMinutes(second.getText().toString());
+                if (reminder.isChecked() && autoStop.isChecked()) {
+                    total.setText("Rappel après " + firstMinutes + " min · sans réponse, arrêt à " + minutes + " min d’immobilité au total");
+                } else if (autoStop.isChecked()) {
+                    total.setText("Délai total avant l’arrêt automatique · " + minutes + " min");
+                } else if (reminder.isChecked()) {
+                    total.setText("Rappel après " + firstMinutes + " min");
+                } else total.setText("Rappel et arrêt automatique désactivés");
+            } catch (IllegalArgumentException invalid) {
+                total.setText("Saisis deux délais en minutes entières positives.");
+            }
+        };
+        TextWatcher delayChanges = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) { updateTotal.run(); }
+            @Override public void afterTextChanged(Editable value) { }
+        };
+        first.addTextChangedListener(delayChanges);
+        second.addTextChangedListener(delayChanges);
+        updateTotal.run();
+        paragraph("La localisation précise est requise. Reprendre le déplacement annule le rappel et l’arrêt automatique. Les réglages s’appliquent au prochain trajet.");
+        TextView notice = text("", 15);
+        body.addView(notice);
+        Runnable updateNotice = () -> {
+            boolean unavailable = reminder.isChecked() && !StationaryReminder.isAvailable(this);
+            notice.setText("Autorise les notifications de rappel. Tant qu’elles sont indisponibles, le trajet continue avec toutes ses mesures.");
+            notice.setVisibility(unavailable ? View.VISIBLE : View.GONE);
+        };
+        reminder.setOnCheckedChangeListener((view, checked) -> {
+            updateNotice.run();
+            updateTotal.run();
+        });
+        autoStop.setOnCheckedChangeListener((view, checked) -> {
+            trim.setEnabled(checked);
+            updateTotal.run();
+        });
+        updateNotice.run();
+        button("Enregistrer les réglages d’immobilité", () -> {
+            try {
+                ch.chaxiraxi.networkmapper.Settings.StationaryPolicy configured =
+                        new ch.chaxiraxi.networkmapper.Settings.StationaryPolicy(reminder.isChecked(), autoStop.isChecked(), trim.isChecked(),
+                                parseStationaryDelayMinutes(first.getText().toString()), parseStationaryDelayMinutes(second.getText().toString()));
+                io.execute(() -> {
+                    try {
+                        settings.saveStationaryPolicy(configured);
+                        postUi(() -> message("Réglages enregistrés", "La configuration sera utilisée pour le prochain trajet."));
+                    } catch (RuntimeException failure) { error(failure); }
+                });
+            } catch (IllegalArgumentException invalid) { message("Délai invalide", invalid.getMessage()); }
+        });
+    }
+
+    private Switch settingsSwitch(String label, boolean checked) {
+        Switch toggle = new Switch(this);
+        toggle.setText(label);
+        toggle.setTextColor(getColor(R.color.nm_text));
+        toggle.setChecked(checked);
+        toggle.setMinHeight(dp(48));
+        body.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+        return toggle;
+    }
+
+    private EditText stationaryDelay(String label, long minutes) {
+        EditText field = input();
+        field.setId(View.generateViewId());
+        TextView caption = text(label, 15);
+        caption.setLabelFor(field.getId());
+        body.addView(caption);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER);
+        field.setSingleLine(true);
+        field.setText(Long.toString(minutes));
+        body.addView(field);
+        return field;
+    }
+
+    static long parseStationaryDelayMinutes(String text) {
+        try {
+            long minutes = Long.parseLong(text.trim());
+            if (ch.chaxiraxi.networkmapper.Settings.StationaryPolicy.validDelay(minutes)) return minutes;
+        } catch (NumberFormatException ignored) { }
+        throw new IllegalArgumentException("Saisis deux délais en minutes entières positives.");
     }
 
     private void renderAccountState() {

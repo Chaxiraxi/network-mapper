@@ -216,7 +216,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         long now = SystemClock.elapsedRealtime();
         if (lastProbeTick >= 0 && now - lastProbeTick < Math.max(1, probeIntervalMs - 500)) return;
         if (lastProbeTick >= 0 && now - lastProbeTick > Math.max(5000, probeIntervalMs * 2 + 1000)) {
-            store.add(sessionId, "measurement_gap", json("fromElapsedMs", lastProbeTick,
+            store.addRecordingEvent(sessionId, "measurement_gap", json("fromElapsedMs", lastProbeTick,
                     "toElapsedMs", now, "kind", "probes"));
             String previous = classifier.state();
             classifier.gap();
@@ -224,14 +224,14 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         }
         lastProbeTick = now;
         if (!roundBusy.compareAndSet(false, true)) {
-            store.add(sessionId, "probe_round_skipped", json("reason", "previous_round_running", "probeIntervalMs", probeIntervalMs));
+            store.addRecordingEvent(sessionId, "probe_round_skipped", json("reason", "previous_round_running", "probeIntervalMs", probeIntervalMs));
             return;
         }
         roundWorker.execute(() -> {
             try { probeRound(); }
             catch (Exception error) {
                 if (!closed.get() && !Thread.currentThread().isInterrupted()) {
-                    store.add(sessionId, "measurement_error", json("operation", "probe_round", "error", error.toString()));
+                    store.addRecordingEvent(sessionId, "measurement_error", json("operation", "probe_round", "error", error.toString()));
                 }
             } finally { roundBusy.set(false); }
         });
@@ -269,7 +269,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             AtomicBoolean busy = probeBusy[index];
             if (!busy.compareAndSet(false, true)) {
                 requests.add(null);
-                store.add(sessionId, "probe_skipped", json("target", target.name, "reason", "previous_request_pending"));
+                store.addRecordingEvent(sessionId, "probe_skipped", json("target", target.name, "reason", "previous_request_pending"));
                 continue;
             }
             requests.add(probeWorkers.submit(() -> {
@@ -304,7 +304,8 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             }
             boolean obsolete = selectedGeneration != generation.get();
             put(result, "cancelled", obsolete);
-            store.add(sessionId, "probe", result);
+            store.addRecordingEvent(sessionId, "probe", result,
+                    result.optLong("attemptEndElapsedNanos", SystemClock.elapsedRealtimeNanos()));
             if (obsolete) { completeRound = false; continue; }
             transportResponse |= result.optBoolean("transportOk");
             allExpected &= result.optBoolean("success");
@@ -346,8 +347,10 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             put(result, "error", error.getClass().getSimpleName() + ": " + error.getMessage());
             put(result, "endpointProblem", isCertificateError(error));
         }
-        long ended = SystemClock.elapsedRealtime();
+        long endedNanos = SystemClock.elapsedRealtimeNanos();
+        long ended = TimeUnit.NANOSECONDS.toMillis(endedNanos);
         put(result, "attemptEndElapsedMs", ended);
+        put(result, "attemptEndElapsedNanos", endedNanos);
         put(result, "durationMs", ended - started);
         timing.write(result);
         return result;
@@ -371,7 +374,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             outageStart = -1;
         }
         lastObservation = observedAt;
-        store.add(sessionId, "connectivity", event);
+        store.addRecordingEvent(sessionId, "connectivity", event);
     }
 
     private void updateNucFromProbe(JSONObject probe) {
@@ -386,7 +389,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
     private void setNucState(String state, String detail) {
         if (!nucState.equals(state)) {
             nucState = state;
-            store.add(sessionId, "nuc_state", json("state", state, "detail", detail));
+            store.addRecordingEvent(sessionId, "nuc_state", json("state", state, "detail", detail));
         }
     }
 
@@ -395,18 +398,18 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         long now = SystemClock.elapsedRealtime();
         if (lastSpeedTick >= 0 && now - lastSpeedTick < Math.max(1, speedIntervalMs - 500)) return;
         if (lastSpeedTick >= 0 && now - lastSpeedTick > speedIntervalMs + 5000) {
-            store.add(sessionId, "speed_skipped", json("reason", "scheduler_gap", "fromElapsedMs", lastSpeedTick, "toElapsedMs", now));
+            store.addRecordingEvent(sessionId, "speed_skipped", json("reason", "scheduler_gap", "fromElapsedMs", lastSpeedTick, "toElapsedMs", now));
         }
         lastSpeedTick = now;
         if (!speedBusy.compareAndSet(false, true)) {
-            store.add(sessionId, "speed_skipped", json("reason", "previous_test_running"));
+            store.addRecordingEvent(sessionId, "speed_skipped", json("reason", "previous_test_running"));
             return;
         }
         speedWorker.execute(() -> {
             try { speedCycle(); }
             catch (Exception error) {
                 if (!closed.get() && !Thread.currentThread().isInterrupted()) {
-                    store.add(sessionId, "speed_skipped", json("reason", "test_error", "error", error.toString()));
+                    store.addRecordingEvent(sessionId, "speed_skipped", json("reason", "test_error", "error", error.toString()));
                 }
             } finally { phase = "idle"; speedBusy.set(false); }
         });
@@ -417,7 +420,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         Network selectedNetwork = snapshot.network;
         String baseUrl = nucBaseUrl;
         if (selectedNetwork == null || baseUrl.isEmpty()) {
-            store.add(sessionId, "speed_skipped", json("reason", selectedNetwork == null ? "no_cellular" : "nuc_not_configured"));
+            store.addRecordingEvent(sessionId, "speed_skipped", json("reason", selectedNetwork == null ? "no_cellular" : "nuc_not_configured"));
             return;
         }
         long selectedGeneration = snapshot.generation;
@@ -429,7 +432,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
                 if (!response.isSuccessful()) {
                     String state = response.code() == 401 || response.code() == 403 ? "authentication_error" : "temporarily_unavailable";
                     setNucState(state, "Capacités HTTP " + response.code());
-                    store.add(sessionId, "speed_skipped", json("reason", state, "status", response.code()));
+                    store.addRecordingEvent(sessionId, "speed_skipped", json("reason", state, "status", response.code()));
                     return;
                 }
                 if (response.body() == null) throw new IOException("Corps capabilities absent");
@@ -438,7 +441,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
                 if (capabilities.optInt("apiVersion") != 1 || capabilities.optInt("maxParallelStreams") < STREAM_COUNT
                         || capabilities.optInt("maxDurationMs") < 10000 || !capabilities.optBoolean("streamingUpload")) {
                     setNucState("incompatible", "Le profil exige API v1, quatre flux, dix secondes et un upload progressif");
-                    store.add(sessionId, "speed_skipped", json("reason", "incompatible_capabilities", "capabilities", capabilities));
+                    store.addRecordingEvent(sessionId, "speed_skipped", json("reason", "incompatible_capabilities", "capabilities", capabilities));
                     return;
                 }
                 setNucState("ready", capabilities.optString("serverId"));
@@ -451,7 +454,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             }
         } catch (Exception error) {
             setNucState(error instanceof javax.net.ssl.SSLException ? "tls_error" : "unreachable", error.toString());
-            store.add(sessionId, "speed_skipped", json("reason", "capabilities_failed", "error", error.toString()));
+            store.addRecordingEvent(sessionId, "speed_skipped", json("reason", "capabilities_failed", "error", error.toString()));
         } finally { removeClient(capabilityClient); }
     }
 
@@ -459,7 +462,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             String testId, String direction, JSONObject capabilities, JSONObject selectedContext) throws Exception {
         phase = direction;
         long started = SystemClock.elapsedRealtime();
-        store.add(sessionId, "speed_phase", json("testId", testId, "direction", direction,
+        store.addRecordingEvent(sessionId, "speed_phase", json("testId", testId, "direction", direction,
                 "state", "started", "startElapsedMs", started, "context", selectedContext));
         List<Future<JSONObject>> flows = new ArrayList<>();
         for (int index = 0; index < STREAM_COUNT; index++) {
@@ -502,14 +505,14 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             reason = closed.get() ? "session_stopped" : cancellationReason;
             localized = new JSONArray();
         }
-        store.add(sessionId, "throughput", json("testId", testId, "direction", direction,
+        store.addRecordingEvent(sessionId, "throughput", json("testId", testId, "direction", direction,
                 "complete", complete, "reason", reason, "mbps", speed, "averageMbps", averageSpeed,
                 "bytes", bytes, "measuredBytes", measuredBytes, "flows", results, "localizedWindows", localized,
                 "startElapsedMs", started, "endElapsedMs", SystemClock.elapsedRealtime(),
                 "durationMs", SystemClock.elapsedRealtime() - started, "context", selectedContext,
                 "capabilities", capabilities, "parallelStreams", STREAM_COUNT, "warmupMs", 2000, "targetDurationMs", 10000));
         phase = "idle";
-        store.add(sessionId, "speed_phase", json("testId", testId, "direction", direction,
+        store.addRecordingEvent(sessionId, "speed_phase", json("testId", testId, "direction", direction,
                 "state", "finished", "endElapsedMs", SystemClock.elapsedRealtime()));
     }
 
@@ -615,9 +618,9 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             }
             if (now - startNs >= WARMUP_NS && now - startNs <= TRANSFER_NS) measuredBytes += count;
             if (now - lastTickNs >= TimeUnit.SECONDS.toNanos(1)) {
-                store.add(sessionId, "throughput_tick", json("testId", testId, "direction", direction,
+                store.addRecordingEvent(sessionId, "throughput_tick", json("testId", testId, "direction", direction,
                         "streamId", streamId, "bytes", bytes, "elapsedMs", TimeUnit.NANOSECONDS.toMillis(now - startNs),
-                        "counterType", direction.equals("upload") ? "client_sent" : "client_received"));
+                        "counterType", direction.equals("upload") ? "client_sent" : "client_received"), now);
                 lastTickNs = now;
             }
         }

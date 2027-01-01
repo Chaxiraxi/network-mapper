@@ -69,6 +69,28 @@ public final class Store {
         database.runInTransaction(() -> finish(id, System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos(), status));
     }
 
+    synchronized void finishStationarySession(long id, long cutoffNanos, long cutoffUtcMs) {
+        database.runInTransaction(() -> {
+            Session session = database.dao().session(id);
+            if (session == null || !session.status.equals("active")) return;
+            try {
+                JSONObject profile = new JSONObject(session.profile);
+                boolean trim = cutoffNanos > 0;
+                long endedNanos = trim ? cutoffNanos : SystemClock.elapsedRealtimeNanos();
+                long endedUtc = trim ? cutoffUtcMs : System.currentTimeMillis();
+                if (trim) {
+                    if (cutoffNanos < profile.optLong("startedElapsedNanos") || cutoffUtcMs <= 0) {
+                        throw new IllegalArgumentException("Borne d’immobilité invalide");
+                    }
+                    database.dao().deleteRecordingTail(id, cutoffNanos);
+                    profile.put("stationaryTrimmed", true);
+                }
+                profile.put("stopReason", "stationary_timeout").put("endedElapsedNanos", endedNanos);
+                database.dao().finish(id, Math.max(session.startedUtc, endedUtc), "completed", profile.toString());
+            } catch (org.json.JSONException failure) { throw new IllegalStateException(failure); }
+        });
+    }
+
     private String initialProfile() {
         long[] intervals = settings.intervals();
         try {
@@ -98,11 +120,25 @@ public final class Store {
     LiveData<Long> observeActiveSessionId() { return database.dao().observeActiveSessionId(); }
 
     public synchronized void add(long sessionId, String kind, JSONObject data) {
+        if (sessionId > 0) insertEvent(sessionId, kind, data, SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis());
+    }
+
+    void addRecordingEvent(long sessionId, String kind, JSONObject data) {
+        addRecordingEvent(sessionId, kind, data, SystemClock.elapsedRealtimeNanos());
+    }
+
+    void addRecordingEvent(long sessionId, String kind, JSONObject data, long elapsedNanos) {
         if (sessionId <= 0) return;
+        long ageMs = Math.max(0, (SystemClock.elapsedRealtimeNanos() - elapsedNanos) / 1_000_000);
+        long utc = System.currentTimeMillis() - ageMs;
+        database.dao().insertRecordingEvent(sessionId, kind, data == null ? "{}" : data.toString(), elapsedNanos, utc);
+    }
+
+    private void insertEvent(long sessionId, String kind, JSONObject data, long elapsedNanos, long utc) {
         Event event = new Event();
         event.sessionId = sessionId;
-        event.utc = System.currentTimeMillis();
-        event.elapsedNanos = SystemClock.elapsedRealtimeNanos();
+        event.utc = utc;
+        event.elapsedNanos = elapsedNanos;
         event.kind = kind;
         event.json = data == null ? "{}" : data.toString();
         database.dao().insertEvent(event);
@@ -329,6 +365,10 @@ public final class Store {
         LiveData<Long> observeActiveSessionId();
         @Query("SELECT * FROM sessions ORDER BY id DESC") List<Session> sessions();
         @Query("SELECT * FROM sessions WHERE id = :sessionId") @Nullable Session session(long sessionId);
+        @Query("INSERT INTO events (sessionId, kind, json, elapsedNanos, utc)"
+                + " SELECT :sessionId, :kind, :json, :elapsedNanos, :utc"
+                + " WHERE EXISTS (SELECT 1 FROM sessions WHERE id = :sessionId AND status = 'active')")
+        void insertRecordingEvent(long sessionId, String kind, String json, long elapsedNanos, long utc);
         @Query("SELECT * FROM sessions WHERE uuid = :uuid") @Nullable Session sessionByUuid(String uuid);
         @Query("SELECT * FROM events WHERE sessionId = :sessionId ORDER BY elapsedNanos, id") List<Event> events(long sessionId);
         @Query("SELECT COUNT(*) FROM events WHERE sessionId = :sessionId") int eventCount(long sessionId);
@@ -347,6 +387,8 @@ public final class Store {
         @Query("SELECT (MAX(elapsedNanos) - MIN(elapsedNanos))/1000000 FROM events WHERE sessionId = :sessionId") @Nullable Long recordedDurationMs(long sessionId);
         @Query("SELECT COUNT(*) FROM sessions WHERE id IN (:ids) AND status = 'active'") int activeCount(List<Long> ids);
         @Query("DELETE FROM sessions WHERE id IN (:ids) AND status != 'active'") int deleteSessions(List<Long> ids);
+        @Query("DELETE FROM events WHERE sessionId = :sessionId AND elapsedNanos >= :cutoffNanos")
+        void deleteRecordingTail(long sessionId, long cutoffNanos);
     }
 
     @androidx.room.Database(entities = {Session.class, Event.class}, version = 2, exportSchema = false)

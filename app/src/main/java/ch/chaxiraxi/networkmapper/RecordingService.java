@@ -103,19 +103,33 @@ public class RecordingService extends Service {
     private int networkGeneration;
     private PowerManager.OnThermalStatusChangedListener thermalListener;
     private volatile int latestStartId;
+    private volatile int manualStopRequestedAt;
+    private int manualStopHandledAt;
     private ActiveSubscriptionCallback activeSubscriptionCallback;
+    private long trackingStartedNanos;
+    private StationaryRecording stationaryRecording;
 
     private final LocationListener locationListener = new LocationListener() {
         @Override public void onLocationChanged(@NonNull Location location) {
             if (sessionId == 0) return;
-            if (position == null || location.getElapsedRealtimeNanos() > position.getElapsedRealtimeNanos()) {
+            long observed = location.getElapsedRealtimeNanos();
+            long now = SystemClock.elapsedRealtimeNanos();
+            if (observed < trackingStartedNanos || observed > now) return;
+            if (position == null || observed > position.getElapsedRealtimeNanos()) {
                 position = new Location(location);
+            }
+            if (stationaryRecording != null && has(Manifest.permission.ACCESS_FINE_LOCATION)
+                    && now - observed <= StationaryTrip.FRESH_FIX_NANOS) {
+                float speed = location.hasSpeed() && (!location.hasSpeedAccuracy() || location.getSpeedAccuracyMetersPerSecond() <= 1.5f)
+                        ? location.getSpeed() : Float.NaN;
+                stationaryRecording.fix(observed, location.getLatitude(), location.getLongitude(),
+                        location.hasAccuracy() ? location.getAccuracy() : Float.NaN, location.isMock(), speed);
             }
             if (engine != null) {
                 double accuracy = location.hasAccuracy() && !location.isMock() ? location.getAccuracy() : Double.NaN;
                 engine.addPosition(location.getElapsedRealtimeNanos(), location.getLatitude(), location.getLongitude(), accuracy);
             }
-            record("location", locationJson(location));
+            store.addRecordingEvent(sessionId, "location", locationJson(location), observed);
             updateMeasurementContext();
         }
 
@@ -139,6 +153,7 @@ public class RecordingService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         store = Store.get(this);
+        StationaryReminder.clear(this);
         workerThread = new HandlerThread("network-recording");
         workerThread.start();
         worker = new Handler(workerThread.getLooper());
@@ -151,7 +166,11 @@ public class RecordingService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         latestStartId = startId;
         if (intent == null || ACTION_STOP.equals(intent.getAction())) {
-            worker.post(() -> stopRecording("completed", startId));
+            manualStopRequestedAt = startId;
+            worker.post(() -> {
+                manualStopHandledAt = startId;
+                stopRecording("completed", startId);
+            });
             return START_NOT_STICKY;
         }
         if (!ACTION_START.equals(intent.getAction())) return START_NOT_STICKY;
@@ -185,6 +204,13 @@ public class RecordingService extends Service {
             JSONObject profile;
             try { profile = new JSONObject(session.profile); }
             catch (JSONException failure) { throw new IllegalStateException("Profil de session invalide", failure); }
+            trackingStartedNanos = profile.optLong("startedElapsedNanos", SystemClock.elapsedRealtimeNanos());
+            position = null;
+            Settings.StationaryPolicy stationaryPolicy = new Settings(this).stationaryPolicy();
+            if (stationaryPolicy.reminder || stationaryPolicy.autoStop) {
+                stationaryRecording = new StationaryRecording(this, sessionId, stationaryPolicy, worker,
+                        (automatic, cutoff, cutoffUtc) -> stopRecording("completed", latestStartId, automatic, cutoff, cutoffUtc));
+            }
             currentSessionId = sessionId;
             starting = false;
             startElapsed = SystemClock.elapsedRealtime();
@@ -266,12 +292,18 @@ public class RecordingService extends Service {
                     interruptRecording();
                     return;
                 }
+                if (stationaryRecording != null && manualStopRequestedAt <= manualStopHandledAt
+                        && stationaryRecording.check(SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis(),
+                                has(Manifest.permission.ACCESS_FINE_LOCATION))) return;
                 refreshRadio(false);
                 JSONObject sample = snapshot();
                 engine.setContext(sample);
                 record("sample", sample);
                 statusText = "Trajet en cours · " + radio.optString("operatorName", "Opérateur inconnu")
                         + " · " + engine.getConnectivityState();
+                if (stationaryRecording != null && stationaryRecording.reminderUnavailable()) {
+                    statusText += "\nRappel d’immobilité indisponible · trajet conservé";
+                }
                 if (now - lastBattery >= 30_000) collectBattery();
                 if (now - lastWakeRenewal >= 5 * 60_000L) {
                     wakeLock.acquire(10 * 60_000L);
@@ -285,6 +317,10 @@ public class RecordingService extends Service {
                 }
             } catch (RuntimeException error) {
                 record("error", object("component", "sampling", "error", error.toString()));
+                if (engine == null) {
+                    interruptRecording();
+                    return;
+                }
             }
             worker.postDelayed(this, 1000);
         }
@@ -627,7 +663,15 @@ public class RecordingService extends Service {
     }
 
     private void stopRecording(String status, int stopStartId) {
+        stopRecording(status, stopStartId, false, 0, 0);
+    }
+
+    private void stopRecording(String status, int stopStartId, boolean automatic, long cutoff, long cutoffUtc) {
         worker.removeCallbacks(tick);
+        if (stationaryRecording != null) {
+            stationaryRecording.close();
+            stationaryRecording = null;
+        }
         if (engine != null) { engine.close(); engine = null; }
         releaseNetwork();
         if (locations != null) locations.removeUpdates(locationListener);
@@ -650,13 +694,27 @@ public class RecordingService extends Service {
         }
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (sessionId != 0) {
-            record("lifecycle", object("state", status));
-            store.finishSession(sessionId, status);
+            try {
+                if (automatic && manualStopRequestedAt > manualStopHandledAt) {
+                    automatic = false;
+                    cutoff = 0;
+                }
+                if (cutoff == 0) record("lifecycle", object("state", status));
+                if (automatic) store.finishStationarySession(sessionId, cutoff, cutoffUtc);
+                else store.finishSession(sessionId, status);
+            } catch (RuntimeException failure) {
+                Log.e("NetworkMapper", "Impossible de clôturer l’enregistrement", failure);
+                automatic = false;
+                status = "interrupted";
+                try { store.finishSession(sessionId, status); }
+                catch (RuntimeException retry) { Log.e("NetworkMapper", "Clôture de secours impossible", retry); }
+            }
         }
         sessionId = 0;
         currentSessionId = 0;
         starting = latestStartId > stopStartId;
-        statusText = "completed".equals(status) ? "Enregistrement terminé" : "Enregistrement interrompu";
+        statusText = automatic ? "Enregistrement arrêté après immobilité"
+                : "completed".equals(status) ? "Enregistrement terminé" : "Enregistrement interrompu";
         if (AccountModel.get(getApplication()).automatic()) SyncJob.scheduleSoon(this);
         stopForeground(STOP_FOREGROUND_REMOVE);
         // A subsequent START intent may already be queued while cancellation is finishing.
@@ -689,7 +747,7 @@ public class RecordingService extends Service {
     private boolean has(String permission) { return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED; }
 
     private void record(String kind, JSONObject data) {
-        if (sessionId != 0) store.add(sessionId, kind, data);
+        if (sessionId != 0) store.addRecordingEvent(sessionId, kind, data);
     }
 
     private static JSONObject object(Object... fields) {
