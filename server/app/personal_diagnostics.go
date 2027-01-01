@@ -8,6 +8,8 @@ import (
 )
 
 type diagnosticDetails struct {
+	Rate                *float64 `json:"rate"`
+	MeanTripRate        *float64 `json:"meanTripRate"`
 	OutageCount         *int     `json:"outageCount"`
 	OutagesPerHour      *float64 `json:"outagesPerHour"`
 	MedianOutageMs      *float64 `json:"medianOutageMs"`
@@ -34,7 +36,7 @@ type diagnosticIncident struct {
 
 type diagnosticArea struct {
 	comparisonTotals
-	trips                           map[string]bool
+	trips                           map[string]comparisonTotals
 	coverage                        map[string][][2]float64
 	incidents                       map[diagnosticIncident][][2]float64
 	recovered                       map[diagnosticIncident]bool
@@ -44,7 +46,7 @@ type diagnosticArea struct {
 
 func newDiagnosticArea() *diagnosticArea {
 	return &diagnosticArea{
-		trips:     make(map[string]bool),
+		trips:     make(map[string]comparisonTotals),
 		coverage:  make(map[string][][2]float64),
 		incidents: make(map[diagnosticIncident][][2]float64),
 		recovered: make(map[diagnosticIncident]bool),
@@ -97,7 +99,9 @@ func (d *personalDiagnostics) add(id mapCellID, f comparisonObservation) {
 	d.pending = d.pending || !hasIndex
 	for _, target := range []*diagnosticArea{area, d.total} {
 		target.add(duration, f.outage)
-		target.trips[f.uuid] = target.trips[f.uuid] || f.outage
+		trip := target.trips[f.uuid]
+		trip.add(duration, f.outage)
+		target.trips[f.uuid] = trip
 		target.missingEvents = target.missingEvents || !d.eventIndex[f.uuid]
 		if !f.outage {
 			continue
@@ -249,12 +253,14 @@ func diagnosticSource(value *float64, estimated bool) string {
 
 func (a *diagnosticArea) details(quality *mapQualitySummary) *diagnosticDetails {
 	result := &diagnosticDetails{Trips: len(a.trips), Partial: a.missingEvents || a.missingIncidents || quality.Partial}
-	for _, affected := range a.trips {
-		if affected {
+	for _, trip := range a.trips {
+		if trip.outage > 0 {
 			result.AffectedTrips++
 		}
 	}
 	if result.Trips > 0 {
+		cumulative, mean := a.outage/a.observed, comparisonMeanTripRate(a.trips)
+		result.Rate, result.MeanTripRate = &cumulative, &mean
 		rate := float64(result.AffectedTrips) / float64(result.Trips)
 		result.AffectedTripRate = &rate
 	}

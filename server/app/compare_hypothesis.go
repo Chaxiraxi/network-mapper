@@ -160,7 +160,7 @@ func (c *hypothesisCell) observeContext(f comparisonObservation, context hypothe
 	key := f.account + "/" + f.device
 	device := devices[key]
 	if device == nil {
-		device = &comparisonDevice{account: f.account, model: f.model, trips: make(map[string]struct{}), hypothesisDays: make(map[int64]struct{})}
+		device = &comparisonDevice{account: f.account, model: f.model, trips: make(map[string]comparisonTotals), hypothesisDays: make(map[int64]struct{})}
 		devices[key] = device
 	}
 	device.observe(f, duration)
@@ -209,7 +209,12 @@ func (c *hypothesisCell) acrossNetworks(key hypothesisContext, includeSameNetwor
 			}
 			combined.observed += device.observed
 			combined.outage += device.outage
-			maps.Copy(combined.trips, device.trips)
+			for uuid, part := range device.trips {
+				trip := combined.trips[uuid]
+				trip.observed += part.observed
+				trip.outage += part.outage
+				combined.trips[uuid] = trip
+			}
 			maps.Copy(combined.hypothesisDays, device.hypothesisDays)
 			if combined.model != device.model {
 				combined.model = ""

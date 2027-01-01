@@ -46,6 +46,7 @@ const comparisonMaps = (() => {
       withoutMatchingContextMs, outageOnNonComparableMs, sameModel, otherModels,
       sameModelOtherNetworks, allNetworks, otherOperators, performancePercentile,
       quality: source.quality, diagnosticDetails: source.diagnosticDetails,
+      referenceRate: source.referenceRate, referenceMeanTripRate: source.referenceMeanTripRate,
       hypothesis: shared && source.hypothesis?.recentOnly === true ? source.hypothesis : null};
   }
 
@@ -371,7 +372,11 @@ const comparisonMaps = (() => {
         ? (excess > 0 ? '+\u00a0' : excess < 0 ? '−\u00a0' : '') + duration(Math.abs(excess)) : '—');
     }
 
-    function renderPersonalDiagnosis(context, data) {
+    const shortRate = value => Number.isFinite(value) && value >= 0 && value <= 1 ? percent.format(value) : 'Indisponible';
+    const ratePair = (rate, mean) => 'Temps hors ligne ' + shortRate(rate) + ' · Moyenne par trajet ' + shortRate(mean);
+
+    function renderPersonalDiagnosis(context, values) {
+      const data = values.diagnosticDetails;
       const target = element('compare-' + context + '-personal-diagnosis');
       const open = target.firstElementChild?.open || false;
       target.replaceChildren();
@@ -386,6 +391,14 @@ const comparisonMaps = (() => {
         + 'Le 95e percentile est la durée sous laquelle se situent environ 95 % des coupures.';
       const list = document.createElement('dl');
       list.className = 'metrics compare-context';
+      const rateList = document.createElement('dl');
+      rateList.className = 'metrics compare-context';
+      metric(rateList, 'Téléphone · toute la sélection', ratePair(data?.rate, data?.meanTripRate));
+      if (hasReference()) metric(rateList, 'Référence principale · portions comparables',
+        ratePair(values.referenceRate, values.referenceMeanTripRate));
+      const method = document.createElement('p');
+      method.className = 'muted';
+      method.textContent = 'Le premier taux rapporte le temps hors ligne au temps observé. La moyenne donne le même poids à chaque trajet. La référence pondère les téléphones à égalité et ramène chaque contexte au temps comparable de votre téléphone. Ces taux sont distincts de l’écart en points et du temps attendu.';
       const measure = (value, unit = '') => Number.isFinite(value) ? number.format(value) + (unit ? '\u00a0' + unit : '') : 'Indisponible';
       const duration = value => Number.isFinite(value) ? formatDuration(value).replace(/ (?=\S+$)/, '\u00a0') : 'Indisponible';
       const rate = (value, source) => measure(value, 'Mbit/s') + (Number.isFinite(value) && source === 'estimated' ? ' · Estimé' : '');
@@ -400,7 +413,7 @@ const comparisonMaps = (() => {
       metric(list, 'Latence moyenne au repos', measure(data?.idleLatencyMs, 'ms'));
       metric(list, 'Débit descendant', rate(data?.downloadMbps, data?.downloadSource));
       metric(list, 'Débit montant', rate(data?.uploadMbps, data?.uploadSource));
-      panel.append(label, note, list);
+      panel.append(label, rateList, method, note, list);
       target.append(panel);
     }
 
@@ -431,7 +444,7 @@ const comparisonMaps = (() => {
       metricBlock(element('compare-summary-metrics'), values, 'summary');
       element('compare-summary-note').textContent = contextNote(values);
       renderReferenceGroups(element('compare-summary-context'), values);
-      renderPersonalDiagnosis('summary', values.diagnosticDetails);
+      renderPersonalDiagnosis('summary', values);
       renderHypothesis('summary', values.hypothesis);
       summary.hidden = false;
       element('compare-performance-method').hidden = !isCommunity();
@@ -577,7 +590,7 @@ const comparisonMaps = (() => {
       for (const [label, group, contextual] of groups) {
         const informational = contextual || group?.informational === true;
         const available = group?.comparableMs > 0 && Number.isFinite(group.referenceRate);
-        const facts = available ? [percent.format(group.referenceRate) + ' hors ligne',
+        const facts = available ? [ratePair(group.referenceRate, group.referenceMeanTripRate),
           formatDuration(group.comparableMs) + (informational ? ' de contexte' : ' comparables'),
           'Confiance ' + (confidenceLabels.get(group.confidence) || 'non établie').toLowerCase()] : ['Référence non publiable'];
         if (available && !informational && Number.isFinite(group.excessPoints)) facts.push(signed(group.excessPoints, 'points'));
@@ -585,11 +598,6 @@ const comparisonMaps = (() => {
       }
       panel.append(heading, list);
       container.append(panel);
-    }
-
-    function detailsContext(values) {
-      const container = element('compare-zone-context');
-      renderReferenceGroups(container, values);
       if (isCommunity() && Array.isArray(values.otherOperators) && values.otherOperators.length) {
         const title = document.createElement('h3');
         title.textContent = 'Autres opérateurs · contexte uniquement';
@@ -597,16 +605,16 @@ const comparisonMaps = (() => {
           const limit = document.createElement('p');
           limit.className = 'muted';
           limit.textContent = 'Sans référence du même opérateur, ces mesures ne permettent pas de distinguer un problème de réseau d’un problème de téléphone.';
-          container.append(title, limit);
-        } else container.append(title);
+          panel.append(title, limit);
+        } else panel.append(title);
         const list = document.createElement('ul');
         for (const item of values.otherOperators) {
           const row = document.createElement('li');
-          row.textContent = item.label + ' · ' + (Number.isFinite(item.rate) ? percent.format(item.rate) : 'Taux indisponible')
+          row.textContent = item.label + ' · ' + ratePair(item.referenceRate ?? item.rate, item.referenceMeanTripRate)
             + ' · ' + formatDuration(item.observedMs) + ' rapprochables pour ce téléphone';
           list.append(row);
         }
-        container.append(list);
+        panel.append(list);
       }
     }
 
@@ -622,10 +630,10 @@ const comparisonMaps = (() => {
       element('compare-zone-detail').hidden = false;
       const values = item.cell.metrics;
       metricBlock(element('compare-zone-metrics'), values, 'zone');
-      renderPersonalDiagnosis('zone', values.diagnosticDetails);
+      renderPersonalDiagnosis('zone', values);
       element('compare-zone-note').textContent = contextNote(values);
       renderHypothesis('zone', values.hypothesis);
-      detailsContext(values);
+      renderReferenceGroups(element('compare-zone-context'), values);
     }
 
     function recolor() {

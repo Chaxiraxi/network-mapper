@@ -80,6 +80,14 @@ func (t *comparisonTotals) add(duration float64, outage bool) {
 	}
 }
 
+func comparisonMeanTripRate(trips map[string]comparisonTotals) float64 {
+	var sum float64
+	for _, trip := range trips {
+		sum += trip.outage / trip.observed
+	}
+	return sum / float64(len(trips))
+}
+
 type comparisonObservation struct {
 	account, uuid, device, model, operator string
 	motion                                 int
@@ -89,7 +97,7 @@ type comparisonObservation struct {
 type comparisonDevice struct {
 	comparisonTotals
 	account, model string
-	trips          map[string]struct{}
+	trips          map[string]comparisonTotals
 	hypothesisDays map[int64]struct{}
 }
 
@@ -97,7 +105,9 @@ func (d *comparisonDevice) observe(f comparisonObservation, duration float64) {
 	if d.model != f.model {
 		d.model = ""
 	}
-	d.trips[f.uuid] = struct{}{}
+	trip := d.trips[f.uuid]
+	trip.add(duration, f.outage)
+	d.trips[f.uuid] = trip
 	d.add(duration, f.outage)
 }
 
@@ -110,9 +120,9 @@ type comparisonCellData struct {
 }
 
 type comparisonBaseline struct {
-	rate           float64
-	lowReliability bool
-	confidence     int
+	rate, meanTripRate float64
+	lowReliability     bool
+	confidence         int
 }
 
 func compareBaseline(devices map[string]*comparisonDevice, threshold int, community bool,
@@ -120,7 +130,7 @@ func compareBaseline(devices map[string]*comparisonDevice, threshold int, commun
 	accounts := make(map[string]struct{})
 	days := make(map[int64]struct{})
 	trips := 0
-	sum := 0.0
+	var sum, sumTripRates float64
 	count := 0
 	for _, device := range devices {
 		if !include(device) || device.observed <= 0 {
@@ -132,9 +142,10 @@ func compareBaseline(devices map[string]*comparisonDevice, threshold int, commun
 		}
 		trips += len(device.trips)
 		sum += device.outage / device.observed
+		sumTripRates += comparisonMeanTripRate(device.trips)
 		count++
 	}
-	if len(accounts) < threshold {
+	if count == 0 || len(accounts) < threshold {
 		return comparisonBaseline{}, false
 	}
 	lowReliability := trips < 3 || (community && len(accounts) < 3)
@@ -145,13 +156,14 @@ func compareBaseline(devices map[string]*comparisonDevice, threshold int, commun
 			confidence = 3
 		}
 	}
-	return comparisonBaseline{sum / float64(count), lowReliability, confidence}, true
+	return comparisonBaseline{sum / float64(count), sumTripRates / float64(count), lowReliability, confidence}, true
 }
 
 func anyComparisonDevice(*comparisonDevice) bool { return true }
 
 type comparisonGroup struct {
 	comparable, actual, expected float64
+	weightedTripRates            float64
 	percentileSum, percentileMs  float64
 	confidence                   int
 }
@@ -160,6 +172,7 @@ func (g *comparisonGroup) add(target *comparisonTotals, baseline comparisonBasel
 	g.comparable += target.observed
 	g.actual += target.outage
 	g.expected += target.observed * baseline.rate
+	g.weightedTripRates += target.observed * baseline.meanTripRate
 	if g.confidence == 0 || baseline.confidence < g.confidence {
 		g.confidence = baseline.confidence
 	}
@@ -172,6 +185,7 @@ func (g *comparisonGroup) add(target *comparisonTotals, baseline comparisonBasel
 type comparisonGroupResponse struct {
 	ComparableMs          int64    `json:"comparableMs"`
 	ReferenceRate         float64  `json:"referenceRate"`
+	ReferenceMeanTripRate float64  `json:"referenceMeanTripRate"`
 	Confidence            string   `json:"confidence"`
 	Informational         bool     `json:"informational"`
 	ExpectedOutageMs      *float64 `json:"expectedOutageMs,omitempty"`
@@ -184,7 +198,7 @@ func (g comparisonGroup) response(informational bool) *comparisonGroupResponse {
 		return nil
 	}
 	result := &comparisonGroupResponse{ComparableMs: int64(math.Round(g.comparable)), ReferenceRate: g.expected / g.comparable,
-		Confidence: [4]string{"", "low", "moderate", "high"}[g.confidence], Informational: informational}
+		ReferenceMeanTripRate: g.weightedTripRates / g.comparable, Confidence: [4]string{"", "low", "moderate", "high"}[g.confidence], Informational: informational}
 	if !informational {
 		points := 100 * (g.actual - g.expected) / g.comparable
 		result.ExpectedOutageMs = &g.expected
@@ -203,35 +217,39 @@ func (g comparisonGroup) percentile() *float64 {
 }
 
 type comparisonMetrics struct {
-	Quality                  *mapQualitySummary       `json:"quality"`
-	DiagnosticDetails        *diagnosticDetails       `json:"diagnosticDetails"`
-	Hypothesis               *comparisonHypothesis    `json:"hypothesis"`
-	ObservedMs               int64                    `json:"observedMs"`
-	OutageMs                 int64                    `json:"outageMs"`
-	ComparableMs             int64                    `json:"comparableMs"`
-	ComparableOutageMs       int64                    `json:"comparableOutageMs"`
-	NonComparableMs          int64                    `json:"nonComparableMs"`
-	WithoutMatchingContextMs int64                    `json:"withoutMatchingContextMs"`
-	UnknownOperatorMs        int64                    `json:"unknownOperatorMs"`
-	OutageOnNonComparableMs  int64                    `json:"outageOnNonComparableMs"`
-	ExpectedOutageMs         *float64                 `json:"expectedOutageMs"`
-	ExcessOutageMs           *float64                 `json:"excessOutageMs"`
-	ExcessPoints             *float64                 `json:"excessPoints"`
-	ExcessMinutesPerHour     *float64                 `json:"excessMinutesPerHour"`
-	Coverage                 *float64                 `json:"coverage"`
-	LowReliability           bool                     `json:"lowReliability"`
-	SameModel                *comparisonGroupResponse `json:"sameModel"`
-	OtherModels              *comparisonGroupResponse `json:"otherModels"`
-	SameModelOtherNetworks   *comparisonGroupResponse `json:"sameModelOtherNetworks"`
-	AllNetworks              *comparisonGroupResponse `json:"allNetworks"`
-	PerformancePercentile    *float64                 `json:"performancePercentile"`
+	Quality                  *mapQualitySummary          `json:"quality"`
+	DiagnosticDetails        *diagnosticDetails          `json:"diagnosticDetails"`
+	Hypothesis               *comparisonHypothesis       `json:"hypothesis"`
+	ObservedMs               int64                       `json:"observedMs"`
+	OutageMs                 int64                       `json:"outageMs"`
+	ComparableMs             int64                       `json:"comparableMs"`
+	ComparableOutageMs       int64                       `json:"comparableOutageMs"`
+	NonComparableMs          int64                       `json:"nonComparableMs"`
+	WithoutMatchingContextMs int64                       `json:"withoutMatchingContextMs"`
+	UnknownOperatorMs        int64                       `json:"unknownOperatorMs"`
+	OutageOnNonComparableMs  int64                       `json:"outageOnNonComparableMs"`
+	ReferenceRate            *float64                    `json:"referenceRate"`
+	ReferenceMeanTripRate    *float64                    `json:"referenceMeanTripRate"`
+	OtherOperators           []comparisonOperatorContext `json:"otherOperators"`
+	ExpectedOutageMs         *float64                    `json:"expectedOutageMs"`
+	ExcessOutageMs           *float64                    `json:"excessOutageMs"`
+	ExcessPoints             *float64                    `json:"excessPoints"`
+	ExcessMinutesPerHour     *float64                    `json:"excessMinutesPerHour"`
+	Coverage                 *float64                    `json:"coverage"`
+	LowReliability           bool                        `json:"lowReliability"`
+	SameModel                *comparisonGroupResponse    `json:"sameModel"`
+	OtherModels              *comparisonGroupResponse    `json:"otherModels"`
+	SameModelOtherNetworks   *comparisonGroupResponse    `json:"sameModelOtherNetworks"`
+	AllNetworks              *comparisonGroupResponse    `json:"allNetworks"`
+	PerformancePercentile    *float64                    `json:"performancePercentile"`
 }
 
 type comparisonOperatorContext struct {
-	ID         string  `json:"id"`
-	Label      string  `json:"label"`
-	Rate       float64 `json:"rate"`
-	ObservedMs int64   `json:"observedMs"`
+	ID                    string  `json:"id"`
+	Label                 string  `json:"label"`
+	Rate                  float64 `json:"rate"`
+	ObservedMs            int64   `json:"observedMs"`
+	ReferenceMeanTripRate float64 `json:"referenceMeanTripRate"`
 }
 
 type comparisonRollup struct {
@@ -239,9 +257,20 @@ type comparisonRollup struct {
 	main, sameModel, otherModels, sameModelOtherNetworks, allNetworks comparisonGroup
 	unknownOperator                                                   float64
 	lowReliability                                                    bool
+	operators                                                         map[string]comparisonGroup
 }
 
 func (r *comparisonRollup) merge(cell comparisonRollup) {
+	if len(cell.operators) > 0 && r.operators == nil {
+		r.operators = make(map[string]comparisonGroup)
+	}
+	for code, src := range cell.operators {
+		dst := r.operators[code]
+		dst.comparable += src.comparable
+		dst.expected += src.expected
+		dst.weightedTripRates += src.weightedTripRates
+		r.operators[code] = dst
+	}
 	r.observed += cell.observed
 	r.outage += cell.outage
 	r.unknownOperator += cell.unknownOperator
@@ -252,6 +281,7 @@ func (r *comparisonRollup) merge(cell comparisonRollup) {
 		dst.comparable += src.comparable
 		dst.actual += src.actual
 		dst.expected += src.expected
+		dst.weightedTripRates += src.weightedTripRates
 		dst.percentileSum += src.percentileSum
 		dst.percentileMs += src.percentileMs
 		if src.confidence != 0 && (dst.confidence == 0 || src.confidence < dst.confidence) {
@@ -276,6 +306,8 @@ func (r comparisonRollup) metrics() comparisonMetrics {
 		out.LowReliability = r.lowReliability || coverage < .5
 	}
 	if r.main.comparable > 0 {
+		rate, meanTripRate := r.main.expected/r.main.comparable, r.main.weightedTripRates/r.main.comparable
+		out.ReferenceRate, out.ReferenceMeanTripRate = &rate, &meanTripRate
 		excess := r.main.actual - r.main.expected
 		points, minutes := excess/r.main.comparable*100, excess/r.main.comparable*60
 		out.ExpectedOutageMs = &r.main.expected
@@ -284,6 +316,7 @@ func (r comparisonRollup) metrics() comparisonMetrics {
 		out.ExcessMinutesPerHour = &minutes
 	}
 	out.PerformancePercentile = r.main.percentile()
+	out.OtherOperators = comparisonOperatorRows(r.operators)
 	return out
 }
 
@@ -321,7 +354,7 @@ func addComparisonGroup(group *comparisonGroup, target *comparisonTotals, device
 	return baseline, true
 }
 
-func compareCell(cell *comparisonCellData, threshold int, community bool) (comparisonRollup, []comparisonOperatorContext) {
+func compareCell(cell *comparisonCellData, threshold int, community bool) comparisonRollup {
 	rollup := comparisonRollup{comparisonTotals: cell.comparisonTotals, unknownOperator: cell.unknownOperator}
 	contexts := make(map[hypothesisContext]float64)
 	for key, personal := range cell.matching.target {
@@ -363,16 +396,20 @@ func compareCell(cell *comparisonCellData, threshold int, community bool) (compa
 			continue
 		}
 		total := operators[context.operator]
-		total.comparable += duration
-		total.expected += duration * baseline.rate
+		total.add(&comparisonTotals{observed: duration}, baseline, nil)
 		operators[context.operator] = total
 	}
+	rollup.operators = operators
+	return rollup
+}
+
+func comparisonOperatorRows(operators map[string]comparisonGroup) []comparisonOperatorContext {
 	rows := make([]comparisonOperatorContext, 0, len(operators))
 	for code, total := range operators {
-		rows = append(rows, comparisonOperatorContext{code, communityOperatorLabel(code), total.expected / total.comparable, int64(math.Round(total.comparable))})
+		rows = append(rows, comparisonOperatorContext{code, communityOperatorLabel(code), total.expected / total.comparable, int64(math.Round(total.comparable)), total.weightedTripRates / total.comparable})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
-	return rollup, rows
+	return rows
 }
 
 const comparisonSlotMs = float64(4 * time.Hour / time.Millisecond)
@@ -466,7 +503,6 @@ type comparisonCellResponse struct {
 	ID     string     `json:"id"`
 	Bounds [4]float64 `json:"bounds"`
 	comparisonMetrics
-	OtherOperators []comparisonOperatorContext `json:"otherOperators"`
 }
 
 type comparisonResponse struct {
@@ -605,9 +641,9 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 	}
 	cellQuality := make(map[mapCellID]*mapQualitySummary, len(cells))
 	for id, cell := range cells {
-		totals, other := compareCell(cell, threshold, q.community)
+		totals := compareCell(cell, threshold, q.community)
 		summary.merge(totals)
-		entry := comparisonCellResponse{ID: id.String(), Bounds: id.bounds(), comparisonMetrics: totals.metrics(), OtherOperators: other}
+		entry := comparisonCellResponse{ID: id.String(), Bounds: id.bounds(), comparisonMetrics: totals.metrics()}
 		quality := details.quality.summarizeDevice(id, q.device, details.quality.cells[id][q.device])
 		cellQuality[id] = &quality
 		entry.Quality = &quality

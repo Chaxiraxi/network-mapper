@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.10.6 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.6`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.10.7 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.7`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -659,3 +659,12 @@ trajet, pour 59 140 079 ms observées et 12 225 038 ms hors ligne. Les
 131 cellules isolées au zoom 15 comprennent 102 cellules à plusieurs
 trajets et 11 cellules où les taux diffèrent de plus de dix points.
 Les sommes affichées par cellule sont arrondies à la milliseconde.
+
+
+## Deux taux dans le diagnostic comparatif V0.10.7
+
+Dans `/api/v1/compare/map`, la synthèse et chaque cellule donnent les deux taux du téléphone choisi dans `diagnosticDetails.rate` et `diagnosticDetails.meanTripRate`. Le cumul divise le temps hors ligne par le temps observé sur le périmètre entier, y compris les portions sans référence. La moyenne calcule le taux de chaque trajet sur ses portions observées réunies, puis donne le même poids à chaque trajet. La valeur JSON `null` indique l’absence de mesure. Un taux numérique de zéro indique des mesures sans coupure.
+
+`referenceRate` et `referenceMeanTripRate` donnent les deux taux de la référence principale sur les seules portions comparables. Dans chaque contexte compatible, les portions d’un trajet sont regroupées par téléphone. Le taux cumulé et la moyenne des taux par trajet sont calculés pour chaque téléphone, puis moyennés avec le même poids par téléphone. Les résultats par contexte sont pondérés par le temps observé du sujet avant l’agrégation sur la vue. Ce calcul s’applique aussi aux quatre groupes publiables et aux lignes `otherOperators`, qui gardent `rate` pour le taux cumulé. La ligne tous réseaux regroupe les portions d’un même trajet même si son opérateur a changé.
+
+Le taux cumulé moyen de référence continue à déterminer le temps attendu et l’écart. Le percentile de performance est le rang du taux personnel parmi les taux cumulés des téléphones de référence, avec une demi-voix par égalité, pondéré par le temps comparable du sujet. Les autres réseaux restent informatifs. Les groupes et opérateurs sont soumis aux mêmes droits, filtres et seuils avant publication.
