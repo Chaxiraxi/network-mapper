@@ -5,6 +5,18 @@ const comparisonMaps = (() => {
   const settleMs = 180;
   const number = new Intl.NumberFormat('fr-CH', {maximumFractionDigits: 2});
   const percent = new Intl.NumberFormat('fr-CH', {style: 'percent', maximumFractionDigits: 1});
+  const confidenceLabels = new Map([['none', 'Non établie'], ['low', 'Faible'], ['moderate', 'Modérée'], ['high', 'Élevée']]);
+  const evidenceLabels = new Map([
+    ['individual_gap', 'Le téléphone étudié présente davantage de coupures que ses références, y compris celles du même modèle.'],
+    ['shared_model_gap', 'Plusieurs exemplaires du même modèle présentent davantage de coupures que les autres modèles chez le même opérateur.'],
+    ['same_network_gap', 'Les mesures publiables font ressortir un écart lié au groupe du même opérateur.'],
+    ['cross_network_outages', 'Des coupures sont également observées chez d’autres opérateurs dans les zones concernées.'],
+    ['conflicting_patterns', 'D’autres portions comparables suggèrent une piste différente.'],
+    ['mixed_comparable_evidence', 'Une partie des portions comparables ne fait ressortir aucune piste.'],
+    ['personal_recurrence_limited', 'La piste repose sur trop peu de jours ou de trajets de ce téléphone pour une confiance plus élevée.'],
+    ['same_network_groups_unavailable', 'Certains groupes du même opérateur ne disposent pas d’une référence publiable suffisante.'],
+    ['no_comparable_reference', 'Aucune référence indépendante admissible pour cette comparaison.'],
+  ]);
 
   function signed(value, unit) {
     if (!Number.isFinite(value)) return 'Indisponible';
@@ -365,7 +377,8 @@ const comparisonMaps = (() => {
       const panel = element('compare-' + context + '-hypothesis');
       panel.replaceChildren();
       const utcToday = Math.floor(Date.now() / dayMs) * dayMs;
-      panel.hidden = !(hypothesis?.comparableMs > 0) || !isCommunity() || to.valueAsNumber < utcToday - 89 * dayMs;
+      panel.hidden = !(hypothesis?.comparableMs > 0) || !Number.isSafeInteger(hypothesis.accounts) || hypothesis.accounts < 1
+        || !isCommunity() || to.valueAsNumber < utcToday - 89 * dayMs;
       if (panel.hidden) return;
       const hints = {
         local_coverage: 'Couverture locale possiblement faible. Plusieurs appareils rencontrent des coupures dans les mêmes zones, même sans temps hors ligne supplémentaire pour ce téléphone.',
@@ -377,12 +390,41 @@ const comparisonMaps = (() => {
       const title = document.createElement('h3');
       title.textContent = 'Hypothèse de diagnostic';
       const detail = document.createElement('p');
-      detail.textContent = hints[hypothesis.kind] || hints.undetermined;
+      const confidence = confidenceLabels.has(hypothesis.confidence) ? hypothesis.confidence : 'none';
+      detail.textContent = confidence === 'none' ? hints.undetermined : hints[hypothesis.kind] || hints.undetermined;
+      const level = document.createElement('p');
+      level.className = 'hypothesis-confidence';
+      level.textContent = 'Confiance · ' + confidenceLabels.get(confidence);
+      const count = (value, noun) => number.format(value) + ' ' + noun + (value === 1 ? '' : 's');
+      const sample = document.createElement('p');
+      sample.className = 'muted hypothesis-sample';
+      const basis = [[hypothesis.days, 'jour'], [hypothesis.trips, 'trajet'], [hypothesis.accounts, 'compte']]
+        .filter(([value]) => Number.isSafeInteger(value) && value > 0)
+        .map(([value, noun]) => count(value, noun) + (noun === 'compte' ? (value === 1 ? ' distinct' : ' distincts') : ''));
+      sample.textContent = 'Référence indépendante · ' + basis.join(' · ');
       const limit = document.createElement('p');
       limit.className = 'muted';
       limit.textContent = '90 derniers jours · ' + formatDuration(hypothesis.comparableMs || 0)
         + ' comparables. Cette piste ne permet pas d’établir la cause des coupures ni un défaut matériel.';
-      panel.append(title, detail, limit);
+      panel.append(title, level, detail, sample, limit);
+      const evidence = document.createElement('details');
+      evidence.className = 'hypothesis-evidence';
+      const evidenceTitle = document.createElement('summary');
+      evidenceTitle.textContent = 'Éléments et limites';
+      evidence.append(evidenceTitle);
+      for (const [label, keys] of [['Éléments à l’appui', hypothesis.supporting], ['Éléments qui nuancent', hypothesis.contradicting]]) {
+        const texts = Array.isArray(keys) ? [...new Set(keys)].map(key => evidenceLabels.get(key)).filter(Boolean) : [];
+        const subheading = document.createElement('h4');
+        subheading.textContent = label;
+        const list = document.createElement('ul');
+        for (const text of texts.length ? texts : ['Aucun élément publiable pour cette sélection.']) {
+          const item = document.createElement('li');
+          item.textContent = text;
+          list.append(item);
+        }
+        evidence.append(subheading, list);
+      }
+      panel.append(evidence);
       const matching = [
         ['utc_slot', 'créneau UTC de quatre heures'], ['movement', 'déplacement'],
         ['direction', 'direction pour les portions en mouvement'],

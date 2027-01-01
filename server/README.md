@@ -63,41 +63,22 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.7.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.7.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.7.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.7.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v071/`. Le script `rollback-production` rétablit l’image V0.7.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
 ## Essai de développement sur le NUC
 
-Le service public de production est [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le projet Docker `network-mapper-v01-dev` tourne séparément sur `chaxiraxi@192.168.1.100` dans `/home/chaxiraxi/network-mapper-dev-v01`. Il possède son propre réseau, sa base, ses comptes synthétiques et son certificat d’essai. Le port HTTPS lié à la boucle locale du NUC est `127.0.0.1:18443`. Le conteneur cible est limité à 0,75 cœur, 512 Mio et 64 processus.
+Sur `chaxiraxi@192.168.1.100`, `~/Stack/network-mapper` est le worktree de production sur `main` et `~/Stack/network-mapper-dev` le worktree fixe de test sur `dev`. Le projet Docker `network-mapper-dev` possède son réseau, ses comptes et sa base synthétiques, son cache Go et un port HTTPS lié à la boucle locale `127.0.0.1:24643`. Le conteneur est limité à 0,75 cœur, 512 Mio et 64 processus. Compose dev, données de test, certificats, identifiants, fichiers compilés et sauvegardes restent hors Git.
 
-Le dossier de développement contient `app/`, `compose.dev.yml`, `Dockerfile.dev` et `Dockerfile.dev.dockerignore`. Pour préparer une nouvelle copie, créer sous ce dossier privé les sous-dossiers `data`, `tls`, `out` et `go-cache/work` avec l’UID/GID du compte SSH. Utiliser un certificat de test PEM avec les SAN `localhost` et `127.0.0.1`. La clé privée reste dans `tls/localhost-key.pem` sur le NUC. Les commandes suivantes s’exécutent depuis la racine de cette copie SSH.
-
-```sh
-cd /home/chaxiraxi/network-mapper-dev-v01
-docker compose -f compose.dev.yml run --rm --no-deps compile
-docker compose -f compose.dev.yml build app
-docker compose -f compose.dev.yml up -d --no-deps app
-docker compose -f compose.dev.yml run --rm --no-deps tests
-```
-
-Pour ajouter un compte fictif, transmettre le mot de passe à l’entrée standard de `docker compose -f compose.dev.yml run --rm --no-deps -T app create-user IDENTIFIANT`. Les commandes `compile` et `tests` utilisent une image Go et sont limitées à un cœur et 768 Mio.
-
-Sur le PC, récupérer seulement `tls/localhost.pem` via SCP et conserver la vérification normale de la clé SSH. Ouvrir deux terminaux locaux.
+Sur le PC, récupérer seulement le certificat `tls/localhost.pem`, puis lancer le tunnel et le relais dans deux terminaux.
 
 ```powershell
-# Terminal 1 — tunnel HTTPS
-ssh -NT -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:28443:127.0.0.1:18443 chaxiraxi@192.168.1.100
-
-# Terminal 2, depuis la racine du dépôt — démo Web locale
-node server/web-tunnel.mjs C:/chemin-local/localhost.pem
+ssh -NT -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:34643:127.0.0.1:24643 chaxiraxi@192.168.1.100
+node server/web-tunnel.mjs C:/chemin-local/localhost.pem 34280 34643
 ```
 
-Ouvrir la [démo Web NUC](http://localhost:28080/). Son relais de boucle locale vérifie le certificat HTTPS d’essai du tunnel. Pour Android, lancer `adb reverse tcp:28443 tcp:28443` et utiliser `https://127.0.0.1:28443` dans le client d’instrumentation qui approuve le certificat de test. Les deux accès utilisent la même base NUC. Pour vérifier le débit en développement, limiter les transferts à des sondes courtes, sans mesure de charge sur le NUC.
-
-Pour arrêter le projet isolé depuis le NUC, utiliser `docker compose -f compose.dev.yml down` dans sa copie de développement. Pour fermer les accès PC, arrêter les deux processus locaux et utiliser `adb reverse --remove tcp:28443`. Les bases de développement sont conservées sur le NUC.
-
-
+Ouvrir la [démo Web NUC](http://localhost:34280/). Pour Android, utiliser `adb reverse tcp:34643 tcp:34643` et `https://127.0.0.1:34643` dans le client d’essai qui approuve le certificat de test.
 
 ## Synchronisation V0.2
 
@@ -114,7 +95,6 @@ Une entrée du manifeste contient `{uuid,deviceId,deleted,revision,digest}`. `di
 
 Les entrées actives sont filtrées par appareil. Chaque suppression Web explicite est diffusée à tous les appareils du même compte lors de leur prochaine synchronisation complète ou incrémentale. Elle conserve uniquement l’UUID, l’identifiant d’origine, la révision et le digest du trajet supprimé. Un 404 ou l’absence d’un UUID dans un manifeste ne constitue pas une suppression. Les anciens trajets V0.1 qui n’ont pas d’identifiant d’appareil restent consultables sur le Web.
 
-Pour l’essai V0.2 sur le NUC, la copie isolée se trouve dans `/home/chaxiraxi/network-mapper-dev-v02` et utilise `docker compose -f compose.dev.yml run --rm --no-deps tests`. Son port HTTPS NUC est `127.0.0.1:19443`. Le tunnel PC utilise `127.0.0.1:29443` et la démo Web locale `http://localhost:29080/`. Pour relancer le relais Web, passer les ports `29080 29443` après le PEM au script `server/web-tunnel.mjs`.
 
 Le redémarrage V0.2 reprend les trajets V0.1 dans le manifeste sans réécrire leurs ZIP. En cas de retour arrière applicatif, conserver le volume SQLite vivant avec les nouvelles archives et les suppressions. La base empêche le binaire V0.1 de recréer un UUID supprimé. Au retour en V0.2, le manifeste reprend aussi les nouveaux trajets enregistrés par la V0.1 pendant le retour arrière.
 
@@ -171,10 +151,6 @@ Le taux est la moyenne des taux d’interruption par appareil identifié, calcul
 
 La carte et ses facettes requièrent un accès communautaire actif y compris avec un jeton personnel. Le serveur renvoie des cellules agrégées sans tracés, identifiants, profils ni événements individuels et interdit la mise en cache de ces réponses. La migration SQLite ajoute seulement les tables d’accord et de seuils. Un retour à V0.3.2 garde la base active, les comptes et les nouveaux trajets.
 
-### Essai V0.4.0 sur le NUC
-
-La copie isolée se trouve dans `/home/chaxiraxi/network-mapper-dev-v040`. Lancez la suite avec `docker compose -f compose.dev.yml run --rm --no-deps tests`. Le port NUC `127.0.0.1:21443` est lié à la boucle locale. Le tunnel PC `127.0.0.1:31443` et le relais local `http://localhost:31080/` utilisent le certificat d’essai. Les comptes, certificats de test et exports de sauvegarde restent hors Git.
-
 ## Comparaison V0.5.0
 
 `GET /api/v1/compare/filters` indique les appareils et les opérateurs du compte ainsi que son accès à la référence communautaire. `GET /api/v1/compare/map` requiert un `deviceId` du compte. Avec `mode=personal`, `referenceDeviceId` désigne un autre appareil du même compte. Avec `mode=community`, la référence n’inclut que les contributions admissibles des autres comptes et le demandeur doit lui-même avoir un accès communautaire actif, y compris avec un jeton personnel. Les deux routes nécessitent une authentification.
@@ -204,7 +180,11 @@ La comparaison inclut un diagnostic des cellules visibles, pour le téléphone e
 
 ### Chaîne de livraison NUC
 
-Copier `server/nuc-release.sh` sur le NUC et l’exécuter avec Bash. `init-dev VERSION VERSION_PRÉCÉDENTE PORT` crée un projet isolé en reprenant exclusivement les données synthétiques et un cache Go partagé entre versions de test. `tests VERSION` lance la suite Go et `scratch VERSION` couvre SQLite sur 20 000 intervalles avec les deux configurations de fichiers temporaires. `prepare VERSION VERSION_PRÉCÉDENTE` vérifie le tag de production et produit une sauvegarde privée et le Compose candidat. Après validation, comparer l’archive et l’image contrôlées puis utiliser `deploy VERSION SHA256 IMAGE_ID ARCHIVE` avec le script de bascule et le retour arrière du lot. `stop-dev VERSION` arrête le seul service d’essai du projet géré après vérification finale.
+En C2, synchroniser les seuls fichiers du lot vers le worktree `dev` par flux tar SSH. Depuis `~/Stack/network-mapper-dev`, `bash nuc-release.sh build` fige les empreintes, compile et lance le projet d’essai. L’empreinte de référence est celle de `out/source.sha256`. En C3, `bash nuc-release.sh tests` et `bash nuc-release.sh scratch` exécutent la suite Go et la régression SQLite à 20 000 intervalles. Valider aussi les parcours navigateur sur la démo.
+
+Après feu vert C4, committer les seuls fichiers du lot sur `dev`. En C5, `bash nuc-release.sh deploy VERSION COMMIT_DEV SHA256_MANIFESTE` vérifie l’empreinte et les worktrees, remplace atomiquement le point de retour, avance `main` par `git merge --ff-only` au même commit, puis bascule le conteneur. Le tag Git suit les contrôles HTTPS. En cas d’échec de la bascule, le script réactive le Compose et l’image précédents. Les images courante et précédente conservent leurs tags Docker.
+
+En C6, `bash nuc-release.sh check VERSION` vérifie HTTPS et la sauvegarde. Comparer les compteurs métier et vérifier les ressources publiques. Enfin, `bash nuc-release.sh stop-dev` arrête l’application de test. Le worktree, les fixtures et le cache restent disponibles pour le lot suivant.
 
 ### Pistes de diagnostic V0.7.1
 
@@ -213,3 +193,11 @@ La comparaison communautaire ajoute une piste à la synthèse et à chaque zone.
 Les segments sont rapprochés par tranches horaires UTC de quatre heures et par mouvement estimé. Sous 1 m/s, un segment est considéré immobile. À partir de 2 m/s et de 5 mètres de déplacement, la direction est répartie en quatre secteurs. Entre ces cas, le mouvement est incertain et le segment ne départage pas les pistes. Cette approximation issue du GPS ne vérifie ni le sens de circulation ni l’état du trafic.
 
 Pour une cible avec au moins 20 % de coupure, un écart d’au moins 15 points face aux deux groupes du même réseau suggère une différence propre au téléphone. Si le même modèle et la cible dépassent tous deux les autres modèles d’au moins 15 points, avec au moins 20 % de coupure, la piste concerne le modèle. Des groupes du même réseau à au moins 20 %, chacun au moins 15 points au-dessus du même modèle ailleurs, suggèrent une différence liée à l’opérateur. Si les groupes du même réseau, le même modèle ailleurs et l’ensemble des autres réseaux dépassent ensemble 20 %, la piste concerne la couverture locale. Une piste doit couvrir au moins 60 % de la durée rapprochée. Les autres cas restent indécidables. Ces constats n’établissent aucune panne matérielle ni cause certaine.
+
+### Confiance des pistes V0.7.2
+
+Les éléments qui soutiennent la piste retenue et les réserves apparaissent dans la synthèse et le détail des zones. Les jours UTC, trajets et comptes indépendants du résultat sont dédupliqués à travers les cellules et les fenêtres comparables. Ils proviennent des groupes admissibles effectivement utilisés pour la piste. En cas de résultat indécidable, la synthèse compte les sources admissibles impliquées dans l’examen des pistes. Les comptes, trajets et jours privés du téléphone étudié restent hors des compteurs de référence.
+
+Une piste étayée par au moins 60 % du temps rapproché commence avec une confiance faible. La confiance devient modérée avec au moins 75 % d’accord, 180 secondes soutenant la piste, trois jours UTC de référence, six trajets et trois comptes indépendants. Elle devient élevée avec au moins 85 %, 600 secondes, sept jours UTC, quatorze trajets et cinq comptes indépendants. Une confiance modérée exige aussi au moins deux trajets personnels sur deux jours où la piste se retrouve séparément. Une confiance élevée en exige trois sur trois jours. La réserve correspondante s’affiche si cette récurrence abaisse le niveau.
+
+Les données indécidables ne reçoivent aucun niveau de confiance. La fenêtre rétrospective reste de 90 jours, les groupes restent soumis aux seuils et le compte étudié est exclu. Les seuils de confiance sont un calibrage initial vérifié sur données synthétiques. La copie isolée de production ne contenait aucune référence indépendante admissible, ce qui permet de vérifier l’absence de conclusion, mais pas de calibrer un niveau positif sur les données réelles.

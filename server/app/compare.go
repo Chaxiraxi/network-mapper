@@ -92,6 +92,7 @@ type comparisonDevice struct {
 	comparisonTotals
 	account, model string
 	trips          map[string]struct{}
+	hypothesisDays map[int64]struct{}
 }
 
 func (d *comparisonDevice) observe(f comparisonObservation, duration float64) {

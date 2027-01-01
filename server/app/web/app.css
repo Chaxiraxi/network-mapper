@@ -342,6 +342,11 @@ dialog label { margin: 10px 0 5px; }
 .compare-hypothesis { margin-top: .65rem; padding: .65rem .75rem; background: var(--subsurface); border: 1px solid var(--line); border-radius: 8px; }
 .compare-hypothesis h3 { font-size: .95rem; }
 .compare-hypothesis p { margin-top: .3rem; font-size: .85rem; }
+.hypothesis-confidence { color: var(--ink); font-weight: 700; }
+.hypothesis-evidence { margin-block: .55rem; font-size: .86rem; }
+.hypothesis-evidence summary { color: var(--accent); cursor: pointer; }
+.hypothesis-evidence h4 { margin: .55rem 0 .2rem; }
+.hypothesis-evidence ul { margin: 0; padding-left: 1.25rem; }
 .compare-metrics,.compare-context { grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr)); margin-top: 7px; }
 .compare-metrics dd,.compare-context dd { font-size: clamp(.95rem, 1.4vw, 1.2rem); line-height: 1.25; }
 #compare-summary-note:not(:empty),#compare-zone-note:not(:empty) { margin-top: 7px; }
