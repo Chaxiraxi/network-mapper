@@ -43,6 +43,9 @@ func initializeMap(db *sql.DB) error {
 func (s *service) requestMapIndex(accountID string) {
 	s.mapIndexMu.Lock()
 	defer s.mapIndexMu.Unlock()
+	if s.mapIndexContext.Err() != nil {
+		return
+	}
 	if !slices.Contains(s.mapIndexQueue, accountID) {
 		s.mapIndexQueue = append(s.mapIndexQueue, accountID)
 	}
@@ -50,10 +53,20 @@ func (s *service) requestMapIndex(accountID string) {
 		return
 	}
 	s.mapIndexRunning = true
+	s.mapIndexWorkers.Add(1)
 	go s.runMapIndexQueue()
 }
 
+func (s *service) stopMapIndex() {
+	s.mapIndexMu.Lock()
+	s.mapIndexCancel()
+	s.mapIndexQueue = nil
+	s.mapIndexMu.Unlock()
+	s.mapIndexWorkers.Wait()
+}
+
 func (s *service) runMapIndexQueue() {
+	defer s.mapIndexWorkers.Done()
 	for {
 		s.mapIndexMu.Lock()
 		if len(s.mapIndexQueue) == 0 {
@@ -69,7 +82,7 @@ func (s *service) runMapIndexQueue() {
 }
 
 func (s *service) indexPendingMapTrips(accountID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(s.mapIndexContext, 4*time.Minute)
 	defer cancel()
 	for ctx.Err() == nil {
 		var uuid, deviceID string

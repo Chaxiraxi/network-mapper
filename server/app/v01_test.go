@@ -111,7 +111,11 @@ func TestTripUploadAtomicIsolationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() {
+		if db != nil {
+			db.Close()
+		}
+	})
 	for _, username := range []string{"alice", "bob"} {
 		if err := createAccount(t.Context(), db, username, "synthetic-password"); err != nil {
 			t.Fatal(err)
@@ -140,6 +144,7 @@ func TestTripUploadAtomicIsolationAndPersistence(t *testing.T) {
 	requireStatus(t, serviceRequest(s, "GET", detailPath, "", bobToken, nil), 404)
 	requireStatus(t, upload(bobToken, fixtureArchive(t, "completed", "Second phone", 1)), 201)
 
+	s.stopMapIndex()
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +153,7 @@ func TestTripUploadAtomicIsolationAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = newService(db, config, dir, true)
+	t.Cleanup(s.stopMapIndex)
 	response = serviceRequest(s, "GET", detailPath, "", aliceToken, nil)
 	requireStatus(t, response, 200)
 	var trip tripDetail

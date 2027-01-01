@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	serverVersion = "0.4.1"
+	serverVersion = "0.5.0"
 	maxStreams    = 4
 	maxDuration   = 10 * time.Second
 	transferLimit = 20 * time.Second
@@ -395,6 +395,7 @@ func main() {
 		log.Fatal(err)
 	}
 	handler := newService(db, cfg, directory, !insecure)
+	defer handler.stopMapIndex()
 	if err := handler.resumeCommunityMapIndexes(context.Background()); err != nil {
 		log.Fatal("could not resume community map indexing")
 	}

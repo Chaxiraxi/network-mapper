@@ -40,6 +40,9 @@ type service struct {
 	mapIndexMu              sync.Mutex
 	mapIndexQueue           []string
 	mapIndexRunning         bool
+	mapIndexContext         context.Context
+	mapIndexCancel          context.CancelFunc
+	mapIndexWorkers         sync.WaitGroup
 	loginSlots              chan struct{}
 	loginMu                 sync.Mutex
 	loginAttempts           map[string]uint
@@ -49,11 +52,13 @@ type service struct {
 }
 
 func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *service {
+	indexContext, indexCancel := context.WithCancel(context.Background())
 	s := &service{
 		db: db, mux: http.NewServeMux(), directory: directory, basePath: cfg.basePath,
 		secureCookies: secureCookies, uploadSlots: make(chan struct{}, 1), archiveSlots: make(chan struct{}, 2), projectionSlots: make(chan struct{}, 1), loginSlots: make(chan struct{}, 2),
 		loginAttempts:           make(map[string]uint),
 		communityAdminAccountID: cfg.communityAdminAccountID, communitySlots: make(chan struct{}, 4),
+		mapIndexContext: indexContext, mapIndexCancel: indexCancel,
 	}
 	speed := newAPI(cfg)
 	speed.accountAuth = func(r *http.Request, token string) bool {
@@ -86,6 +91,8 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 	s.mux.HandleFunc("PUT "+cfg.basePath+"/api/v1/community/thresholds", s.authorized(s.setCommunityThresholds))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/map", s.authorized(s.communityMap))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/map/filters", s.authorized(s.communityMapFilters))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/compare/map", s.authorized(s.compareMap))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/compare/filters", s.authorized(s.compareFilters))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/trips/{uuid}/archive", s.authorized(s.downloadTrip))
 	s.mux.HandleFunc("DELETE "+cfg.basePath+"/api/v1/trips/{uuid}", s.authorized(s.deleteTrip))
 	static, err := fs.Sub(webFiles, "web")

@@ -63,9 +63,9 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.4.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.4.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.5.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.5.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v041/`. Le script `rollback-production` rétablit l’image V0.4.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v050/`. Le script `rollback-production` rétablit l’image V0.4.1 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
 
 ## Essai de développement sur le NUC
 
@@ -174,3 +174,13 @@ La carte et ses facettes requièrent un accès communautaire actif y compris ave
 ### Essai V0.4.0 sur le NUC
 
 La copie isolée se trouve dans `/home/chaxiraxi/network-mapper-dev-v040`. Lancez la suite avec `docker compose -f compose.dev.yml run --rm --no-deps tests`. Le port NUC `127.0.0.1:21443` est lié à la boucle locale. Le tunnel PC `127.0.0.1:31443` et le relais local `http://localhost:31080/` utilisent le certificat d’essai. Les comptes, certificats de test et exports de sauvegarde restent hors Git.
+
+## Comparaison V0.5.0
+
+`GET /api/v1/compare/filters` indique les appareils et les opérateurs du compte ainsi que son accès à la référence communautaire. `GET /api/v1/compare/map` requiert un `deviceId` du compte. Avec `mode=personal`, `referenceDeviceId` désigne un autre appareil du même compte. Avec `mode=community`, la référence n’inclut que les contributions admissibles des autres comptes et le demandeur doit lui-même avoir un accès communautaire actif, y compris avec un jeton personnel. Les deux routes nécessitent une authentification.
+
+Les deux côtés sont comparés sur une même période, par défaut les 90 derniers jours UTC, aujourd’hui inclus. Les bornes explicites sont des minuits UTC. `fromMs` est inclusif et `toMs` est exclusif. Le calcul ne se replie pas sur des mesures plus anciennes. Les paramètres `bbox` et `resolution` déterminent les cellules affichées. La synthèse porte sur ces cellules. `operator` sélectionne les observations du téléphone étudié par code réseau.
+
+Pour chaque zone et chaque opérateur connu, le taux de référence est la moyenne des taux des appareils de référence. Le temps de coupure attendu est la somme des durées comparables du téléphone multipliées par leur taux de référence. L’écart signé soustrait le temps attendu du temps coupé sur les mêmes observations. Les points de pourcentage et les minutes par heure utilisent la durée comparable. La couverture rapporte cette durée à tout le temps observé. La réponse isole le temps d’opérateur inconnu et les coupures hors comparaison.
+
+La référence communautaire exclut le compte entier avant tout calcul, y compris le décompte des comptes distincts. Chaque référence de zone et d’opérateur applique les seuils de publication. Une période explicite différente de la période par défaut applique aussi le seuil croisé. Les groupes de modèles et le contexte d’autres opérateurs respectent leurs seuils séparément. Les autres opérateurs servent uniquement de contexte. Les noms de modèles, identités, tracés, trajets et observations des autres comptes ne figurent pas dans les réponses.

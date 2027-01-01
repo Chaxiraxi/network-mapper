@@ -484,7 +484,7 @@ const personalMaps = (() => {
       shown = next;
       if (!visible()) {
         suspendRequests();
-        if (community()) clearLayers();
+        clearLayers();
       } else {
         loadFilters();
         requestViewport();
@@ -619,5 +619,5 @@ const personalMaps = (() => {
     return {setVisible, enterDetail, leaveDetail, invalidate, setMode, pauseCommunity, dispose};
   }
 
-  return {create};
+  return {create, viewport, shiftBounds, overlaps};
 })();

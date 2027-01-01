@@ -8,12 +8,13 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.4.1">
+  <link rel="stylesheet" href="./assets/app.css?v=0.5.0">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
-  <script defer src="./assets/personal-map.js?v=0.4.0"></script>
+  <script defer src="./assets/personal-map.js?v=0.5.0"></script>
+  <script defer src="./assets/compare-map.js?v=0.5.0"></script>
   <script defer src="./assets/community.js?v=0.4.1"></script>
-  <script defer src="./assets/app.js?v=0.4.0"></script>
+  <script defer src="./assets/app.js?v=0.5.0"></script>
 </head>
 <body>
   <header class="masthead">
@@ -52,6 +53,7 @@
           <div id="map-modes" class="map-modes" role="group" aria-label="Choix de la carte" hidden>
             <button id="map-mode-personal" class="secondary" type="button" aria-pressed="true">Personnelle</button>
             <button id="map-mode-community" class="secondary" type="button" aria-pressed="false">Communauté</button>
+            <button id="map-mode-compare" class="secondary" type="button" aria-pressed="false">Comparaison</button>
           </div>
           <button id="back-to-map" class="secondary" type="button" hidden>Retour à la carte personnelle</button>
         </div>
@@ -77,7 +79,33 @@
           </div>
           <p id="map-filter-status" class="form-message" role="status" hidden></p>
         </form>
+        <section id="compare-controls" class="compare-controls" aria-label="Comparer la connectivité" hidden>
+          <form id="compare-filters" class="compare-filters" aria-label="Filtres de comparaison">
+            <label>Téléphone étudié <select id="compare-device"><option value="">Choisir un téléphone</option></select></label>
+            <label>Référence <select id="compare-reference"><option value="personal">Autre appareil personnel</option></select></label>
+            <label id="compare-reference-device-field">Appareil de référence
+              <select id="compare-reference-device"><option value="">Choisir un autre appareil</option></select>
+            </label>
+            <label>Opérateur <select id="compare-operator"><option value="">Tous les opérateurs</option></select></label>
+            <label>Du (UTC) <input id="compare-from" type="date" min="1970-01-01" required></label>
+            <label>Au (UTC) <input id="compare-to" type="date" min="1970-01-01" required></label>
+          </form>
+          <p id="compare-filter-status" class="muted" role="status"></p>
+          <section id="compare-summary" class="compare-summary" aria-labelledby="compare-summary-title" hidden>
+            <h2 id="compare-summary-title">Synthèse des zones cartographiées</h2>
+            <dl id="compare-summary-metrics" class="metrics compare-metrics"></dl>
+            <p id="compare-summary-note" class="muted"></p>
+          </section>
+        </section>
         <div id="map" aria-label="Carte personnelle interactive"></div>
+        <div id="compare-legend" class="map-legend zone-legend" aria-label="Écart de temps hors ligne par zone" hidden>
+          <strong>Écart de temps hors ligne</strong>
+          <span><i class="zone-swatch compare-less"></i>− Moins de temps hors ligne</span>
+          <span><i class="zone-swatch compare-even"></i>= Écart nul</span>
+          <span><i class="zone-swatch compare-more"></i>+ Plus de temps hors ligne</span>
+          <span><i class="zone-swatch compare-missing"></i>Incomparable</span>
+          <span><i class="zone-swatch zone-unreliable"></i>Données insuffisantes</span>
+        </div>
         <div id="zone-legend" class="map-legend zone-legend" aria-label="Temps sans Internet par zone">
           <strong>Temps sans Internet</strong>
           <span><i class="zone-swatch zone-clear"></i>0 %</span>
@@ -100,6 +128,19 @@
           <span><i class="legend-dot recovery"></i>Connexion de nouveau constatée</span>
         </div>
         <p id="map-status" class="muted map-status" role="status"></p>
+        <section id="compare-zones" class="zone-panel compare-zones" aria-labelledby="compare-zones-title" hidden>
+          <div class="zone-head">
+            <h2 id="compare-zones-title">Zones visibles</h2>
+            <select id="compare-zone-select" aria-label="Choisir une zone de comparaison">
+              <option value="">Sélectionner une zone</option>
+            </select>
+          </div>
+          <div id="compare-zone-detail" hidden>
+            <dl id="compare-zone-metrics" class="metrics compare-metrics"></dl>
+            <p id="compare-zone-note" class="muted"></p>
+            <div id="compare-zone-context"></div>
+          </div>
+        </section>
         <section id="zone-panel" class="zone-panel" aria-labelledby="zone-title" hidden>
           <div class="zone-head">
             <h2 id="zone-title">Zones visibles</h2>

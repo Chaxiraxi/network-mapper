@@ -12,7 +12,7 @@ const dates = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium', timeStyle: 
 const apiRoot = './api/v1/';
 const outagePercent = new Intl.NumberFormat('fr-FR', {style: 'percent', maximumFractionDigits: 1});
 const defaultCenter = [46.8, 8.2];
-let map, tiles, detachRoute, locationMarkers, highlight, personalMap, membership;
+let map, tiles, detachRoute, locationMarkers, highlight, personalMap, membership, comparison;
 let currentAccount, currentTrip, nextOffset, detailRequest;
 let historyRequest = 0;
 let savedMapView;
@@ -119,7 +119,8 @@ function selectWorkspaceTab(tab, focus = false) {
       map.setView(view.center, view.zoom, {animate: false, reset: true});
     }
   }
-  personalMap?.setVisible(showingTrips);
+  personalMap?.setVisible(showingTrips && mapMode !== 'compare');
+  comparison?.setVisible(showingTrips && mapMode === 'compare');
   membership?.refresh();
   if (focus) tab.focus();
 }
@@ -146,6 +147,8 @@ function showLogin(message = '') {
   communityViewRequest++;
   membership?.dispose();
   membership = null;
+  comparison?.dispose();
+  comparison = null;
   communityAccess = false;
   mapMode = 'personal';
   updateMapModeUI();
@@ -183,6 +186,8 @@ function showAccount(account) {
   showTiles();
   personalMap?.dispose();
   personalMap = personalMaps.create({map, api, onError: showError, onCommunityDenied: denyCommunity, formatDuration: duration});
+  comparison?.dispose();
+  comparison = comparisonMaps.create({map, api, onError: showError, onDenied: denyCommunity, formatDuration: duration});
   membership?.dispose();
   membership = communitySettings.create({
     api,
@@ -203,19 +208,36 @@ function showError(error, target) {
 
 function updateMapModeUI() {
   const shared = mapMode === 'community';
-  element('map-modes').hidden = !communityAccess || Boolean(currentTrip);
-  element('map-mode-personal').setAttribute('aria-pressed', String(!shared));
+  const comparing = mapMode === 'compare';
+  element('map-modes').hidden = !currentAccount || Boolean(currentTrip);
+  element('map-mode-community').hidden = !communityAccess;
+  element('map-mode-personal').setAttribute('aria-pressed', String(mapMode === 'personal'));
   element('map-mode-community').setAttribute('aria-pressed', String(shared));
+  element('map-mode-compare').setAttribute('aria-pressed', String(comparing));
+  element('compare-controls').hidden = !comparing || Boolean(currentTrip);
+  element('compare-legend').hidden = !comparing || Boolean(currentTrip);
+  element('map-filters').hidden = comparing || Boolean(currentTrip);
+  element('zone-legend').hidden = comparing || Boolean(currentTrip);
   if (!currentTrip) {
-    element('map-title').textContent = shared ? 'Carte Communauté' : 'Carte personnelle';
-    element('map').setAttribute('aria-label', shared ? 'Carte communautaire interactive' : 'Carte personnelle interactive');
+    const title = comparing ? 'Comparaison de connectivité' : shared ? 'Carte Communauté' : 'Carte personnelle';
+    element('map-title').textContent = title;
+    element('map').setAttribute('aria-label', title);
+    if (comparing) element('trip-caption').textContent = 'Écart de temps hors ligne dans les mêmes zones et chez les mêmes opérateurs';
   }
 }
 
 function useMapMode(next) {
   if (mapMode !== next) {
+    if (mapMode === 'compare') comparison?.leave();
     mapMode = next;
-    personalMap?.setMode(next);
+    const workspaceVisible = !element('workspace').hidden;
+    if (next === 'compare') {
+      personalMap?.setVisible(false);
+      comparison?.enter(workspaceVisible);
+    } else {
+      personalMap?.setMode(next);
+      personalMap?.setVisible(workspaceVisible);
+    }
   }
   updateMapModeUI();
 }
@@ -223,12 +245,17 @@ function useMapMode(next) {
 function suspendCommunity() {
   communityViewRequest++;
   personalMap?.pauseCommunity(true);
+  comparison?.pauseCommunity(true);
 }
 
 function applyCommunitySettings(settings) {
   communityAccess = Boolean(settings?.access);
-  if (!communityAccess) useMapMode('personal');
-  else if (!document.hidden && !element('workspace').hidden) personalMap?.pauseCommunity(false);
+  comparison?.setCommunityAccess(communityAccess);
+  if (!communityAccess && mapMode === 'community') useMapMode('personal');
+  else if (communityAccess && !document.hidden && !element('workspace').hidden) {
+    personalMap?.pauseCommunity(false);
+    comparison?.pauseCommunity(false);
+  }
   updateMapModeUI();
 }
 
@@ -241,6 +268,11 @@ function denyCommunity() {
 element('map-mode-personal').addEventListener('click', () => {
   communityViewRequest++;
   useMapMode('personal');
+});
+element('map-mode-compare').addEventListener('click', () => {
+  communityViewRequest++;
+  useMapMode('compare');
+  membership?.refresh();
 });
 element('map-mode-community').addEventListener('click', async event => {
   if (!membership || !communityAccess || currentTrip || mapMode === 'community') return;
@@ -477,6 +509,7 @@ element('confirm-delete-trip').addEventListener('click', async event => {
     await api('trips/' + encodeURIComponent(trip), {method: 'DELETE', body: JSON.stringify({confirm: true})});
     if (currentAccount !== owner) return;
     personalMap?.invalidate();
+    comparison?.refresh();
     membership?.refresh();
     if (currentTrip === trip) showOverview();
     await loadHistory(false);
@@ -491,6 +524,7 @@ element('confirm-delete-trip').addEventListener('click', async event => {
 
 element('refresh-history').addEventListener('click', () => {
   personalMap?.invalidate();
+  comparison?.refresh();
   loadHistory(false);
 });
 element('more-trips').addEventListener('click', () => loadHistory(true));
