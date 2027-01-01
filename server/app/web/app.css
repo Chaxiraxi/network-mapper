@@ -432,3 +432,14 @@ dialog label { margin: 10px 0 5px; }
   .theme-choices { grid-template-columns: 1fr; }
 }
 
+.itineraries { --itinerary-return: #aa4b25; }
+:root[data-theme='dark'] .itineraries { --itinerary-return: #ffb184; }
+.itinerary-list { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(260px,100%),1fr)); gap: .8rem; list-style: none; padding: 0; }
+.itinerary-card { display: grid; gap: .35rem; width: 100%; text-align: start; padding: .7rem; border: 1px solid var(--line); border-radius: .75rem; color: var(--ink); background: var(--surface); }
+.itinerary-card:hover { border-color: var(--accent); }
+.itinerary-card span { color: var(--muted); font-size: .85rem; }
+.itinerary-card canvas, #itinerary-map { display: block; width: 100%; height: auto; background: var(--subsurface); border-radius: .5rem; }
+.itinerary-detail { padding: clamp(.75rem, 2vw, 1.2rem); display: grid; gap: .65rem; }
+.itinerary-detail > button { justify-self: start; }
+.itinerary-detail select { display: block; margin-top: .25rem; min-height: 42px; }
+#itinerary-more { margin-top: .8rem; }

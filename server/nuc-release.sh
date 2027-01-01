@@ -15,7 +15,7 @@ test "$(git -C "$dev" rev-parse --show-toplevel)" = "$dev"
 test "$(git -C "$dev" branch --show-current)" = dev
 
 manifest() {
-    git -C "$dev" ls-files --cached --others --exclude-standard -z -- app nuc-release.sh |
+    git -C "$dev" ls-files --cached --others --exclude-standard -z -- app tests nuc-release.sh |
         sort -zu |
         (cd "$dev"; xargs -0 -r sha256sum)
 }
@@ -106,7 +106,10 @@ for _ in range(15):
         assert code == 200
         caps = json.loads(payload)
         assert caps["apiVersion"] == 1 and caps["serverVersion"] == version
-        for path in ("/api/v1/sync","/api/v1/map","/api/v1/compare/map","/api/v1/community/settings"):
+        private_paths = ["/api/v1/sync","/api/v1/map","/api/v1/compare/map","/api/v1/community/settings"]
+        if tuple(map(int,version.split("."))) >= (0,8,0):
+            private_paths.append("/api/v1/itineraries")
+        for path in private_paths:
             assert fetch(path)[0] == 401 and fetch(path,token)[0] == 401
         print("HTTPS, production assets, private routes and legacy capabilities verified")
         break

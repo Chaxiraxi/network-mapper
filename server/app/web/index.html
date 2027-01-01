@@ -8,13 +8,14 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.7.2">
+  <link rel="stylesheet" href="./assets/app.css?v=0.8.0">
   <script defer src="./assets/leaflet.js"></script>
+  <script defer src="./assets/itineraries.js?v=0.8.0"></script>
   <script defer src="./assets/map.js?v=0.3.0"></script>
   <script defer src="./assets/personal-map.js?v=0.6.0"></script>
   <script defer src="./assets/compare-map.js?v=0.7.2"></script>
   <script defer src="./assets/community.js?v=0.4.1"></script>
-  <script defer src="./assets/app.js?v=0.5.0"></script>
+  <script defer src="./assets/app.js?v=0.8.0"></script>
 </head>
 <body>
   <header class="masthead">
@@ -22,6 +23,7 @@
     <nav id="workspace-navigation" class="workspace-navigation" aria-label="Navigation principale" hidden>
       <div id="workspace-tabs" class="workspace-tabs" role="tablist" aria-label="Espace personnel">
         <button id="tab-trips" type="button" role="tab" aria-controls="workspace" aria-selected="true">Trajets</button>
+        <button id="tab-itineraries" type="button" role="tab" aria-controls="itineraries" aria-selected="false" tabindex="-1">Itinéraires</button>
         <button id="tab-settings" type="button" role="tab" aria-controls="settings" aria-selected="false" tabindex="-1">Paramètres</button>
       </div>
     </nav>
@@ -234,6 +236,25 @@
       </aside>
     </section>
 
+    <section id="itineraries" class="itineraries settings" role="tabpanel" aria-labelledby="tab-itineraries" hidden>
+      <div class="panel-head">
+        <h1 tabindex="-1" id="itinerary-title">Itinéraires fréquents</h1>
+        <button id="itinerary-refresh" class="secondary" type="button">Actualiser</button>
+      </div>
+      <p id="itinerary-status" class="muted" role="status"></p>
+      <ul id="itinerary-list" class="itinerary-list"></ul>
+      <section id="itinerary-detail" class="panel itinerary-detail" hidden>
+        <button id="itinerary-back" class="secondary" type="button">Retour aux itinéraires</button>
+        <h2 id="itinerary-detail-title" tabindex="-1"></h2>
+        <p id="itinerary-counts" class="muted"></p>
+        <canvas id="itinerary-map" aria-label="Aperçu des tracés enregistrés"></canvas>
+        <p id="itinerary-no-map" class="muted" hidden>Aucun tracé représentatif disponible.</p>
+        <p class="muted">Aller en trait continu, retour en pointillé. Le premier parcours du groupe détermine les sens.</p>
+        <label>Sens <select id="itinerary-direction"><option value="">Tous les sens</option><option value="forward">Aller</option><option value="reverse">Retour</option></select></label>
+        <ul id="itinerary-trips" class="history-list"></ul>
+      </section>
+      <button id="itinerary-more" class="secondary" type="button" hidden>Afficher la suite</button>
+    </section>
     <section id="settings" class="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
       <h1>Paramètres</h1>
       <div class="workspace-tabs settings-tabs" role="tablist" aria-label="Sections des paramètres">

@@ -93,6 +93,8 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/community/map/filters", s.authorized(s.communityMapFilters))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/compare/map", s.authorized(s.compareMap))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/compare/filters", s.authorized(s.compareFilters))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/itineraries", s.authorized(s.itineraries))
+	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/itineraries/{id}", s.authorized(s.itineraryDetail))
 	s.mux.HandleFunc("GET "+cfg.basePath+"/api/v1/trips/{uuid}/archive", s.authorized(s.downloadTrip))
 	s.mux.HandleFunc("DELETE "+cfg.basePath+"/api/v1/trips/{uuid}", s.authorized(s.deleteTrip))
 	static, err := fs.Sub(webFiles, "web")

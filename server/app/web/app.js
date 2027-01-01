@@ -12,7 +12,8 @@ const dates = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium', timeStyle: 
 const apiRoot = './api/v1/';
 const outagePercent = new Intl.NumberFormat('fr-FR', {style: 'percent', maximumFractionDigits: 1});
 const defaultCenter = [46.8, 8.2];
-let map, tiles, detachRoute, locationMarkers, highlight, personalMap, membership, comparison;
+let map, tiles, detachRoute, locationMarkers, highlight, personalMap, membership, comparison, itineraries;
+let tripFromItinerary = false;
 let currentAccount, currentTrip, nextOffset, detailRequest;
 let historyRequest = 0;
 let savedMapView;
@@ -121,6 +122,7 @@ function selectWorkspaceTab(tab, focus = false) {
   }
   personalMap?.setVisible(showingTrips && mapMode !== 'compare');
   comparison?.setVisible(showingTrips && mapMode === 'compare');
+  itineraries?.setVisible(tab.id === 'tab-itineraries');
   membership?.refresh();
   if (focus) tab.focus();
 }
@@ -142,6 +144,8 @@ for (const [index, tab] of workspaceTabs.entries()) {
 }
 
 function showLogin(message = '') {
+  itineraries?.dispose();
+  itineraries = null;
   currentAccount = null;
   historyRequest++;
   communityViewRequest++;
@@ -188,6 +192,11 @@ function showAccount(account) {
   personalMap = personalMaps.create({map, api, onError: showError, onCommunityDenied: denyCommunity, formatDuration: duration});
   comparison?.dispose();
   comparison = comparisonMaps.create({map, api, onError: showError, onDenied: denyCommunity, formatDuration: duration});
+  itineraries?.dispose();
+  itineraries = itineraryViews.create({api, onError: showError, openTrip: id => {
+    selectWorkspaceTab(workspaceTabs[0]);
+    loadTrip(id, true);
+  }});
   membership?.dispose();
   membership = communitySettings.create({
     api,
@@ -331,6 +340,7 @@ async function loadHistory(append) {
 }
 
 function showOverview(focus = false) {
+  tripFromItinerary = false;
   clearTrip();
   for (const button of historyList.querySelectorAll('[aria-current]')) button.removeAttribute('aria-current');
   const title = element('map-title');
@@ -347,10 +357,11 @@ function showOverview(focus = false) {
   }
 }
 
-async function loadTrip(id) {
+async function loadTrip(id, fromItinerary = false) {
   personalMap?.enterDetail();
   clearTrip();
   currentTrip = id;
+  tripFromItinerary = fromItinerary;
   communityViewRequest++;
   useMapMode('personal');
   element('map-title').textContent = 'Détail du trajet';
@@ -360,6 +371,7 @@ async function loadTrip(id) {
   element('zone-legend').hidden = true;
   element('trip-legend').hidden = false;
   element('back-to-map').hidden = false;
+  element('back-to-map').textContent = fromItinerary ? 'Retour à l’itinéraire' : 'Retour à la carte personnelle';
   const title = element('map-title');
   title.tabIndex = -1;
   title.focus({preventScroll: true});
@@ -380,7 +392,12 @@ async function loadTrip(id) {
   }
 }
 
-element('back-to-map').addEventListener('click', () => showOverview(true));
+element('back-to-map').addEventListener('click', () => {
+  if (tripFromItinerary) {
+    selectWorkspaceTab(element('tab-itineraries'), true);
+    showOverview();
+  } else showOverview(true);
+});
 
 function showTrip(trip) {
   const geometry = routeLayers.routeGeometry(trip);
@@ -510,6 +527,7 @@ element('confirm-delete-trip').addEventListener('click', async event => {
     if (currentAccount !== owner) return;
     personalMap?.invalidate();
     comparison?.refresh();
+    itineraries?.refresh();
     membership?.refresh();
     if (currentTrip === trip) showOverview();
     await loadHistory(false);

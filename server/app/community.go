@@ -71,7 +71,8 @@ func (s *service) resumeMapIndexes(ctx context.Context) error {
 		SELECT DISTINCT t.account_id FROM trips t
 		LEFT JOIN map_projections p ON p.account_id=t.account_id AND p.uuid=t.uuid
 		LEFT JOIN map_quality_index q ON q.account_id=t.account_id AND q.uuid=t.uuid
-		WHERE p.uuid IS NULL OR (p.failed=0 AND q.uuid IS NULL)`)
+		LEFT JOIN itinerary_members i ON i.account_id=t.account_id AND i.uuid=t.uuid
+		WHERE p.uuid IS NULL OR (p.failed=0 AND (q.uuid IS NULL OR i.uuid IS NULL))`)
 	if err != nil {
 		return err
 	}
