@@ -10,6 +10,21 @@ const credentialsPath = process.env.NM_BENCH_CREDENTIALS;
 const outputPath = process.env.NM_BENCH_OUTPUT;
 const browserPath = process.env.BROWSER_PATH;
 const representation = process.env.NM_BENCH_REPRESENTATION || 'square';
+function verifyNavigation(result) {
+  const {pan2s, return: back, zoom, palette} = result.stages;
+  assert.equal(pan2s.apiRequests, 1, 'One map request after the continuous pan');
+  assert.equal(zoom.apiRequests, 1, 'One map request after a change in resolution');
+  assert.equal(back.apiRequests, 0, 'Restoring the same private viewport must reuse its measurements');
+  assert.equal(back.transferredBytes, 0, 'A cached return must not download the route again');
+  assert.equal(palette.apiRequests, 0, 'The alternative rate is already available');
+  console.log('PASS navigation', result.representation);
+}
+if (process.argv[2] === '--verify') {
+  const files = process.argv.slice(3);
+  assert.ok(files.length, 'Supply at least one benchmark result');
+  for (const file of files) verifyNavigation(JSON.parse(require('node:fs').readFileSync(file, 'utf8')));
+  return;
+}
 if (!url || !credentialsPath || !outputPath || !browserPath) throw Error('Set NM_BENCH_URL, NM_BENCH_CREDENTIALS, NM_BENCH_OUTPUT and BROWSER_PATH');
 const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
 async function until(fn,label,timeout=30000) {

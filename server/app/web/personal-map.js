@@ -60,6 +60,20 @@ const personalMaps = (() => {
       east - west >= 360 ? 180 : east - offset, clampLat(bounds.getNorth())];
   }
 
+  function privateViewport(map, padding = 0) {
+    const zoom = map.getZoom();
+    const point = map.project(map.getCenter(), zoom);
+    const snap = value => Math.round(value * 1024) / 1024;
+    const center = L.point(snap(point.x), snap(point.y));
+    const half = map.getSize().divideBy(2).add(L.point(padding, padding));
+    const nw = map.unproject(center.subtract(half), zoom);
+    const se = map.unproject(center.add(half), zoom);
+    const world = se.lng - nw.lng >= 360;
+    const offset = 360 * Math.floor((map.getCenter().lng + 180) / 360);
+    return [world ? -180 : nw.lng - offset, Math.max(-maxLatitude, se.lat),
+      world ? 180 : se.lng - offset, Math.min(maxLatitude, nw.lat)];
+  }
+
   function nearestCopy(longitude, reference) {
     return longitude + 360 * Math.round((reference - longitude) / 360);
   }
@@ -68,22 +82,6 @@ const personalMaps = (() => {
     const middle = (bounds[0] + bounds[2]) / 2;
     const offset = nearestCopy(middle, reference) - middle;
     return [bounds[0] + offset, bounds[1], bounds[2] + offset, bounds[3]];
-  }
-
-  // Round the transport bounds outward to the grid and add a cell on each edge.
-  // An already loaded area can then survive small pans without a new request.
-  function queryBounds(map, view, resolution) {
-    const size = 2 ** resolution;
-    const northWest = map.project([view[3], view[0]], resolution).divideBy(256);
-    const southEast = map.project([view[1], view[2]], resolution).divideBy(256);
-    const world = view[2] - view[0] >= 360;
-    const minimum = L.point(world ? 0 : Math.floor(northWest.x) - 1, Math.max(0, Math.floor(northWest.y) - 1));
-    const maximum = L.point(world ? size : Math.ceil(southEast.x) + 1, Math.min(size, Math.ceil(southEast.y) + 1));
-    const first = map.unproject(minimum.multiplyBy(256), resolution);
-    const last = map.unproject(maximum.multiplyBy(256), resolution);
-    const roundOut = (n, side) => (side ? Math.ceil(n * 1e7) : Math.floor(n * 1e7)) / 1e7;
-    return [roundOut(first.lng, false), Math.max(-maxLatitude, roundOut(last.lat, false)),
-      roundOut(last.lng, true), Math.min(maxLatitude, roundOut(first.lat, true))];
   }
 
   function geometry(paths, reference) {
@@ -107,9 +105,14 @@ const personalMaps = (() => {
     const filterForm = element('map-filters');
     const indicator = element('map-indicator');
     const representation = element('map-representation');
+    const showPaths = element('map-show-paths');
+    const wantsPaths = () => !community() && (representation.value === 'traces' || showPaths.checked);
     let shownRepresentation = representation.value;
     let restoreTraces = false;
     let heatSamples = new Map();
+    const personalTiles = mapTransport.create(api);
+    const communityTiles = mapTransport.create(api);
+    let indexingAttempts = 0;
     const device = element('map-device');
     const selectedDevices = new Set();
     let missingStyle = 'gray';
@@ -174,6 +177,8 @@ const personalMaps = (() => {
       const show = visible() && representation.value !== 'traces' && qualityMode();
       element('quality-legend').hidden = !show;
       element('zone-rate-method').hidden = !visible() || representation.value === 'traces';
+      element('map-show-paths-field').hidden = community() || representation.value === 'traces';
+      element('personal-route-legend').hidden = !wantsPaths();
       const name = indicator.value === 'mean' ? 'Moyenne des taux par trajet' : 'Temps sans Internet';
       element('zone-rate-legend-title').textContent = name;
       element('zone-legend').setAttribute('aria-label', name + ' par zone');
@@ -185,7 +190,7 @@ const personalMaps = (() => {
     }
 
     function loadError(error, target) {
-      if (community() && error.status === 403) onCommunityDenied();
+      if (community() && (error.status === 403 || error.status === 409)) onCommunityDenied();
       else onError(error, target);
     }
 
@@ -323,6 +328,7 @@ const personalMaps = (() => {
         if (square(before) && square(shownRepresentation)) { showIndicator(); recolor(); return; }
       }
       if (event?.target === indicator) indicatorTouched = true;
+      indexingAttempts = 0;
       element('map-date-range').hidden = period.value !== 'custom';
       filterStatus.textContent = '';
       filterStatus.hidden = true;
@@ -345,7 +351,10 @@ const personalMaps = (() => {
 
     function cached(view, resolution, filterKey) {
       for (const [key, entry] of Array.from(cache).reverse()) {
-        if (entry.resolution !== resolution || entry.filterKey !== filterKey || !encloses(entry.bounds, view)) continue;
+        if (entry.resolution !== resolution || entry.filterKey !== filterKey) continue;
+        const covered = entry.data.transportVersion === 1
+          ? encloses(entry.bounds, view) && samePrivateView(entry.requestView, view) : encloses(entry.bounds, view);
+        if (!covered) continue;
         cache.delete(key);
         cache.set(key, entry);
         return entry;
@@ -353,14 +362,25 @@ const personalMaps = (() => {
       return null;
     }
 
+    function samePrivateView(previous, view) {
+      const zoom = map.getZoom();
+      const nw = bounds => map.project([bounds[3], bounds[0]], zoom);
+      const se = bounds => map.project([bounds[1], bounds[2]], zoom);
+      const a = nw(previous).subtract(nw(view));
+      const b = se(previous).subtract(se(view));
+      // Leaflet can move its internal pixel origin by one pixel when restoring a view.
+      return Math.max(Math.abs(a.x), Math.abs(a.y), Math.abs(b.x), Math.abs(b.y)) <= 1.1;
+    }
+
     async function requestViewport() {
       if (!visible() || moving) return;
       const params = filters();
       if (!params) return;
+      if (wantsPaths()) params.set('paths','1');
       const key = params.toString();
-      const view = viewport(map);
-      const resolution = Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 3));
       const shared = community();
+      const view = shared ? viewport(map) : privateViewport(map);
+      const resolution = Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 3));
       if (!shared && current?.filterKey === key && current.resolution === resolution && !current.data.indexing
           && current.view?.every((coordinate, index) => coordinate === view[index])) {
         paint(current);
@@ -376,13 +396,15 @@ const personalMaps = (() => {
       clearSelection();
       const request = new AbortController();
       measureRequest = request;
-      const bounds = queryBounds(map, view, resolution);
+      const bounds = shared ? view : privateViewport(map, 2);
       params.set('resolution', resolution);
       params.set('bbox', bounds.join(','));
-      if (!shared) params.set('paths', '1');
+      const checkedExtent = !shared && initialFit;
+      if (checkedExtent) params.set('includeExtent', '1');
       status.textContent = current ? 'Actualisation des zones…' : 'Chargement de la carte…';
       try {
-        const response = await api((shared ? 'community/' : '') + 'map?' + params, {signal: request.signal});
+        const response = await (shared ? communityTiles : personalTiles).read((shared ? 'community/' : '') + 'map',
+          params, request.signal, key + '|' + resolution, shared ? publicCell : undefined);
         if (!visible() || moving || measureRequest !== request) return;
         measureRequest = null;
         if (!Array.isArray(response?.cells) || (!shared && (response.version !== 1 || !Array.isArray(response.paths)))) {
@@ -393,17 +415,17 @@ const personalMaps = (() => {
           if (revision !== undefined && data.revision !== revision) cache.clear();
           revision = data.revision;
         }
-        const entry = {data, resolution, filterKey: key, bounds};
+        const entry = {data, resolution, filterKey: key, bounds, requestView: view, checkedExtent};
         if (!shared && !data.indexing) {
           cache.set(params.toString(), entry);
-          if (cache.size > cacheLimit) cache.delete(cache.keys().next().value);
+          if (cache.size > (response.transportVersion === 1 ? 6 : cacheLimit)) cache.delete(cache.keys().next().value);
         }
         if (!shared && !data.indexing && initialFit) {
           initialFit = false;
           if (data.extent) {
             map.fitBounds([[data.extent[1], data.extent[0]], [data.extent[3], data.extent[2]]],
               {padding: [24, 24], maxZoom: 15, animate: false});
-            const fitted = viewport(map);
+            const fitted = privateViewport(map);
             if (resolution !== Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 3))
                 || fitted.some((coordinate, index) => coordinate !== view[index])) {
               paint(entry, false);
@@ -417,8 +439,9 @@ const personalMaps = (() => {
         if (!shared && data.indexing) {
           status.textContent = 'Préparation de la carte…'
             + (data.pendingTrips > 0 ? ' Trajets restants · ' + formatCount.format(data.pendingTrips) : '');
-          timer = setTimeout(requestViewport, 1000);
-        }
+          if (indexingAttempts < 6) timer = setTimeout(requestViewport, Math.min(4000, 1000 * 2 ** indexingAttempts++));
+          else status.textContent += ' Actualisez la carte pour vérifier la progression.';
+        } else indexingAttempts = 0;
         if (!data.indexing) loadFilters();
       } catch (error) {
         if (visible() && !moving && !request.signal.aborted && (!measureRequest || measureRequest === request)
@@ -475,7 +498,7 @@ const personalMaps = (() => {
           shape.bindTooltip(caption, {sticky: true, direction: 'top', className: 'zone-tooltip'});
           zones.set(cell.id, {cell, shape});
         }
-        if (!community() && entry.data.paths.length) {
+        if (wantsPaths() && entry.data.paths.length) {
           detachRoutes = routeLayers.draw(map, geometry(entry.data.paths, reference), true);
         }
       }
@@ -487,7 +510,7 @@ const personalMaps = (() => {
         new Option('Zone ' + (index + 1) + ' · ' + cellSummary(cell), cell.id)));
       if (visibleSelection) selector.value = visibleSelection;
       selector.disabled = !stable || Boolean(entry.data.indexing) || !inView.length;
-      if (stable) entry.view = view;
+      if (stable) entry.view = community() ? view : privateViewport(map);
       zonePanel.hidden = !inView.length;
       if (representation.value === 'traces' && stable) {
         status.textContent = entry.data.paths.length ? 'Tracés personnels' : 'Aucun tracé dans cette vue.';
@@ -495,7 +518,8 @@ const personalMaps = (() => {
         status.textContent = 'Aperçu · actualisation des zones…';
       } else if (!inView.length) {
         status.textContent = community() ? 'Aucune zone publiée dans cette vue pour ces filtres.'
-          : entry.data.extent ? 'Aucune zone mesurée dans cette vue.' : 'Aucune mesure géolocalisée pour ces filtres.';
+          : !entry.data.extent && (entry.checkedExtent || entry.data.transportVersion === undefined)
+          ? 'Aucune mesure géolocalisée pour ces filtres.' : 'Aucune zone mesurée dans cette vue.';
       } else {
         const [west, south, east, north] = inView[0].bounds;
         const middle = (south + north) / 2;
@@ -694,6 +718,9 @@ const personalMaps = (() => {
     }
 
     function invalidate() {
+      personalTiles.clear();
+      communityTiles.clear();
+      indexingAttempts = 0;
       cache.clear();
       revision = undefined;
       catalogue = null;
@@ -714,6 +741,7 @@ const personalMaps = (() => {
         personalCatalogue = catalogue;
       }
       suspendRequests();
+      communityTiles.clear();
       clearLayers();
       mode = next;
       communityPaused = false;
@@ -767,6 +795,7 @@ const personalMaps = (() => {
       clearLayers();
       catalogue = null;
       if (paused) {
+        communityTiles.clear();
         pendingOperator = operator.value || pendingOperator;
         setOptions(operator, [], 'Tous les opérateurs');
         status.textContent = '';
@@ -786,6 +815,8 @@ const personalMaps = (() => {
     map.on('moveend zoomend resize', onMoveEnd);
 
     function dispose() {
+      personalTiles.clear();
+      communityTiles.clear();
       destroyed = true;
       showIndicator();
       suspendRequests();
@@ -803,6 +834,7 @@ const personalMaps = (() => {
       element('zone-community-accounts').hidden = true;
       period.options[0].textContent = 'Historique';
       selectedDevices.clear();
+      showPaths.checked = true;
       const traces = representation.querySelector('option[value="traces"]');
       traces.hidden = traces.disabled = false;
       representation.value = 'square';

@@ -56,6 +56,7 @@ const comparisonMaps = (() => {
     const representation = element('compare-representation');
     let shownRepresentation = representation.value;
     let heatSamples = new Map();
+    const tiles = mapTransport.create(api);
     const device = element('compare-device');
     const reference = element('compare-reference');
     const otherDevice = element('compare-reference-device');
@@ -234,7 +235,9 @@ const comparisonMaps = (() => {
       const shared = isCommunity();
       status.textContent = zones.size ? 'Actualisation de la comparaison…' : 'Chargement de la comparaison…';
       try {
-        const response = await api('compare/map?' + params, {signal: request.signal});
+        const scope = new URLSearchParams(params);
+        scope.delete('bbox');
+        const response = await tiles.read('compare/map', params, request.signal, scope.toString());
         if (mapRequest !== request || !visible() || moved) return;
         if (!response?.summary || !Array.isArray(response.cells)) throw invalid();
         const cells = response.cells.map(cell => comparisonCell(cell, shared));
@@ -249,7 +252,7 @@ const comparisonMaps = (() => {
       } catch (error) {
         if (mapRequest !== request || request.signal.aborted) return;
         clearMap();
-        if (shared && error.status === 403) onDenied();
+        if (shared && (error.status === 403 || error.status === 409)) onDenied();
         else onError(error, status);
       } finally {
         if (mapRequest === request) mapRequest = null;
@@ -673,6 +676,7 @@ const comparisonMaps = (() => {
     }
 
     function stop() {
+      tiles.clear();
       moved = false;
       cancelMap();
       facetRequest?.abort();

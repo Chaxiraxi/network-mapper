@@ -1,0 +1,212 @@
+package main
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+const maxViewportTiles = 64
+
+type mapTransportQuery struct {
+	includeExtent bool
+	known         map[mapCellID]string
+}
+
+type mapTransportTile struct {
+	ID    string          `json:"id"`
+	Key   string          `json:"key"`
+	Cells json.RawMessage `json:"cells,omitempty"`
+}
+
+type mapTileTransport struct {
+	TransportVersion int                `json:"transportVersion"`
+	Tiles            []mapTransportTile `json:"tiles"`
+}
+
+func parseMapTransport(r *http.Request, q *mapQuery, personal bool) error {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return errors.New("paramètres de carte invalides")
+	}
+	if !values.Has("transport") {
+		return nil
+	}
+	if len(values["transport"]) != 1 || values.Get("transport") != "tiles" {
+		return errors.New("transport cartographique invalide")
+	}
+	transport := &mapTransportQuery{}
+	if values.Has("includeExtent") {
+		v := values.Get("includeExtent")
+		if !personal || len(values["includeExtent"]) != 1 || v != "0" && v != "1" {
+			return errors.New("option d’étendue invalide")
+		}
+		transport.includeExtent = v == "1"
+	}
+	if q.bbox == nil && !transport.includeExtent {
+		return errors.New("emprise de carte requise")
+	}
+	transport.known, err = parseKnownMapTiles(values["known"])
+	if err != nil {
+		return err
+	}
+	q.transport = transport
+	return nil
+}
+
+func parseKnownMapTiles(values []string) (map[mapCellID]string, error) {
+	if len(values) > maxViewportTiles {
+		return nil, errors.New("trop de tuiles connues")
+	}
+	known := make(map[mapCellID]string, len(values))
+	for _, value := range values {
+		tile, key, _ := strings.Cut(value, ".")
+		id, err := parseCellID(tile)
+		if err != nil || id.hex() || tile != id.String() || len(key) != 43 || known[id] != "" {
+			return nil, errors.New("tuile connue invalide")
+		}
+		if _, err := base64.RawURLEncoding.Strict().DecodeString(key); err != nil {
+			return nil, errors.New("clé de tuile invalide")
+		}
+		known[id] = key
+	}
+	return known, nil
+}
+
+func mapTransportSecret() [32]byte {
+	var secret [32]byte
+	rand.Read(secret[:])
+	return secret
+}
+
+type mapTransportScope struct {
+	View, Account, Device, Operator, Reference, Grid string
+	DeviceIDs                                        []string
+	From, To                                         int64
+	Resolution                                       int
+	Quality                                          bool
+}
+
+func transportScope(q mapQuery, grid string, resolution int, account, view, reference string) mapTransportScope {
+	devices := append([]string(nil), q.deviceIDs...)
+	sort.Strings(devices)
+	device := q.device
+	if len(devices) > 0 {
+		device = ""
+	}
+	return mapTransportScope{View: view, Account: account, Device: device, Operator: q.operator, Reference: reference,
+		Grid: grid, DeviceIDs: devices, From: q.from, To: q.to, Resolution: resolution, Quality: q.quality}
+}
+
+// Tile ownership is assigned exactly once, after the cell's entire geometry
+// has been evaluated in the visible map grid. The viewport is used to bound
+// the transport tile count, independently of the number of published cells.
+func mapTransportZoom(resolution int, view []mercatorBox) int {
+	margin := math.Ldexp(1, -resolution)
+	boxes := paddedMapBoxes(view, margin, margin)
+	for z := max(resolution-3, 0); z > 0; z-- {
+		n, count := math.Ldexp(1, z), 0.0
+		for _, b := range boxes {
+			count += (math.Floor(b.maxX*n) - math.Floor(b.minX*n) + 1) *
+				(math.Floor(b.maxY*n) - math.Floor(b.minY*n) + 1)
+		}
+		if count <= maxViewportTiles {
+			return z
+		}
+	}
+	return 0
+}
+
+func mapCellOwner(id mapCellID, z int) mapCellID {
+	center := id.center()
+	center.x -= math.Floor(center.x)
+	return qualityCellFor(center, z)
+}
+
+// Transport keys tolerate floating-point summation noise below the precision
+// of the API metrics; individual responses retain their original precision.
+func stableTileNumbers(raw []byte) []byte {
+	var result bytes.Buffer
+	result.Grow(len(raw))
+	inString, escaped := false, false
+	for i := 0; i < len(raw); {
+		c := raw[i]
+		if !inString && (c == '-' || c >= '0' && c <= '9') {
+			end := i + 1
+			for end < len(raw) && strings.IndexByte("0123456789-+.eE", raw[end]) >= 0 {
+				end++
+			}
+			number := raw[i:end]
+			if bytes.ContainsAny(number, ".eE") {
+				if value, err := strconv.ParseFloat(string(number), 64); err == nil {
+					result.WriteString(strconv.FormatFloat(value, 'g', 12, 64))
+				} else {
+					result.Write(number)
+				}
+			} else {
+				result.Write(number)
+			}
+			i = end
+			continue
+		}
+		result.WriteByte(c)
+		i++
+		if escaped {
+			escaped = false
+		} else if inString && c == '\\' {
+			escaped = true
+		} else if c == '"' {
+			inString = !inString
+		}
+	}
+	return result.Bytes()
+}
+
+func buildMapTiles[T any](secret [32]byte, scope mapTransportScope, query *mapTransportQuery,
+	view []mercatorBox, cells []T, cellID func(T) string) (*mapTileTransport, error) {
+	buckets := make(map[mapCellID][]T)
+	zoom := mapTransportZoom(scope.Resolution, view)
+	for _, cell := range cells {
+		id, err := parseCellID(cellID(cell))
+		if err != nil {
+			return nil, err
+		}
+		owner := mapCellOwner(id, zoom)
+		buckets[owner] = append(buckets[owner], cell)
+	}
+	if len(buckets) > maxViewportTiles {
+		return nil, errors.New("limite du transport cartographique dépassée")
+	}
+	tiles := make([]mapTransportTile, 0, len(buckets))
+	scopeJSON, err := json.Marshal(scope)
+	if err != nil {
+		return nil, err
+	}
+	for id, bucket := range buckets {
+		data, err := json.Marshal(bucket)
+		if err != nil {
+			return nil, err
+		}
+		key := hmac.New(sha256.New, secret[:])
+		_, _ = key.Write(scopeJSON)
+		_, _ = key.Write([]byte(id.String()))
+		_, _ = key.Write(stableTileNumbers(data))
+		tile := mapTransportTile{ID: id.String(), Key: base64.RawURLEncoding.EncodeToString(key.Sum(nil))}
+		if query.known[id] != tile.Key {
+			tile.Cells = data
+		}
+		tiles = append(tiles, tile)
+	}
+	sort.Slice(tiles, func(i, j int) bool { return tiles[i].ID < tiles[j].ID })
+	return &mapTileTransport{TransportVersion: 1, Tiles: tiles}, nil
+}

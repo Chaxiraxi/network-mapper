@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -52,6 +53,7 @@ type service struct {
 	communitySlots          chan struct{}
 	communityPublication    sync.RWMutex
 	communityGeneration     uint64
+	tileSecret              [32]byte
 }
 
 func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *service {
@@ -60,7 +62,7 @@ func newService(db *sql.DB, cfg config, directory string, secureCookies bool) *s
 		db: db, mux: http.NewServeMux(), directory: directory, basePath: cfg.basePath,
 		secureCookies: secureCookies, uploadSlots: make(chan struct{}, 1), archiveSlots: make(chan struct{}, 2), projectionSlots: make(chan struct{}, 1), loginSlots: make(chan struct{}, 2),
 		loginAttempts:           make(map[string]uint),
-		communityAdminAccountID: cfg.communityAdminAccountID, communitySlots: make(chan struct{}, 4),
+		communityAdminAccountID: cfg.communityAdminAccountID, communitySlots: make(chan struct{}, 4), tileSecret: mapTransportSecret(),
 		mapIndexContext: indexContext, mapIndexCancel: indexCancel,
 	}
 	speed := newAPI(cfg)
@@ -258,7 +260,7 @@ func (s *service) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Header.Get(webHeader) == "1" {
 		s.setCookie(w, token, int(sessionLifetime.Seconds()))
-		writeJSON(w, 200, a)
+		s.writeWebAccount(w, r, a)
 		return
 	}
 	writeJSON(w, 200, struct {
@@ -272,8 +274,23 @@ func (s *service) setCookie(w http.ResponseWriter, token string, maxAge int) {
 		HttpOnly: true, Secure: s.secureCookies, SameSite: http.SameSiteStrictMode, MaxAge: maxAge})
 }
 
-func (s *service) me(w http.ResponseWriter, _ *http.Request, auth credential) {
-	writeJSON(w, 200, auth.account)
+func (s *service) me(w http.ResponseWriter, r *http.Request, auth credential) {
+	if _, cookie := requestToken(r); cookie {
+		s.writeWebAccount(w, r, auth.account)
+		return
+	}
+	writeJSON(w, http.StatusOK, auth.account)
+}
+
+func (s *service) writeWebAccount(w http.ResponseWriter, r *http.Request, accountInfo account) {
+	var prefs *mapPreferences
+	if value, err := s.readMapPreferences(r.Context(), accountInfo.ID); err == nil {
+		prefs = &value
+	}
+	writeJSON(w, http.StatusOK, struct {
+		account
+		MapPreferences *mapPreferences `json:"mapPreferences,omitempty"`
+	}{accountInfo, prefs})
 }
 
 func (s *service) logout(w http.ResponseWriter, r *http.Request) {
@@ -377,24 +394,49 @@ func (s *service) deleteToken(w http.ResponseWriter, r *http.Request, auth crede
 }
 
 func writeStoredJSON(w http.ResponseWriter, r *http.Request, data []byte) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Vary", "Accept-Encoding")
-	for _, value := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+	data, gzip := representationFor(r, data)
+	writeJSONRepresentation(w, data, gzip)
+}
+
+func acceptsGzip(header string) bool {
+	wildcard := false
+	for _, value := range strings.Split(header, ",") {
 		name, parameters, _ := strings.Cut(strings.TrimSpace(value), ";")
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name != "gzip" && name != "*" {
+			continue
+		}
 		q := 1.0
 		for _, parameter := range strings.Split(parameters, ";") {
 			key, weight, _ := strings.Cut(strings.TrimSpace(parameter), "=")
-			if key == "q" {
+			if strings.EqualFold(strings.TrimSpace(key), "q") {
 				q, _ = strconv.ParseFloat(strings.TrimSpace(weight), 64)
 			}
 		}
-		if strings.EqualFold(strings.TrimSpace(name), "gzip") && q > 0 && len(data) >= 1024 {
-			w.Header().Set("Content-Encoding", "gzip")
-			writer := gzip.NewWriter(w)
-			_, _ = writer.Write(data)
-			_ = writer.Close()
-			return
+		if name == "gzip" {
+			return q > 0 && q <= 1
 		}
+		wildcard = q > 0 && q <= 1
+	}
+	return wildcard
+}
+
+func representationFor(r *http.Request, data []byte) ([]byte, bool) {
+	if len(data) < 1024 || !acceptsGzip(strings.Join(r.Header.Values("Accept-Encoding"), ",")) {
+		return data, false
+	}
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	_, _ = writer.Write(data)
+	_ = writer.Close()
+	return compressed.Bytes(), true
+}
+
+func writeJSONRepresentation(w http.ResponseWriter, data []byte, gzip bool) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Vary", "Accept-Encoding")
+	if gzip {
+		w.Header().Set("Content-Encoding", "gzip")
 	}
 	_, _ = w.Write(data)
 }

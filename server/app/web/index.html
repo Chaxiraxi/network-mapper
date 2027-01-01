@@ -8,19 +8,20 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.11.2">
+  <link rel="stylesheet" href="./assets/app.css?v=0.11.4">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
   <script defer src="./assets/itinerary-tiles.js?v=0.11.2"></script>
   <script defer src="./assets/itineraries.js?v=0.11.2"></script>
   <script defer src="./assets/map.js?v=0.11.1"></script>
-  <script defer src="./assets/personal-map.js?v=0.11.1"></script>
-  <script defer src="./assets/compare-map.js?v=0.11.1"></script>
+  <script defer src="./assets/map-transport.js?v=0.11.4"></script>
+  <script defer src="./assets/personal-map.js?v=0.11.4-2"></script>
+  <script defer src="./assets/compare-map.js?v=0.11.4"></script>
   <script defer src="./assets/community.js?v=0.10.3"></script>
   <script defer src="./assets/portability.js?v=0.8.3"></script>
   <script defer src="./assets/registration.js?v=0.9.0"></script>
   <script defer src="./assets/devices.js?v=0.9.2"></script>
-  <script defer src="./assets/app.js?v=0.11.1"></script>
+  <script defer src="./assets/app.js?v=0.11.4"></script>
 </head>
 <body>
   <header class="masthead">
@@ -84,6 +85,7 @@
         </div>
         <form id="map-filters" class="map-filters" aria-label="Filtres de la carte">
           <label>Représentation <select id="map-representation"><option value="square">Grille carrée</option><option value="hex">Hexagones</option><option value="heat">Chaleur</option><option value="traces">Tracés personnels seuls</option></select></label>
+          <label id="map-show-paths-field"><input type="checkbox" id="map-show-paths" checked>Tracés personnels</label>
           <label id="map-indicator-field">Indicateur
             <select id="map-indicator">
               <option value="outage">Temps hors ligne</option>

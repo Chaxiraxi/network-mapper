@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -35,6 +36,10 @@ func (s *service) commitCommunityChange(tx *sql.Tx) error {
 }
 
 func (s *service) publishCommunity(w http.ResponseWriter, r *http.Request, result any) {
+	s.publishCommunityResponse(w, r, func() { writeJSON(w, http.StatusOK, result) })
+}
+
+func (s *service) publishCommunityResponse(w http.ResponseWriter, r *http.Request, publish func()) {
 	s.communityPublication.RLock()
 	defer s.communityPublication.RUnlock()
 	generation, ok := r.Context().Value(communityGenerationKey{}).(uint64)
@@ -46,7 +51,7 @@ func (s *service) publishCommunity(w http.ResponseWriter, r *http.Request, resul
 	if err := controller.SetWriteDeadline(time.Now().Add(8 * time.Second)); err == nil {
 		defer controller.SetWriteDeadline(time.Time{})
 	}
-	writeJSON(w, 200, result)
+	publish()
 }
 
 type communityThresholds struct {
@@ -493,6 +498,15 @@ func collectCommunityCells(ctx context.Context, tx *sql.Tx, query mapQuery, box 
 	return rows.Err()
 }
 
+type compressedMapResponse []byte
+
+func (s *service) publishSharedMap(w http.ResponseWriter, r *http.Request, response compressedMapResponse) {
+	// Prepare bytes without delaying consent changes. Check the generation
+	// again while publishing, including when no changed tile needed a body.
+	data, gzip := representationFor(r, response)
+	s.publishCommunityResponse(w, r, func() { writeJSONRepresentation(w, data, gzip) })
+}
+
 func (s *service) withCommunityMap(w http.ResponseWriter, r *http.Request, auth credential,
 	read func(context.Context, *sql.Tx, communityThresholds) (any, error)) {
 	// Allow a viewport and its facet request together, with room for replacements.
@@ -533,13 +547,20 @@ func (s *service) withCommunityMap(w http.ResponseWriter, r *http.Request, auth 
 		s.storageError(w, err)
 		return
 	}
-	s.publishCommunity(w, r, response)
+	if data, ok := response.(compressedMapResponse); ok {
+		s.publishSharedMap(w, r, data)
+	} else {
+		s.publishCommunity(w, r, response)
+	}
 }
 
 func (s *service) communityMap(w http.ResponseWriter, r *http.Request, auth credential) {
 	s.withCommunityMap(w, r, auth, func(ctx context.Context, tx *sql.Tx, thresholds communityThresholds) (any, error) {
 		query, period, err := parseCommunityQuery(r)
 		if err != nil {
+			return nil, communityQueryError{err}
+		}
+		if err := parseMapTransport(r, &query, false); err != nil {
 			return nil, communityQueryError{err}
 		}
 		world := []mercatorBox{{0, 0, 1, 1}}
@@ -591,12 +612,25 @@ func (s *service) communityMap(w http.ResponseWriter, r *http.Request, auth cred
 			}
 		}
 		sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
-		return struct {
-			Grid       string          `json:"grid"`
-			Resolution int             `json:"resolution"`
-			Cells      []communityCell `json:"cells"`
-			Threshold  int             `json:"threshold"`
-		}{grid.name(), grid.z, result, threshold}, nil
+		response := struct {
+			*mapTileTransport
+			Grid       string           `json:"grid"`
+			Resolution int              `json:"resolution"`
+			Cells      *[]communityCell `json:"cells,omitempty"`
+			Threshold  int              `json:"threshold"`
+		}{Grid: grid.name(), Resolution: grid.z, Threshold: threshold}
+		if query.transport == nil {
+			response.Cells = &result
+		} else {
+			scope := transportScope(query, grid.name(), grid.z, auth.ID, "community-map", "")
+			response.mapTileTransport, err = buildMapTiles(s.tileSecret, scope, query.transport, view, result,
+				func(cell communityCell) string { return cell.ID })
+			if err != nil {
+				return nil, err
+			}
+		}
+		data, err := json.Marshal(response)
+		return compressedMapResponse(data), err
 	})
 }
 

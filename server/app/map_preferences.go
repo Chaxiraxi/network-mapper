@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -16,11 +17,19 @@ func (p mapPreferences) valid() bool {
 		(p.MissingStyle == "gray" || p.MissingStyle == "transparent" || p.MissingStyle == "hatched")
 }
 
-func (s *service) personalMapPreferences(w http.ResponseWriter, r *http.Request, auth credential) {
+func (s *service) readMapPreferences(ctx context.Context, accountID string) (mapPreferences, error) {
 	prefs := mapPreferences{Indicator: "cumulative", MissingStyle: "gray"}
-	err := s.db.QueryRowContext(r.Context(), "SELECT indicator,missing_style FROM map_preferences WHERE account_id=?", auth.ID).
+	err := s.db.QueryRowContext(ctx, "SELECT indicator,missing_style FROM map_preferences WHERE account_id=?", accountID).
 		Scan(&prefs.Indicator, &prefs.MissingStyle)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return prefs, err
+}
+
+func (s *service) personalMapPreferences(w http.ResponseWriter, r *http.Request, auth credential) {
+	prefs, err := s.readMapPreferences(r.Context(), auth.ID)
+	if err != nil {
 		s.storageError(w, err)
 		return
 	}

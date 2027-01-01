@@ -78,6 +78,20 @@ Le fichier de comptes associe un nom fictif au mot de passe correspondant ; `NM_
 
 `NM_BENCH_REPRESENTATION` choisit `square`, `hex`, `heat` ou `traces` (`square` par défaut). `NM_BENCH_CENTER`, facultatif, fixe le centre synthétique et le zoom sous la forme `latitude,longitude,zoom`. `NM_BENCH_FIXTURE` permet d’indiquer un nom de jeu dans le résultat sans y écrire d’identifiant ni de secret. Conserver ces trois réglages identiques pour une comparaison entre versions.
 
+Sur le jeu de 25 trajets, vérifier les deux résultats depuis la racine avec `node server/tests/map-browser-benchmark.cjs --verify carres.json hexagones.json`. Le contrôle attend une requête après le déplacement puis une après le zoom. Au retour sur la vue privée encore valide et au changement d’indicateur, il attend zéro requête. Le retour au centre doit fonctionner même si le moteur de carte décale son origine d’un pixel.
+
+## Vérification du transport par tuiles
+
+Utiliser le même compte privé synthétique, les mêmes 25 archives et le même tunnel HTTPS que pour les essais de développement. Laisser la base au repos pendant la mesure. Le [test de parité](map-tile-parity.py) envoie chaque vue avec et sans transport par tuiles. Il prend en compte les fragments que le serveur confirme comme inchangés. Il vérifie l’unicité des cellules, leur géométrie, les durées à la milliseconde, les indicateurs, les scores, les tracés et le cadrage initial sur deux grilles. Il mesure aussi les octets du corps HTTP et le délai aller-retour, connexion TLS incluse.
+
+```powershell
+$env:NM_BENCH_USER = 'benchmap25'
+$env:NM_BENCH_CREDENTIALS = 'C:\chemin\hors-depot\comptes-synthetiques.json'
+python -B server/tests/map-tile-parity.py --ca 'C:\chemin\hors-depot\localhost.pem' --port 34643
+```
+
+Le contrôle couvre la vue initiale, le zoom, le déplacement, le retour et les indicateurs de qualité, puis les tracés, l’antiméridien, une emprise étroite, une copie du monde décalée de 360° et un filtre sans données. Pour chaque ligne, les premières valeurs sont celles de l’API historique et les secondes celles de la version par tuiles. Le contrôle ne publie ni identifiants d’appareil ni trajectoires. Ce passage unique sert à détecter une régression. Le protocole Go mesure la charge du serveur sur plusieurs passages.
+
 ## Hexagones
 
 Depuis le dépôt serveur, sur une copie SQLite cohérente et arrêtée ne contenant qu’un compte et un téléphone identifié, lancer

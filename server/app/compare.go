@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -708,6 +709,10 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 		reject(w, r, 400, err.Error())
 		return
 	}
+	if err := parseMapTransport(r, &query.mapQuery, false); err != nil {
+		reject(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
 	select {
 	case s.communitySlots <- struct{}{}:
 		defer func() { <-s.communitySlots }()
@@ -764,7 +769,31 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 	if result.diagnosticsPending {
 		s.requestMapIndex(auth.ID)
 	}
-	s.publishCommunity(w, r, result)
+	var response any = result
+	if query.transport != nil {
+		mode := "personal-compare"
+		if query.community {
+			mode = "community-compare"
+		}
+		scope := transportScope(query.mapQuery, result.Grid, result.Resolution, auth.ID, mode, query.reference)
+		tiles, err := buildMapTiles(s.tileSecret, scope, query.transport, query.bbox.project(), result.Cells,
+			func(cell comparisonCellResponse) string { return cell.ID })
+		if err != nil {
+			s.storageError(w, err)
+			return
+		}
+		response = struct {
+			comparisonResponse
+			*mapTileTransport
+			Cells []comparisonCellResponse `json:"cells,omitempty"`
+		}{comparisonResponse: result, mapTileTransport: tiles}
+	}
+	data, err := json.Marshal(response)
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	s.publishSharedMap(w, r, compressedMapResponse(data))
 }
 
 func (s *service) compareFilters(w http.ResponseWriter, r *http.Request, auth credential) {

@@ -14,6 +14,10 @@ Mise à jour le 1er janvier 2027
 
 Lorsque vous démarrez un trajet, l’application rapproche la position et l’heure des mesures réseau pour repérer les zones où la connexion se dégrade. Le service d’enregistrement, signalé par une notification, peut continuer lorsque l’écran est verrouillé. Vous pouvez arrêter l’enregistrement dans l’application et gérer les autorisations dans Android.
 
+Si vous activez le rappel ou l’arrêt automatique après une immobilité, le téléphone utilise la précision, les positions et la vitesse disponibles pendant l’enregistrement. Il décide localement, sans interroger un service de géolocalisation supplémentaire. Une notification de rappel peut être visible sur l’écran verrouillé, selon vos réglages Android.
+
+La suppression facultative de la période d’attente s’applique uniquement si le téléphone arrête automatiquement le trajet. Dans ce cas, les mesures de cette période sont retirées avant tout envoi du trajet. L’archive peut indiquer que l’appareil a arrêté le trajet après une immobilité et que la période a été retirée.
+
 Selon les autorisations et les informations disponibles, un trajet peut contenir les éléments suivants.
 
 - Positions GPS, précision, horaires et déplacements.

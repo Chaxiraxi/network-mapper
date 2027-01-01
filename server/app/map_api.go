@@ -37,6 +37,7 @@ type mapQuery struct {
 	paths                bool
 	quality              bool
 	unidentifiedOperator bool
+	transport            *mapTransportQuery
 }
 
 func parseMapQuery(q url.Values) (mapQuery, error) {
@@ -618,6 +619,10 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 		reject(w, r, 400, err.Error())
 		return
 	}
+	if err := parseMapTransport(r, &query, true); err != nil {
+		reject(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
 	ctx := r.Context()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -642,11 +647,16 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 			return
 		}
 	}
-	extent, err := mapExtent(ctx, tx, query, auth.ID)
-	if err != nil {
-		s.storageError(w, err)
-		return
+	var extent *[4]float64
+	needExtent := query.transport == nil || query.transport.includeExtent
+	if needExtent {
+		extent, err = mapExtent(ctx, tx, query, auth.ID)
+		if err != nil {
+			s.storageError(w, err)
+			return
+		}
 	}
+	hasData := !needExtent || extent != nil
 	world := []mercatorBox{{0, 0, 1, 1}}
 	resolutionBounds := world
 	var viewport []mercatorBox
@@ -661,7 +671,7 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 		reject(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	cells, paths, err := collectPersonalMap(ctx, tx, query, auth.ID, grid, extent != nil, quality)
+	cells, paths, err := collectPersonalMap(ctx, tx, query, auth.ID, grid, hasData, quality)
 	if err != nil {
 		s.storageError(w, err)
 		return
@@ -676,7 +686,7 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 			if quality != nil {
 				clear(quality.cells)
 			}
-			cells, paths, err = collectPersonalMap(ctx, tx, query, auth.ID, grid, extent != nil, quality)
+			cells, paths, err = collectPersonalMap(ctx, tx, query, auth.ID, grid, hasData, quality)
 			if err != nil {
 				s.storageError(w, err)
 				return
@@ -705,16 +715,30 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 		summaries = append(summaries, summary)
 	}
 	sort.Slice(summaries, func(i, j int) bool { return summaries[i].ID < summaries[j].ID })
-	data, err := json.Marshal(struct {
+	response := struct {
 		mapIndexResponse
-		Version        int              `json:"version"`
-		Grid           string           `json:"grid"`
-		Resolution     int              `json:"resolution"`
-		Extent         *[4]float64      `json:"extent"`
-		Cells          []mapCellSummary `json:"cells"`
-		Paths          []mapPath        `json:"paths"`
-		PathsTruncated bool             `json:"pathsTruncated"`
-	}{state, 1, grid.name(), grid.z, extent, summaries, paths.paths, paths.truncated})
+		*mapTileTransport
+		Version        int               `json:"version"`
+		Grid           string            `json:"grid"`
+		Resolution     int               `json:"resolution"`
+		Extent         *[4]float64       `json:"extent"`
+		Cells          *[]mapCellSummary `json:"cells,omitempty"`
+		Paths          []mapPath         `json:"paths"`
+		PathsTruncated bool              `json:"pathsTruncated"`
+	}{mapIndexResponse: state, Version: 1, Grid: grid.name(), Resolution: grid.z, Extent: extent,
+		Paths: paths.paths, PathsTruncated: paths.truncated}
+	if query.transport == nil {
+		response.Cells = &summaries
+	} else {
+		scope := transportScope(query, grid.name(), grid.z, auth.ID, "personal-map", "")
+		response.mapTileTransport, err = buildMapTiles(s.tileSecret, scope, query.transport, resolutionBounds, summaries,
+			func(cell mapCellSummary) string { return cell.ID })
+		if err != nil {
+			s.storageError(w, err)
+			return
+		}
+	}
+	data, err := json.Marshal(response)
 	if err != nil {
 		s.storageError(w, err)
 		return

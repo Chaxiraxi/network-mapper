@@ -230,7 +230,12 @@ function showAccount(account) {
   personalMap = personalMaps.create({map, api, onError: showError, onCommunityDenied: denyCommunity, formatDuration: duration});
   comparison?.dispose();
   comparison = comparisonMaps.create({map, api, onError: showError, onDenied: denyCommunity, formatDuration: duration});
-  loadMapPreferences(account);
+  if (account.mapPreferences) {
+    ++mapPreferencesDraft;
+    applyMapPreferences(account.mapPreferences, true);
+    mapPreferencesButton.disabled = false;
+    mapPreferencesStatus.textContent = '';
+  } else loadMapPreferences(account);
   itineraries?.dispose();
   itineraries = itineraryViews.create({api, onError: showError, openTrip: id => {
     selectWorkspaceTab(workspaceTabs[0]);

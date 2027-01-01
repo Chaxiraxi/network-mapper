@@ -234,6 +234,8 @@ dialog label { margin: 10px 0 5px; }
 }
 .map-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); align-items: start; gap: .6rem; padding: 0 19px 12px; }
 .map-filters label { display: grid; min-width: 0; gap: .25rem; font-size: .8rem; color: var(--muted); }
+#map-show-paths-field:not([hidden]) { display: flex; align-items: center; gap: .45rem; }
+#map-show-paths { width: auto; min-height: auto; }
 .map-filters select,.map-filters input,.zone-head select {
   width: 100%; min-width: 0; padding: .45rem .55rem; min-height: 42px; border: 1px solid var(--field-line);
   border-radius: 8px; color: var(--ink); background: var(--surface); font: inherit;
