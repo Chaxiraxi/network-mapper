@@ -83,3 +83,13 @@ Utiliser `401` ou `403` pour les identifiants refusés, `400` pour les paramètr
 
 Le débit obtenu concerne le chemin téléphone → opérateur → Internet → entrée HTTPS → serveur de mesure. Les capacités de ce chemin, les autres usages du serveur de mesure ou de sa connexion et les intermédiaires peuvent limiter le résultat. Pour comparer des trajets, conserver le même serveur et le même profil. Le téléphone joint le contexte radio, le lieu disponible et les marqueurs de charge à ses résultats locaux.
 
+
+## Séries de réception par flux dans les trajets Android V0.10.0
+
+L’événement `throughput` conserve ses agrégats et ceux de chaque flux. Quand les échantillons sont disponibles, chaque entrée de `flows` porte une seule série `receiveWindows`. Chaque ligne fournit `offsetNs`, `durationNs` et `receivedBytes`. La source `receiveWindowSource` est `android` en téléchargement et `nuc` en envoi. Les événements historiques `throughput_tick` restent des compteurs cumulés. Ils ne s’ajoutent pas aux nouveaux octets par fenêtre.
+
+Les blocs sont comptés au moment où le récepteur les lit. L’offset est relatif au début de cette réception et la première fenêtre commence après les deux secondes d’échauffement. Un bloc lu à la borne de fin compte dans la fenêtre qui se termine. Au seuil exact de l’échauffement, une ligne peut avoir des octets et une durée nulle. Elle ne représente aucun débit calculable. La dernière fenêtre peut être plus courte qu’une seconde et la série ne se prolonge pas au-delà des lectures observées. En téléchargement Android, les blocs lus après la limite du test restent hors des fenêtres mesurées.
+
+Un zéro explicite signifie qu’aucun bloc n’a été lu dans cette fenêtre observée. Une série absente signifie que le détail est indisponible, par exemple sur un ancien NUC ou après un accusé incohérent. Une série vide signifie qu’aucune fenêtre n’a été mesurée. Un détail d’accusé invalide est écarté même si les anciennes mesures agrégées sont utilisables. Le tableau validé est porté par le flux et n’est pas dupliqué dans `server`.
+
+Pour un rapprochement GPS ultérieur sur le téléphone, l’événement conserve des repères monotones Android. En téléchargement, `receiveStartElapsedNs`, `lastReceiveElapsedNs`, `receiveObservedUntilElapsedNs` bornent l’observation. En envoi, `firstSendElapsedNs`, `lastSendElapsedNs` et `uploadAckElapsedNs` bornent l’écriture locale et la réception d’un accusé valide. Les offsets du NUC appartiennent à son horloge de réception. Leur alignement GPS n’est pas calculé en V0.10.0. Aucun emplacement n’est ajouté au trafic du test de débit.

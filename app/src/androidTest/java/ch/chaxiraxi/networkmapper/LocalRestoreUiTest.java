@@ -86,6 +86,7 @@ public class LocalRestoreUiTest {
                 onView(withText("Fermer")).inRoot(isDialog()).perform(click());
                 AccountModel model = AccountModel.get((android.app.Application) app.getApplicationContext());
                 assertNotNull(model.restoreState.getValue().estimate);
+                assertSchedulingFollowsSetting(app, scenario, model);
                 scenario.onActivity(activity -> {
                     model.connect(base, "bob", args.getString("bobPassword"), false);
                     assertNull("Changing account must invalidate the previous preview", model.restoreState.getValue());
@@ -96,6 +97,15 @@ public class LocalRestoreUiTest {
                 }
                 assertEquals("bob", settings.account().username);
                 assertNull("The previous account preview must stay cleared", model.restoreState.getValue());
+                Settings.Credentials bob = settings.credentials();
+                if (api.resolveDevice(bob, settings.installationId()).id == null) {
+                    api.linkDevice(bob, settings.installationId(), null, new JSONObject());
+                }
+                scenario.onActivity(activity -> model.refreshDevice());
+                for (int attempt = 0; attempt < 50 && model.busy(); attempt++) Thread.sleep(100);
+                assertNotNull(model.device());
+                assertNotNull(model.device().id);
+                assertSchedulingFollowsSetting(app, scenario, model);
             }
         } finally {
             Settings.Credentials finalCredentials = settings.credentials();
@@ -105,5 +115,26 @@ public class LocalRestoreUiTest {
             }
             api.logout(credentials);
         }
+    }
+
+    private static void assertSchedulingFollowsSetting(Context app, ActivityScenario<MainActivity> scenario,
+                                                       AccountModel model) throws Exception {
+        android.app.job.JobScheduler jobs = app.getSystemService(android.app.job.JobScheduler.class);
+        assertFalse(model.automatic());
+        assertNull("Do not replace an existing job", jobs.getPendingJob(300));
+        assertNull("Do not replace an existing job", jobs.getPendingJob(301));
+        try {
+            scenario.onActivity(activity -> model.setAutomatic(true));
+            for (int attempt = 0; attempt < 50 && model.busy(); attempt++) Thread.sleep(100);
+            assertTrue("Automatic synchronization was not enabled", model.automatic());
+            assertNotNull("Enabling must schedule the periodic job", jobs.getPendingJob(300));
+            assertNotNull("Enabling must schedule the initial job", jobs.getPendingJob(301));
+        } finally {
+            scenario.onActivity(activity -> model.setAutomatic(false));
+            for (int attempt = 0; attempt < 50 && model.busy(); attempt++) Thread.sleep(100);
+        }
+        assertFalse(model.automatic());
+        assertNull(jobs.getPendingJob(300));
+        assertNull(jobs.getPendingJob(301));
     }
 }

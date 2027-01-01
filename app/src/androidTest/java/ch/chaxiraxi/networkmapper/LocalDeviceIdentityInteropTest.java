@@ -123,7 +123,12 @@ public class LocalDeviceIdentityInteropTest {
 
     static void deleteSyntheticTrip(OkHttpClient client, String base, String password, String uuid)
             throws Exception {
-        JSONObject credentials = new JSONObject().put("username", "alice").put("password", password);
+        deleteSyntheticTrip(client, base, "alice", password, uuid);
+    }
+
+    static void deleteSyntheticTrip(OkHttpClient client, String base, String username, String password, String uuid)
+            throws Exception {
+        JSONObject credentials = new JSONObject().put("username", username).put("password", password);
         Request login = new Request.Builder().url(base + "/api/v1/auth/login").header(WEB, "1")
                 .post(RequestBody.create(credentials.toString(), JSON)).build();
         String cookie;

@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.9.3 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.9.3`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.10.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.10.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. Les inscriptions Web sont fermées par défaut. La commande `create-user` reste disponible. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -342,3 +342,31 @@ connues fournit alors un minimum. La restauration seule télécharge uniquement
 les archives sélectionnées après confirmation. Le manifeste, sa pagination
 et le traitement des suppressions lors des synchronisations habituelles
 conservent leur contrat.
+
+## Fenêtres de réception de débit montant V0.10.0
+
+La réponse de `POST /v1/upload` garde les compteurs historiques du flux et
+ajoute `receiveWindowsAvailable` et `receiveWindows`. Le tableau contient
+des objets `{offsetNs,durationNs,receivedBytes}` :
+
+- `offsetNs` est le début de la fenêtre, en nanosecondes monotones depuis la
+  lecture du premier bloc de ce flux sur le NUC. La première fenêtre commence
+  à la fin de l’échauffement.
+- `durationNs` représente une seconde pour une fenêtre entière et la durée
+  effective pour la dernière fenêtre partielle. Un bloc exactement à la
+  borne droite est compté dans la fenêtre qui se termine. Un bloc exactement
+  à la fin de l’échauffement peut être représenté par une fenêtre de durée
+  nulle si aucun autre octet n’est ensuite reçu.
+- `receivedBytes` compte les octets réellement lus, au moment où la lecture
+  du bloc se termine. Un zéro signale une fenêtre écoulée entre la fin de
+  l’échauffement et un bloc ultérieur, sans lecture d’octet dans cette fenêtre.
+  Après le dernier bloc ou avant la fin de l’échauffement, la série ne fournit
+  aucune valeur. `complete` garde le sens historique (fin normale du corps).
+
+Chaque série disponible comporte au plus 20 fenêtres. Les sommes des octets
+et des durées sont égales à `measuredBytes` et `measuredDurationNs`. Si un
+retard exceptionnel de planification rend le relevé hors limite, le serveur
+envoie `receiveWindowsAvailable:false`, un tableau vide et les compteurs
+historiques intacts. Les anciens clients peuvent ignorer ces champs.
+Ces temps relatifs ne donnent ni heure absolue ni position GPS et ne
+constituent pas une preuve d’alignement avec l’horloge Android.

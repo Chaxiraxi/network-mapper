@@ -468,14 +468,15 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         double averageSpeed = 0;
         boolean complete = true;
         String reason = "";
-        for (Future<JSONObject> flow : flows) {
+        for (int streamId = 0; streamId < flows.size(); streamId++) {
+            Future<JSONObject> flow = flows.get(streamId);
             JSONObject result;
             try {
                 long remaining = Math.max(1, started + 21000 - SystemClock.elapsedRealtime());
                 result = flow.get(remaining, TimeUnit.MILLISECONDS);
             } catch (Exception error) {
                 flow.cancel(true);
-                result = json("complete", false, "reason", "flow_deadline", "error", error.toString());
+                result = json("streamId", streamId, "direction", direction, "complete", false, "reason", "flow_deadline", "error", error.toString());
             }
             results.put(result);
             bytes += result.optLong("bytes");
@@ -526,6 +527,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             if (response.body() == null) throw new IOException("Corps de réponse absent");
             if (upload) {
                 JSONObject decoded = decodeUploadAck(readLimited(response.body(), 65536), testId, streamId, counter.bytes);
+                put(result, "uploadAckElapsedNs", SystemClock.elapsedRealtimeNanos());
                 java.util.Iterator<String> keys = decoded.keys();
                 while (keys.hasNext()) { String key = keys.next(); put(result, key, decoded.get(key)); }
             } else {
@@ -546,6 +548,7 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             put(result, "reason", closed.get() ? "session_stopped" : selectedGeneration != generation.get() ? cancellationReason : "transfer_error");
             put(result, "error", error.getClass().getSimpleName() + ": " + error.getMessage());
         } finally {
+            counter.writeBounds(result);
             put(result, "sentBytes", upload ? counter.bytes : 0);
             put(result, "callStartElapsedMs", callStarted);
             put(result, "callEndElapsedMs", SystemClock.elapsedRealtime());
@@ -569,8 +572,10 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             counter.start();
             while (counter.elapsedNs() < TRANSFER_NS) {
                 checkContext(selectedGeneration);
+                long writeStarted = SystemClock.elapsedRealtimeNanos();
                 sink.write(buffer);
                 sink.emitCompleteSegments();
+                if (counter.firstSendNs == 0) counter.firstSendNs = writeStarted;
                 counter.add(buffer.length);
             }
             sink.flush();
@@ -585,14 +590,22 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         long bytes;
         long measuredBytes;
         long lastTickNs;
+        long lastDataNs;
+        long firstSendNs;
+        final ThroughputWindows receiveWindows;
         TransferCounter(String testId, String direction, int streamId) {
             this.testId = testId; this.direction = direction; this.streamId = streamId;
+            receiveWindows = direction.equals("download") ? new ThroughputWindows(WARMUP_NS, TRANSFER_NS) : null;
         }
         void start() { if (startNs == 0) { startNs = SystemClock.elapsedRealtimeNanos(); lastTickNs = startNs; } }
         void add(long count) {
             start();
             long now = SystemClock.elapsedRealtimeNanos();
             bytes += count;
+            if (count > 0) {
+                lastDataNs = now;
+                if (receiveWindows != null) receiveWindows.record(now - startNs, count);
+            }
             if (now - startNs >= WARMUP_NS && now - startNs <= TRANSFER_NS) measuredBytes += count;
             if (now - lastTickNs >= TimeUnit.SECONDS.toNanos(1)) {
                 store.add(sessionId, "throughput_tick", json("testId", testId, "direction", direction,
@@ -602,6 +615,23 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
             }
         }
         long elapsedNs() { return startNs == 0 ? 0 : SystemClock.elapsedRealtimeNanos() - startNs; }
+        void writeBounds(JSONObject result) {
+            if (receiveWindows != null && lastDataNs != 0) {
+                put(result, "receiveStartElapsedNs", startNs);
+                put(result, "lastReceiveElapsedNs", lastDataNs);
+                put(result, "receiveObservedUntilElapsedNs", Math.min(lastDataNs, startNs + TRANSFER_NS));
+                try {
+                    put(result, "receiveWindows", receiveWindows.rows());
+                    put(result, "receiveWindowSource", "android");
+                } catch (JSONException invalid) {
+                    put(result, "receiveWindowsStatus", "invalid");
+                }
+            }
+            if (firstSendNs != 0) {
+                put(result, "firstSendElapsedNs", firstSendNs);
+                put(result, "lastSendElapsedNs", lastDataNs);
+            }
+        }
         void write(JSONObject result) {
             long duration = startNs == 0 ? 0 : Math.max(0, SystemClock.elapsedRealtimeNanos() - startNs);
             long measuredDuration = Math.max(0, Math.min(duration, TRANSFER_NS) - WARMUP_NS);
@@ -709,17 +739,33 @@ public final class NetworkMeasurementEngine implements AutoCloseable {
         long measured = ack.getLong("measuredBytes");
         long duration = ack.getLong("receiveDurationNs");
         long measuredDuration = ack.getLong("measuredDurationNs");
+        boolean hasWindows = ack.has("receiveWindows");
+        Object availability = ack.opt("receiveWindowsAvailable");
+        boolean available = !ack.has("receiveWindowsAvailable") || Boolean.TRUE.equals(availability);
+        JSONArray windows = hasWindows && available && measured >= 0 && measuredDuration >= 0 && duration >= 0
+                ? ThroughputWindows.validateAck(ack, measured, measuredDuration, duration, WARMUP_NS) : null;
+        boolean earlyObservation = windows != null && measuredDuration == 0 && duration <= WARMUP_NS
+                && measured <= received && received <= sentBytes;
         if (!testId.equals(ack.optString("testId")) || ack.optInt("streamId", -1) != streamId
-                || !MeasurementMath.validUploadCounters(received, measured, duration, measuredDuration, sentBytes)) {
+                || (!earlyObservation && !MeasurementMath.validUploadCounters(received, measured, duration, measuredDuration, sentBytes))) {
             throw new IOException("Accusé de réception incohérent");
         }
         boolean complete = ack.optBoolean("complete") && measuredDuration >= TimeUnit.MILLISECONDS.toNanos(7500)
                 && received == sentBytes;
-        return json("server", ack, "bytes", received, "measuredBytes", measured,
+        // Keep the canonical series only once, separately from the historical aggregate ACK.
+        ack.remove("receiveWindows");
+        JSONObject result = json("server", ack, "bytes", received, "measuredBytes", measured,
                 "receiveDurationNs", duration, "measuredDurationNs", measuredDuration,
                 "mbps", MeasurementMath.megabitsPerSecond(measured, measuredDuration),
                 "averageMbps", MeasurementMath.megabitsPerSecond(received, duration),
                 "complete", complete, "reason", complete ? "" : "incomplete_upload_ack");
+        if (windows != null) {
+            put(result, "receiveWindows", windows);
+            put(result, "receiveWindowSource", "nuc");
+        } else if (hasWindows) {
+            put(result, "receiveWindowsStatus", available ? "invalid" : "unavailable");
+        }
+        return result;
     }
 
     static final class ProbeTarget {

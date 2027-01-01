@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	serverVersion = "0.9.3"
+	serverVersion = "0.10.0"
 	maxStreams    = 4
 	maxDuration   = 10 * time.Second
 	transferLimit = 20 * time.Second
@@ -297,19 +297,30 @@ func download(w http.ResponseWriter, r *http.Request, p transfer) {
 }
 
 type uploadResult struct {
-	TestID             string `json:"testId"`
-	StreamID           int    `json:"streamId"`
-	ReceivedBytes      int64  `json:"receivedBytes"`
-	ReceiveDurationNs  int64  `json:"receiveDurationNs"`
-	MeasuredBytes      int64  `json:"measuredBytes"`
-	MeasuredDurationNs int64  `json:"measuredDurationNs"`
-	Complete           bool   `json:"complete"`
+	TestID                  string          `json:"testId"`
+	StreamID                int             `json:"streamId"`
+	ReceivedBytes           int64           `json:"receivedBytes"`
+	ReceiveDurationNs       int64           `json:"receiveDurationNs"`
+	MeasuredBytes           int64           `json:"measuredBytes"`
+	MeasuredDurationNs      int64           `json:"measuredDurationNs"`
+	Complete                bool            `json:"complete"`
+	ReceiveWindowsAvailable bool            `json:"receiveWindowsAvailable"`
+	ReceiveWindows          []receiveWindow `json:"receiveWindows"`
 }
 
+type receiveWindow struct {
+	OffsetNs      int64 `json:"offsetNs"`
+	DurationNs    int64 `json:"durationNs"`
+	ReceivedBytes int64 `json:"receivedBytes"`
+}
+
+const maxReceiveWindows = int(transferLimit / time.Second)
+
 type receiveStats struct {
-	first  time.Time
-	warmup time.Duration
-	result uploadResult
+	first   time.Time
+	warmup  time.Duration
+	result  uploadResult
+	windows [maxReceiveWindows]int64
 }
 
 func (s *receiveStats) record(n int, now time.Time) {
@@ -319,13 +330,51 @@ func (s *receiveStats) record(n int, now time.Time) {
 	if s.first.IsZero() {
 		s.first = now
 	}
+	elapsed := now.Sub(s.first)
 	s.result.ReceivedBytes += int64(n)
-	s.result.ReceiveDurationNs = now.Sub(s.first).Nanoseconds()
-	cutoff := s.first.Add(s.warmup)
-	if !now.Before(cutoff) {
-		s.result.MeasuredBytes += int64(n)
-		s.result.MeasuredDurationNs = now.Sub(cutoff).Nanoseconds()
+	s.result.ReceiveDurationNs = elapsed.Nanoseconds()
+	if elapsed < s.warmup {
+		return
 	}
+	measured := elapsed - s.warmup
+	s.result.MeasuredBytes += int64(n)
+	s.result.MeasuredDurationNs = measured.Nanoseconds()
+	if measured <= transferLimit {
+		s.windows[receiveWindowIndex(measured)] += int64(n)
+	}
+}
+
+// Include a block on a right boundary in the window just ending. This
+// preserves its bytes without adding a spurious zero-duration next window.
+func receiveWindowIndex(measured time.Duration) int {
+	if measured == 0 {
+		return 0
+	}
+	return int((measured - 1) / time.Second)
+}
+
+func (s *receiveStats) acknowledgeWindows() {
+	s.result.ReceiveWindows = []receiveWindow{}
+	measured := time.Duration(s.result.MeasuredDurationNs)
+	if measured > transferLimit {
+		// A delayed goroutine can timestamp a completed read past the deadline.
+		// Keep historical counters, but do not publish a truncated series.
+		return
+	}
+	s.result.ReceiveWindowsAvailable = true
+	if s.result.MeasuredBytes == 0 {
+		return
+	}
+	series := make([]receiveWindow, receiveWindowIndex(measured)+1)
+	for i := range series {
+		start := time.Duration(i) * time.Second
+		series[i] = receiveWindow{
+			OffsetNs:      (s.warmup + start).Nanoseconds(),
+			DurationNs:    min(time.Second, measured-start).Nanoseconds(),
+			ReceivedBytes: s.windows[i],
+		}
+	}
+	s.result.ReceiveWindows = series
 }
 
 func upload(w http.ResponseWriter, r *http.Request, p transfer) {
@@ -350,6 +399,7 @@ func upload(w http.ResponseWriter, r *http.Request, p transfer) {
 	if !stats.result.Complete {
 		w.Header().Set("Connection", "close")
 	}
+	stats.acknowledgeWindows()
 	_ = controller.SetWriteDeadline(time.Now().Add(idleTimeout))
 	writeJSON(w, http.StatusOK, stats.result)
 }
