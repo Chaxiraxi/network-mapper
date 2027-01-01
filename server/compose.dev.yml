@@ -43,6 +43,7 @@ services:
     environment:
       SERVER_ID: network-mapper-v01-nuc-dev
       NM_DATA_DIR: /data
+      SQLITE_TMPDIR: /data
       NM_LISTEN: "0.0.0.0:18443"
       NM_TLS_CERT: /tls/localhost.pem
       NM_TLS_KEY: /tls/localhost-key.pem
@@ -60,4 +61,3 @@ services:
     read_only: true
     tmpfs: ["/tmp:rw,nosuid,nodev,size=32m"]
     stop_grace_period: 30s
-

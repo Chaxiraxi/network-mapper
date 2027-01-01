@@ -63,9 +63,9 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.3.0 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.3.0`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.3.1 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.3.1`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
-La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v030/`. Le script `rollback-production` rétablit l’image V0.2.3 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
+La sauvegarde et la commande de retour arrière se trouvent sur le NUC dans `/home/chaxiraxi/network-mapper-production-v031/`. Le script `rollback-production` rétablit l’image V0.3.0 épinglée et son Compose, en gardant la base vivante et ses nouveaux trajets. En exploitation, garder la sauvegarde privée et préserver le volume externe.
 
 ## Essai de développement sur le NUC
 
@@ -152,3 +152,5 @@ Les durées se calculent sur les portions observées dont la position peut être
 Le filtre opérateur utilise le code réseau lorsqu’il est connu, avec repli sur le nom déclaré. Quand un opérateur disparaît durant une coupure, la mesure conserve le dernier opérateur confirmé uniquement si l’identifiant d’abonnement reste identique et que la collecte est continue. En dehors de ces conditions, l’opérateur reste inconnu. `deviceId=unknown` ou `operator=unknown` sélectionnent les mesures non attribuées.
 
 Les résultats provisoires sont signalés par `indexing` et `pendingTrips`. Ils ne doivent pas être conservés dans le cache du navigateur. L’index spatial privé est dérivé des ZIP d’origine en arrière-plan, sur demande du compte, puis réutilisé lors des déplacements sur la carte. `indexFailures` signale les archives qui n’ont pas pu être indexées. Le ZIP, le digest de synchronisation et les mesures déjà stockées restent inchangés. Les tracés facultatifs sont filtrés sur la vue et plafonnés à 48 trajets et 8 000 points par réponse. Le champ `pathsTruncated` indique si cette limite a été atteinte. Les représentations communautaires, le diagnostic et les comparaisons restent hors périmètre de cette version.
+
+Dans le conteneur en lecture seule, SQLite peut écrire ses fichiers temporaires dans le volume privé de données. `SQLITE_TMPDIR` permet de choisir explicitement ce dossier. Sans valeur fournie, Network Mapper utilise `NM_DATA_DIR`.

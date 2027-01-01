@@ -62,7 +62,12 @@ func (s *service) requestMapIndex(accountID string) {
 			}
 			if err != nil {
 				if ctx.Err() == nil {
-					log.Printf("map projection: %T", err)
+					var sqliteError interface{ Code() int }
+					if errors.As(err, &sqliteError) {
+						log.Printf("map projection: sqlite code %d", sqliteError.Code())
+					} else {
+						log.Printf("map projection: %T", err)
+					}
 				}
 				return
 			}

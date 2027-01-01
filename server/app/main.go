@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	serverVersion = "0.3.0"
+	serverVersion = "0.3.1"
 	maxStreams    = 4
 	maxDuration   = 10 * time.Second
 	transferLimit = 20 * time.Second
@@ -360,6 +360,9 @@ func main() {
 	directory := os.Getenv("NM_DATA_DIR")
 	if directory == "" {
 		directory = "data"
+	}
+	if err := configureSQLiteTemporaryFiles(directory); err != nil {
+		log.Fatal(err)
 	}
 	db, err := openStore(directory)
 	if err != nil {

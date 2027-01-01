@@ -33,6 +33,18 @@ type credential struct {
 	Kind string
 }
 
+// SQLite may spill large spatial index writes to a temporary file.
+func configureSQLiteTemporaryFiles(directory string) error {
+	if os.Getenv("SQLITE_TMPDIR") != "" {
+		return nil
+	}
+	root, err := filepath.Abs(directory)
+	if err != nil {
+		return err
+	}
+	return os.Setenv("SQLITE_TMPDIR", root)
+}
+
 func openStore(directory string) (*sql.DB, error) {
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return nil, err
