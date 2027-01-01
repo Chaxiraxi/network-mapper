@@ -178,7 +178,7 @@ func (d *personalDiagnostics) readEvents(ctx context.Context, tx *sql.Tx, accoun
 		if err := rows.Scan(&trip, &kind, &at, &point.x, &point.y, &value, &start); err != nil {
 			return err
 		}
-		area := d.cells[qualityCellFor(point, z)]
+		area := d.cells[mapGridCellFor(point, z, q.grid == "hex")]
 		if area == nil || !area.sees(trip, at) {
 			continue
 		}

@@ -48,3 +48,52 @@ node server/tests/community-suspension-race.cjs
 ```
 
 Le navigateur utilise un profil temporaire et un serveur local à données fictives. Le test vérifie la première sélection pendant le cadrage initial, la revalidation communautaire à cadrage inchangé, les réponses tardives après fermeture de la carte ou suspension, une reprise avec les seuils affichés, puis le retrait complet. Il provoque aussi un rappel Canvas après suppression du calque et contrôle l’absence d’exception JavaScript.
+
+## Mesure navigateur reproductible
+
+Pour reproduire la charge sur historique long, préparer le jeu avec `python -B server/tests/bench-trips.py DOSSIER_NEUF --date 2027-01-01`. Le générateur fonctionne hors réseau et crée 25 archives fictives. Chacune contient 4 801 observations espacées d’une seconde. Il faut importer les 25 fichiers depuis un compte de test dédié sur l’instance isolée de développement en les rattachant au même appareil. Attendre l’indexation des 25 trajets et vérifier les 120 000 intervalles. Garder ce compte privé et réutiliser la même base pour les deux mesures. Le fichier de comptes et le dossier des archives restent hors du dépôt.
+
+Pour cet essai, régler `NM_BENCH_USER` sur le compte de test, `NM_BENCH_CENTER` sur `46.8,6.2,13` et `NM_BENCH_FIXTURE` sur `25x4800`. Changer le nom du fichier de sortie pour chaque représentation. La mesure sur le navigateur comprend le tunnel. Le protocole Go décrit plus bas isole le coût des calculs côté serveur.
+
+Utiliser une instance de développement isolée avec une fixture synthétique inchangée et un compte fictif, sans autre charge sur le serveur. Depuis la racine du dépôt :
+
+```powershell
+$env:BROWSER_PATH = 'C:\chemin\vers\brave.exe'
+$env:NM_BENCH_URL = 'http://localhost:34280/'
+$env:NM_BENCH_CREDENTIALS = 'C:\chemin\hors-depot\comptes-synthetiques.json'
+$env:NM_BENCH_OUTPUT = 'C:\chemin\hors-depot\resultat-benchmark.json'
+node server/tests/map-browser-benchmark.cjs
+```
+
+Le fichier de comptes associe un nom fictif au mot de passe correspondant ; `NM_BENCH_USER` choisit le nom, `alice` par défaut. Le test ouvre un profil Brave temporaire en 1280 × 900, bloque les tuiles OpenStreetMap et mesure le chargement initial, un déplacement de deux secondes, le retour, un zoom et un changement d’indicateur. Le JSON contient des compteurs agrégés de requêtes et d’octets transférés, le temps de tâche et de script Chromium, le tas JavaScript et le nombre ainsi que l’écart maximal des images pendant le déplacement. Le chargement initial inclut la connexion ; les autres durées incluent l’attente de stabilisation du réseau. Ces chiffres décrivent cette machine et ce rendu headless : conserver la fixture, les versions et les conditions pour toute comparaison ultérieure.
+
+`NM_BENCH_REPRESENTATION` choisit `square`, `hex`, `heat` ou `traces` (`square` par défaut). `NM_BENCH_CENTER`, facultatif, fixe le centre synthétique et le zoom sous la forme `latitude,longitude,zoom`. `NM_BENCH_FIXTURE` permet d’indiquer un nom de jeu dans le résultat sans y écrire d’identifiant ni de secret. Conserver ces trois réglages identiques pour une comparaison entre versions.
+
+## Hexagones
+
+Depuis le dépôt serveur, sur une copie SQLite cohérente et arrêtée ne contenant qu’un compte et un téléphone identifié, lancer
+
+```sh
+python3 tests/hex-oracle.py .ops/rollback/database.sqlite --zoom 12
+```
+
+Le programme découpe indépendamment chaque portion par les six côtés des hexagones. Il vérifie la conservation des durées et n’affiche ni géométrie ni identifiant. Sur une arête ou un sommet communs, la ligne de plus petit indice puis la colonne de plus petit indice départagent les zones.
+
+Pour vérifier la géométrie sans base de données, depuis la racine du dépôt serveur avec Python 3.10 ou plus et Go, lancer `python3 tests/hex-crosscheck.py`. Le script confronte le calcul direct de l’oracle au code Go pour 3 680 segments fictifs aux résolutions 0 à 22, dont des points immobiles et des positions à l’antiméridien. Il utilise un dossier temporaire et l’option `-overlay` de Go pour laisser les sources intactes.
+
+Pour le contrôle des résultats, ajouter `--compare` et passer sur l’entrée standard la réponse JSON privée de la carte hexagonale de cette même copie sur toute la période, sans filtre spatial. Indiquer avec `--zoom` la résolution effective renvoyée par l’API. Vérifier les durées à une milliseconde près par cellule, les deux taux à 0,0000001 près, le nombre de trajets et le nombre de trajets touchés. Garder la réponse sur l’instance isolée.
+
+## Charge sur historique long
+
+Depuis le worktree de développement du NUC, sans autre compilation ou suite en parallèle, lancer
+
+```sh
+docker compose -f compose.dev.yml run -T --rm --no-deps -e NM_RUN_MAP_WORKLOAD=1 \
+  compile go test -p=1 -count=1 -v -run '^TestMapLongHistoryWorkload$' .
+```
+
+Sur Linux hors du NUC, depuis le module Go, la commande équivalente est `NM_RUN_MAP_WORKLOAD=1 go test -count=1 -v -run '^TestMapLongHistoryWorkload$' .` avec la même version de Go et les mêmes limites pour les deux mesures.
+
+Les routes HTTP du serveur traitent des archives ZIP fictives dans une base SQLite temporaire. Le compte étudié possède 25 trajets de 4 800 secondes et un autre téléphone fournit le trajet de référence. Le test contrôle les 124 800 intervalles, les durées de la vue générale et la présence de portions comparables. Il relève le premier accès à chaque scénario puis la médiane de trois requêtes identiques. La charge est identique entre mesures à la date des trajets près, recalée dans les 90 derniers jours UTC.
+
+Les temps serveur incluent l’accès à la base, les calculs et la sérialisation du corps HTTP. Les mesures n’incluent ni le réseau, ni TLS, ni le navigateur. `body_B` et `json_B` sont les tailles du corps transmis et décompressé. `cpu_ms` mesure le temps processeur du processus Go, `allocated_MiB` ses allocations cumulées pendant la requête et `process_peak_KiB` le maximum de mémoire résidente atteint depuis le démarrage du processus. Ce maximum inclut la constitution de la base de test. L’expérience de navigation et le transfert de tuiles sont évalués séparément.

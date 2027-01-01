@@ -25,8 +25,8 @@ const comparisonMaps = (() => {
     return (value > 0 ? '+' : '−') + (magnitude < .01 ? ' < 0,01' : number.format(magnitude)) + ' ' + unit;
   }
 
-  function comparisonCell({id, bounds, ...metrics}, shared) {
-    return {id, bounds, metrics: compareMetrics(metrics, shared)};
+  function comparisonCell({id, bounds, geometry, ...metrics}, shared) {
+    return {id, bounds, geometry, metrics: compareMetrics(metrics, shared)};
   }
 
   function difference(metrics) {
@@ -53,6 +53,9 @@ const comparisonMaps = (() => {
   function create({map, api, onError, onDenied, formatDuration}) {
     const element = id => document.getElementById(id);
     const settings = element('compare-filters');
+    const representation = element('compare-representation');
+    let shownRepresentation = representation.value;
+    let heatSamples = new Map();
     const device = element('compare-device');
     const reference = element('compare-reference');
     const otherDevice = element('compare-reference-device');
@@ -153,6 +156,7 @@ const comparisonMaps = (() => {
         resolution: Math.max(2, Math.min(22, Math.floor(map.getZoom()) + 3)),
         bbox: bounds.map(value => value.toFixed(7)).join(','), fromMs: start, toMs: end,
       });
+      params.set('grid', representation.value === 'hex' ? 'hex' : 'square');
       if (!isCommunity() && otherDevice.value && otherDevice.value !== device.value) {
         params.set('referenceDeviceId', otherDevice.value);
       }
@@ -182,6 +186,7 @@ const comparisonMaps = (() => {
     }
 
     function clearMap() {
+      heatSamples.clear();
       selector.disabled = true;
       clearSelection();
       layer?.remove();
@@ -258,6 +263,13 @@ const comparisonMaps = (() => {
     }
 
     function change(event) {
+      if (event.target === representation) {
+        const before = shownRepresentation;
+        shownRepresentation = representation.value;
+        element('compare-representation-note').textContent = shownRepresentation === 'hex' ? 'Zones hexagonales'
+          : shownRepresentation === 'heat' ? 'Chaleur lissée entre zones comparables. Écart exact à la sélection.' : 'Zones carrées';
+        if (before !== 'hex' && shownRepresentation !== 'hex') { recolor(); return; }
+      }
       if (event.target === device) restoreReference();
       element('compare-reference-device-field').hidden = isCommunity();
       cancelMap();
@@ -292,6 +304,18 @@ const comparisonMaps = (() => {
       return signed(points, 'points') + (metrics.lowReliability ? ' · Données insuffisantes' : '');
     }
 
+    function buildHeat(cells, palette) {
+      const samples = new Map();
+      if (representation.value !== 'heat') return samples;
+      for (const cell of cells) {
+        const points = difference(cell.metrics);
+        if (!Number.isFinite(points)) continue;
+        const color = points === 0 ? '--compare-even' : points < 0 ? '--compare-less' : '--compare-more';
+        samples.set(cell.id, [palette.getPropertyValue(color).trim(), .22 + .72 * Math.min(1, Math.abs(points) / 20)]);
+      }
+      return samples;
+    }
+
     function zoneStyle(cell, focused = false, palette = getComputedStyle(map.getContainer())) {
       const points = difference(cell.metrics);
       const {lowReliability} = cell.metrics;
@@ -300,26 +324,29 @@ const comparisonMaps = (() => {
       if (!unmeasured) color = points === 0 ? '--compare-even' : points < 0 ? '--compare-less' : '--compare-more';
       const fill = palette.getPropertyValue(color).trim();
       const strength = unmeasured ? 0 : Math.min(1, Math.abs(points) / 20);
+      const heat = !unmeasured && representation.value === 'heat' && routeLayers.heatTile(cell.id, heatSamples);
       return {color: focused ? palette.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill,
         opacity: focused ? 1 : .9, weight: focused ? 3 : 1.3, fillOpacity: unmeasured ? .06 : .37 + strength * .25,
+        heat, ...(heat && !focused ? {weight:0} : {}),
         dashArray: unmeasured ? '6 4' : lowReliability ? '2 3' : null,
         ...routeLayers.missingStyle(unmeasured ? missingStyle : 'gray', focused)};
     }
 
     function draw(cells) {
       const view = personalMaps.viewport(map);
-      const center = (view[0] + view[2]) / 2;
       const lng = map.getCenter().lng;
       const palette = getComputedStyle(map.getContainer());
+      heatSamples = buildHeat(cells, palette);
       layer = L.layerGroup().addTo(map);
       renderer = routeLayers.canvasRenderer({pane: 'comparisonZones', padding: .15});
       const options = [new Option('Sélectionner une zone', '')];
       for (const cell of cells) {
-        if (!personalMaps.overlaps(personalMaps.shiftBounds(cell.bounds, center), view)) continue;
-        const [west, south, east, north] = personalMaps.shiftBounds(cell.bounds, lng);
-        const shape = L.rectangle([[south, west], [north, east]], {
+        if (!routeLayers.cellVisible(cell, view)) continue;
+        const shape = routeLayers.cellShape(cell, lng, {
           ...zoneStyle(cell, false, palette), renderer, pane: 'comparisonZones', bubblingMouseEvents: false,
-        }).addTo(layer);
+        });
+        if (!shape) continue;
+        shape.addTo(layer);
         const label = document.createElement('span');
         label.textContent = valueSummary(cell.metrics);
         shape.bindTooltip(label);
@@ -641,6 +668,7 @@ const comparisonMaps = (() => {
     function recolor() {
       if (!active) return;
       const palette = getComputedStyle(map.getContainer());
+      heatSamples = buildHeat(Array.from(zones.values(), item => item.cell), palette);
       for (const item of zones.values()) item.shape.setStyle(zoneStyle(item.cell, item === selected, palette));
     }
 
@@ -732,6 +760,8 @@ const comparisonMaps = (() => {
       preferences(value) { missingStyle = value.missingStyle; recolor(); },
       dispose() {
         leave();
+        representation.value = 'square';
+        element('compare-representation-note').textContent = 'Zones carrées';
         bindings.abort();
         map.off('movestart zoomstart', startMove);
         map.off('moveend zoomend resize', endMove);

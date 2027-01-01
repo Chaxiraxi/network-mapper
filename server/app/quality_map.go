@@ -157,6 +157,13 @@ func qualityCellFor(point mapPoint, z int) mapCellID {
 	return mapCellID{z, min(n-1, max(0, int(point.x*float64(n)))), min(n-1, max(0, int(point.y*float64(n))))}
 }
 
+func mapGridCellFor(point mapPoint, z int, hex bool) mapCellID {
+	if hex {
+		return hexCellFor(point, z)
+	}
+	return qualityCellFor(point, z)
+}
+
 func (a *qualityAreas) readSamples(ctx context.Context, tx *sql.Tx, accountID string, q mapQuery, z int, boxes []mercatorBox) error {
 	if len(a.cells) == 0 {
 		return nil
@@ -196,9 +203,19 @@ func (a *qualityAreas) readSamples(ctx context.Context, tx *sql.Tx, accountID st
 		if err := rows.Scan(&sample.uuid, &sample.device, &sample.operator, &sample.kind, &sample.start, &sample.end, &first.x, &first.y, &last.x, &last.y, &sample.value); err != nil {
 			return err
 		}
-		id := qualityCellFor(first, z)
-		if id != qualityCellFor(last, z) {
+		hex := q.grid == "hex"
+		id := mapGridCellFor(first, z, hex)
+		if id != mapGridCellFor(last, z, hex) {
 			continue
+		}
+		if hex {
+			// The whole uncertainty envelope must fit one connected part.
+			// Equal canonical IDs may also refer to opposite sides of the seam.
+			box := id.box()
+			if math.Ceil(last.x-box.maxX-1e-12) > math.Floor(first.x-box.minX+1e-12) ||
+				id != hexCellFor(mapPoint{first.x, last.y}, z) || id != hexCellFor(mapPoint{last.x, first.y}, z) {
+				continue
+			}
 		}
 		sample.point = interpolateMap(first, last, .5)
 		devices := a.samples[id]
@@ -222,61 +239,52 @@ func qualityDistance(a, b mapPoint) float64 {
 }
 
 func (a *qualityAreas) estimate(id mapCellID, device, kind string, area *qualityDeviceArea) *float64 {
-	n := 1 << id.z
-	box := id.box()
-	center := interpolateMap(mapPoint{box.minX, box.minY}, mapPoint{box.maxX, box.maxY}, .5)
+	center := id.center()
 	var value *float64
 	bestPriority, bestDistance, bestAge := 2, math.Inf(1), math.Inf(1)
 	var downloads []float64
-	for offset := -1; offset <= 1; offset++ {
-		x := (id.x + n + offset) % n
-		for y := max(0, id.y-1); y <= min(n-1, id.y+1); y++ {
-			neighbor := mapCellID{id.z, x, y}
-			if neighbor == id {
+	for _, neighbor := range id.neighbors() {
+		for _, sample := range a.samples[neighbor][device] {
+			if sample.kind != kind || !publicOperatorCode.MatchString(sample.operator) {
 				continue
 			}
-			for _, sample := range a.samples[neighbor][device] {
-				if sample.kind != kind || !publicOperatorCode.MatchString(sample.operator) {
+			distance := qualityDistance(center, sample.point)
+			if distance > 1000 {
+				continue
+			}
+			mid := float64(sample.start) + float64(sample.end-sample.start)/2
+			samplePriority, sampleAge := 2, math.Inf(1)
+			for scope, spans := range area.windows {
+				if scope.operator != sample.operator {
 					continue
 				}
-				distance := qualityDistance(center, sample.point)
-				if distance > 1000 {
-					continue
-				}
-				mid := float64(sample.start) + float64(sample.end-sample.start)/2
-				samplePriority, sampleAge := 2, math.Inf(1)
-				for scope, spans := range area.windows {
-					if scope.operator != sample.operator {
+				age := qualityObservationAge(spans, mid)
+				priority := 1
+				if scope.uuid == sample.uuid {
+					if age > qualitySameTripAgeMs {
 						continue
 					}
-					age := qualityObservationAge(spans, mid)
-					priority := 1
-					if scope.uuid == sample.uuid {
-						if age > qualitySameTripAgeMs {
-							continue
-						}
-						priority = 0
-					} else if age > qualityOtherTripAgeMs {
-						continue
-					}
-					if priority < samplePriority || priority == samplePriority && age < sampleAge {
-						samplePriority, sampleAge = priority, age
-					}
-				}
-				if samplePriority > bestPriority || samplePriority == 2 {
+					priority = 0
+				} else if age > qualityOtherTripAgeMs {
 					continue
 				}
-				if kind == qualityDownload {
-					if samplePriority < bestPriority {
-						downloads = downloads[:0]
-						bestPriority = samplePriority
-					}
-					downloads = append(downloads, sample.value)
-				} else if samplePriority < bestPriority || distance < bestDistance || distance == bestDistance && sampleAge < bestAge {
-					observed := sample.value
-					value = &observed
-					bestPriority, bestDistance, bestAge = samplePriority, distance, sampleAge
+				if priority < samplePriority || priority == samplePriority && age < sampleAge {
+					samplePriority, sampleAge = priority, age
 				}
+			}
+			if samplePriority > bestPriority || samplePriority == 2 {
+				continue
+			}
+			if kind == qualityDownload {
+				if samplePriority < bestPriority {
+					downloads = downloads[:0]
+					bestPriority = samplePriority
+				}
+				downloads = append(downloads, sample.value)
+			} else if samplePriority < bestPriority || distance < bestDistance || distance == bestDistance && sampleAge < bestAge {
+				observed := sample.value
+				value = &observed
+				bestPriority, bestDistance, bestAge = samplePriority, distance, sampleAge
 			}
 		}
 	}

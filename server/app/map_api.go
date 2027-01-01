@@ -28,6 +28,8 @@ type mapBox struct{ west, south, east, north float64 }
 type mercatorBox struct{ minX, minY, maxX, maxY float64 }
 type mapQuery struct {
 	resolution           int
+	grid                 string
+	adaptive, exact      bool
 	bbox                 *mapBox
 	device, operator     string
 	deviceIDs            []string
@@ -39,6 +41,23 @@ type mapQuery struct {
 
 func parseMapQuery(q url.Values) (mapQuery, error) {
 	query := mapQuery{resolution: 8, to: maxMapTime, device: q.Get("deviceId"), operator: q.Get("operator")}
+	switch q.Get("grid") {
+	case "", "square":
+		query.grid = "square"
+	case "hex", "auto":
+		query.grid = "hex"
+	default:
+		return query, errors.New("grille invalide")
+	}
+	switch q.Get("adaptive") {
+	case "":
+	case "0":
+		query.exact = true
+	case "1":
+		query.adaptive = true
+	default:
+		return query, errors.New("adaptation de résolution invalide")
+	}
 	if query.device != "" && query.device != "unknown" && !validUUID(query.device) {
 		return query, errors.New("appareil invalide")
 	}
@@ -171,18 +190,36 @@ func (query mapQuery) conditions(accountID string) (string, []any) {
 
 type mapCellID struct{ z, x, y int }
 
-func (cell mapCellID) String() string { return fmt.Sprintf("%d/%d/%d", cell.z, cell.x, cell.y) }
+func (cell mapCellID) String() string {
+	if cell.hex() {
+		return fmt.Sprintf("h/%d/%d/%d", cell.zoom(), cell.x, cell.y)
+	}
+	return fmt.Sprintf("%d/%d/%d", cell.z, cell.x, cell.y)
+}
 func (cell mapCellID) box() mercatorBox {
+	if cell.hex() {
+		center, h := cell.center(), math.Ldexp(1, -cell.zoom())
+		return mercatorBox{center.x - h/2, center.y - h*hexRadius, center.x + h/2, center.y + h*hexRadius}
+	}
 	n := math.Exp2(float64(cell.z))
 	return mercatorBox{float64(cell.x) / n, float64(cell.y) / n, float64(cell.x+1) / n, float64(cell.y+1) / n}
 }
 func (cell mapCellID) bounds() [4]float64 {
-	b := cell.box()
+	bounds := cell.coverage()
+	b := bounds[0]
+	for _, item := range bounds[1:] {
+		b.minX, b.minY = min(b.minX, item.minX), min(b.minY, item.minY)
+		b.maxX, b.maxY = max(b.maxX, item.maxX), max(b.maxY, item.maxY)
+	}
 	nw, se := geographic(mapPoint{b.minX, b.minY}), geographic(mapPoint{b.maxX, b.maxY})
 	return [4]float64{nw[1], se[0], se[1], nw[0]}
 }
 func parseCellID(value string) (mapCellID, error) {
 	parts := strings.Split(value, "/")
+	hex := len(parts) == 4 && parts[0] == "h"
+	if hex {
+		parts = parts[1:]
+	}
 	if len(parts) != 3 {
 		return mapCellID{}, errors.New("zone invalide")
 	}
@@ -195,23 +232,19 @@ func parseCellID(value string) (mapCellID, error) {
 		fields[i] = v
 	}
 	z, x, y := fields[0], fields[1], fields[2]
-	if z > maxMapZoom || x >= 1<<z || y >= 1<<z {
+	if z > maxMapZoom || x >= 1<<z || (!hex && y >= 1<<z) || (hex && y > maxHexRow(z)) {
 		return mapCellID{}, errors.New("zone invalide")
+	}
+	if hex {
+		return hexID(z, x, y), nil
 	}
 	return mapCellID{z, x, y}, nil
 }
 func adaptiveResolution(requested int, boxes []mercatorBox) int {
-	for z := requested; z > 0; z-- {
-		n := math.Exp2(float64(z))
-		count := 0.0
-		for _, b := range boxes {
-			count += (math.Floor(b.maxX*n) - math.Floor(b.minX*n) + 1) * (math.Floor(b.maxY*n) - math.Floor(b.minY*n) + 1)
-		}
-		if count <= maxVisibleMapCells {
-			return z
-		}
+	for requested > 0 && !gridFits(requested, false, boxes) {
+		requested--
 	}
-	return 0
+	return requested
 }
 
 func coveringCells(boxes []mercatorBox, resolution int) []mercatorBox {
@@ -297,6 +330,7 @@ type mapDeviceSummary struct {
 }
 
 type mapCellSummary struct {
+	Geometry      mapCellGeometry    `json:"geometry,omitempty"`
 	ID            string             `json:"id"`
 	Bounds        [4]float64         `json:"bounds"`
 	ObservedMs    int64              `json:"observedMs"`
@@ -359,7 +393,7 @@ func deviceLabel(id, name string) string {
 }
 func (cell *mapCellTotals) summarize(id mapCellID) (mapCellSummary, []mapDeviceSummary) {
 	observed, outage := cell.rounded()
-	result := mapCellSummary{ID: id.String(), Bounds: id.bounds(), ObservedMs: observed, OutageMs: outage,
+	result := mapCellSummary{ID: id.String(), Bounds: id.bounds(), Geometry: id.geometry(), ObservedMs: observed, OutageMs: outage,
 		Trips: len(cell.trips), AffectedTrips: cell.affected()}
 	devices := make([]mapDeviceSummary, 0, len(cell.devices))
 	var total mapRateAccumulator
@@ -615,7 +649,6 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 	}
 	world := []mercatorBox{{0, 0, 1, 1}}
 	resolutionBounds := world
-	fetchBounds := world
 	var viewport []mercatorBox
 	if query.bbox != nil {
 		viewport = query.bbox.project()
@@ -623,44 +656,27 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 	} else if extent != nil {
 		resolutionBounds = mapBox{(*extent)[0], (*extent)[1], (*extent)[2], (*extent)[3]}.project()
 	}
-	z := adaptiveResolution(query.resolution, resolutionBounds)
-	if viewport != nil {
-		fetchBounds = coveringCells(viewport, z)
+	grid, err := newMapViewGrid(query, viewport, resolutionBounds)
+	if err != nil {
+		reject(w, r, http.StatusBadRequest, err.Error())
+		return
 	}
-	cells := map[mapCellID]*mapCellTotals{}
-	paths := pathsAccumulator{paths: []mapPath{}, index: make(map[string]int)}
-	if extent != nil {
-		for _, box := range fetchBounds {
-			err = mapFragments(ctx, tx, query, auth.ID, box, func(piece mapTripFragment) {
-				piece.visitCellRanges(z, func(id mapCellID, lo, hi float64) {
-					duration := (piece.end - piece.start) * (hi - lo)
-					cell := cells[id]
-					if cell == nil {
-						cell = &mapCellTotals{devices: make(map[string]*mapDeviceTotals)}
-						cells[id] = cell
-					}
-					cell.addPiece(piece, duration)
-					if quality != nil {
-						cellPiece := piece
-						cellPiece.mapFragment = sliceFragment(piece.mapFragment, lo, hi)
-						quality.add(id, cellPiece, duration)
-					}
-				})
-				if query.paths {
-					if viewport == nil {
-						paths.add(piece)
-					} else {
-						for _, view := range viewport {
-							clipped, ok := piece.clip(view, float64(query.from), float64(query.to))
-							if ok {
-								pathPiece := piece
-								pathPiece.mapFragment = clipped
-								paths.add(pathPiece)
-							}
-						}
-					}
-				}
-			})
+	cells, paths, err := collectPersonalMap(ctx, tx, query, auth.ID, grid, extent != nil, quality)
+	if err != nil {
+		s.storageError(w, err)
+		return
+	}
+	if query.adaptive {
+		var density mapDensity
+		for _, cell := range cells {
+			density.observe(cell.observed, len(cell.trips))
+		}
+		if density.refine(query, grid, resolutionBounds) {
+			grid = gridAt(grid.z+1, grid.hex, viewport)
+			if quality != nil {
+				clear(quality.cells)
+			}
+			cells, paths, err = collectPersonalMap(ctx, tx, query, auth.ID, grid, extent != nil, quality)
 			if err != nil {
 				s.storageError(w, err)
 				return
@@ -668,7 +684,7 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 		}
 	}
 	if quality != nil {
-		if err := quality.readSamples(ctx, tx, auth.ID, query, z, fetchBounds); err != nil {
+		if err := quality.readSamples(ctx, tx, auth.ID, query, grid.z, grid.fetched); err != nil {
 			s.storageError(w, err)
 			return
 		}
@@ -692,17 +708,63 @@ func (s *service) personalMap(w http.ResponseWriter, r *http.Request, auth crede
 	data, err := json.Marshal(struct {
 		mapIndexResponse
 		Version        int              `json:"version"`
+		Grid           string           `json:"grid"`
 		Resolution     int              `json:"resolution"`
 		Extent         *[4]float64      `json:"extent"`
 		Cells          []mapCellSummary `json:"cells"`
 		Paths          []mapPath        `json:"paths"`
 		PathsTruncated bool             `json:"pathsTruncated"`
-	}{state, 1, z, extent, summaries, paths.paths, paths.truncated})
+	}{state, 1, grid.name(), grid.z, extent, summaries, paths.paths, paths.truncated})
 	if err != nil {
 		s.storageError(w, err)
 		return
 	}
 	writeStoredJSON(w, r, data)
+}
+
+func collectPersonalMap(ctx context.Context, tx *sql.Tx, query mapQuery, account string, grid mapViewGrid,
+	hasExtent bool, quality *qualityAreas) (map[mapCellID]*mapCellTotals, pathsAccumulator, error) {
+	cells := make(map[mapCellID]*mapCellTotals)
+	paths := pathsAccumulator{paths: []mapPath{}, index: make(map[string]int)}
+	if !hasExtent {
+		return cells, paths, nil
+	}
+	for _, box := range grid.fetched {
+		err := mapFragments(ctx, tx, query, account, box, func(piece mapTripFragment) {
+			grid.visit(piece.mapFragment, func(id mapCellID, lo, hi float64) {
+				duration := (piece.end - piece.start) * (hi - lo)
+				cell := cells[id]
+				if cell == nil {
+					cell = &mapCellTotals{devices: make(map[string]*mapDeviceTotals)}
+					cells[id] = cell
+				}
+				cell.addPiece(piece, duration)
+				if quality != nil {
+					cellPiece := piece
+					cellPiece.mapFragment = sliceFragment(piece.mapFragment, lo, hi)
+					quality.add(id, cellPiece, duration)
+				}
+			})
+			if !query.paths {
+				return
+			}
+			if len(grid.view) == 0 {
+				paths.add(piece)
+				return
+			}
+			for _, view := range grid.view {
+				if clipped, ok := piece.clip(view, float64(query.from), float64(query.to)); ok {
+					pathPiece := piece
+					pathPiece.mapFragment = clipped
+					paths.add(pathPiece)
+				}
+			}
+		})
+		if err != nil {
+			return cells, paths, err
+		}
+	}
+	return cells, paths, nil
 }
 
 func (s *service) personalMapCell(w http.ResponseWriter, r *http.Request, auth credential) {
@@ -741,18 +803,39 @@ func (s *service) personalMapCell(w http.ResponseWriter, r *http.Request, auth c
 		}
 	}
 	cell := mapCellTotals{devices: make(map[string]*mapDeviceTotals)}
-	err = mapFragments(ctx, tx, query, auth.ID, cellID.box(), func(piece mapTripFragment) {
-		cell.addPiece(piece, piece.end-piece.start)
-		if quality != nil {
-			quality.add(cellID, piece, piece.end-piece.start)
+	if cellID.hex() {
+		query.grid = "hex"
+	} else {
+		query.grid = "square"
+	}
+	boxes := cellID.coverage()
+	for _, box := range boxes {
+		err := mapFragments(ctx, tx, query, auth.ID, box, func(piece mapTripFragment) {
+			add := func(id mapCellID, lo, hi float64) {
+				if id != cellID {
+					return
+				}
+				duration := (hi - lo) * (piece.end - piece.start)
+				cell.addPiece(piece, duration)
+				if quality != nil {
+					part := piece
+					part.mapFragment = sliceFragment(piece.mapFragment, lo, hi)
+					quality.add(cellID, part, duration)
+				}
+			}
+			if cellID.hex() {
+				piece.visitHexRanges(cellID.zoom(), add)
+			} else {
+				add(cellID, 0, 1)
+			}
+		})
+		if err != nil {
+			s.storageError(w, err)
+			return
 		}
-	})
-	if err != nil {
-		s.storageError(w, err)
-		return
 	}
 	if quality != nil {
-		if err := quality.readSamples(ctx, tx, auth.ID, query, cellID.z, []mercatorBox{cellID.box()}); err != nil {
+		if err := quality.readSamples(ctx, tx, auth.ID, query, cellID.zoom(), boxes); err != nil {
 			s.storageError(w, err)
 			return
 		}
@@ -774,9 +857,10 @@ func (s *service) personalMapCell(w http.ResponseWriter, r *http.Request, auth c
 	}
 	writeJSON(w, 200, struct {
 		mapIndexResponse
+		Grid    string             `json:"grid"`
 		Cell    mapCellSummary     `json:"cell"`
 		Devices []mapDeviceSummary `json:"devices"`
-	}{state, summary, devices})
+	}{state, query.grid, summary, devices})
 }
 
 type mapFacet struct {

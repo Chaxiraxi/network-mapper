@@ -5,18 +5,35 @@ const routeLayers = (() => {
     _fillStroke(ctx, layer) {
       const options = layer.options;
       const fill = options.fillColor;
+      if (options.heat && layer._parts?.[0]?.length) {
+        const bounds = L.bounds(layer._parts[0]);
+        const size = bounds.getSize();
+        ctx.save();
+        ctx.clip();
+        ctx.drawImage(options.heat, bounds.min.x - size.x / 4, bounds.min.y - size.y / 4, size.x * 1.5, size.y * 1.5);
+        ctx.restore();
+        const enabled = options.fill;
+        options.fill = false;
+        try { return L.Canvas.prototype._fillStroke.call(this, ctx, layer); }
+        finally { options.fill = enabled; }
+      }
       if (!options.hatched) return L.Canvas.prototype._fillStroke.call(this, ctx, layer);
-      const tile = document.createElement('canvas');
-      tile.width = tile.height = 8;
-      const brush = tile.getContext('2d');
-      brush.strokeStyle = fill;
-      brush.lineWidth = 2;
-      brush.beginPath();
-      brush.moveTo(-2, 2); brush.lineTo(2, -2);
-      brush.moveTo(-2, 10); brush.lineTo(10, -2);
-      brush.moveTo(6, 10); brush.lineTo(10, 6);
-      brush.stroke();
-      options.fillColor = ctx.createPattern(tile, 'repeat') || fill;
+      if (this.hatchContext !== ctx) { this.hatchContext = ctx; this.hatches = new Map(); }
+      if (!this.hatches.has(fill)) {
+        const tile = document.createElement('canvas');
+        tile.width = tile.height = 8;
+        const brush = tile.getContext('2d');
+        brush.strokeStyle = fill;
+        brush.lineWidth = 2;
+        brush.beginPath();
+        brush.moveTo(-2, 2); brush.lineTo(2, -2);
+        brush.moveTo(-2, 10); brush.lineTo(10, -2);
+        brush.moveTo(6, 10); brush.lineTo(10, 6);
+        brush.stroke();
+        if (this.hatches.size >= 16) this.hatches.clear();
+        this.hatches.set(fill, ctx.createPattern(tile, 'repeat'));
+      }
+      options.fillColor = this.hatches.get(fill) || fill;
       try { L.Canvas.prototype._fillStroke.call(this, ctx, layer); }
       finally { options.fillColor = fill; }
     },
@@ -31,6 +48,44 @@ const routeLayers = (() => {
   });
 
   const canvasRenderer = options => new ManagedCanvas(options);
+  const heatCache = new Map();
+  function heatTile(id, samples) {
+    const source = samples.get(id);
+    const [z, x, y] = id.split('/').map(Number);
+    if (!source || !Number.isInteger(z)) return false;
+    const width = 2 ** z;
+    function neighbor(dx, dy) { return samples.get([z, (x + dx + width) % width, y + dy].join('/')); }
+    const points = [];
+    for (const dy of [-1, 0, 1]) for (const dx of [-1, 0, 1]) {
+      const values = [source];
+      const horizontal = dx && neighbor(dx, 0);
+      const vertical = dy && neighbor(0, dy);
+      const diagonal = dx && dy && (horizontal || vertical) && neighbor(dx, dy);
+      for (const item of [horizontal, vertical, diagonal]) if (item) values.push(item);
+      points.push(values);
+    }
+    const key = JSON.stringify(points);
+    if (heatCache.has(key)) return heatCache.get(key);
+    const tile = document.createElement('canvas');
+    tile.width = tile.height = 3;
+    const brush = tile.getContext('2d');
+    const pixels = brush.createImageData(3, 3);
+    for (const [i, values] of points.entries()) {
+      const rgba = [0, 0, 0, 0];
+      for (const [color, intensity] of values) {
+        const rgb = Number.parseInt(color.slice(1), 16);
+        rgba[0] += rgb >> 16;
+        rgba[1] += (rgb >> 8) & 255;
+        rgba[2] += rgb & 255;
+        rgba[3] += intensity * 255;
+      }
+      pixels.data.set(rgba.map(value => value / values.length), i * 4);
+    }
+    brush.putImageData(pixels, 0, 0);
+    if (heatCache.size >= 1024) heatCache.clear();
+    heatCache.set(key, tile);
+    return tile;
+  }
   function missingStyle(style, focused) {
     if (style === 'transparent') return {hatched:false, fillOpacity:0, opacity:focused ? 1 : 0};
     if (style === 'hatched') return {hatched:true, fillOpacity:.95};
@@ -41,6 +96,33 @@ const routeLayers = (() => {
     if (!renderer) return;
     renderer.remove();
     renderer._redrawRequest = null;
+    renderer.hatches?.clear();
+    renderer.hatchContext = null;
+  }
+
+  function cellShape(cell, reference, options) {
+    if (cell.id.startsWith('h/')) {
+      if (!Array.isArray(cell.geometry) || !cell.geometry.length) return null;
+      return L.polygon(cell.geometry.map(ring => {
+        const center = ring.reduce((sum, point) => sum + point[0], 0) / ring.length;
+        const shift = Math.round((reference - center) / 360) * 360;
+        return [ring.map(([lon, lat]) => [lat, lon + shift])];
+      }), options);
+    }
+    const [west, south, east, north] = personalMaps.shiftBounds(cell.bounds, reference);
+    return L.rectangle([[south, west], [north, east]], options);
+  }
+
+  function cellVisible(cell, view) {
+    const center = (view[0] + view[2]) / 2;
+    if (cell.id.startsWith('h/') && Array.isArray(cell.geometry)) {
+      return cell.geometry.some(ring => {
+        const xs = ring.map(point => point[0]);
+        const ys = ring.map(point => point[1]);
+        return personalMaps.overlaps(personalMaps.shiftBounds([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], center), view);
+      });
+    }
+    return personalMaps.overlaps(personalMaps.shiftBounds(cell.bounds, center), view);
   }
   const colorNames = ['--unknown', '--route', '--outage'];
   const widths = [4, 5, 6];
@@ -293,6 +375,6 @@ const routeLayers = (() => {
     };
   }
 
-  return {draw, routeGeometry, canvasRenderer, removeCanvas, missingStyle};
+  return {draw, routeGeometry, canvasRenderer, removeCanvas, missingStyle, cellShape, cellVisible, heatTile};
 })();
 

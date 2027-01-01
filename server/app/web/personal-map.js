@@ -36,8 +36,8 @@ const personalMaps = (() => {
     return formatCount.format(cell.affectedTrips) + ' sur ' + formatCount.format(cell.trips);
   }
 
-  function publicCell({id, bounds, observedMs, outageMs, rate, meanTripRate, trips, affectedTrips, accounts, historical, lowReliability, windowStartMs, windowEndMs}) {
-    return {id, bounds, observedMs, outageMs, rate, meanTripRate, trips, affectedTrips, accounts, historical, lowReliability, windowStartMs, windowEndMs};
+  function publicCell({id, bounds, geometry, observedMs, outageMs, rate, meanTripRate, trips, affectedTrips, accounts, historical, lowReliability, windowStartMs, windowEndMs}) {
+    return {id, bounds, geometry, observedMs, outageMs, rate, meanTripRate, trips, affectedTrips, accounts, historical, lowReliability, windowStartMs, windowEndMs};
   }
 
   function overlaps(a, b) {
@@ -106,6 +106,10 @@ const personalMaps = (() => {
     const element = id => document.getElementById(id);
     const filterForm = element('map-filters');
     const indicator = element('map-indicator');
+    const representation = element('map-representation');
+    let shownRepresentation = representation.value;
+    let restoreTraces = false;
+    let heatSamples = new Map();
     const device = element('map-device');
     const selectedDevices = new Set();
     let missingStyle = 'gray';
@@ -167,12 +171,16 @@ const personalMaps = (() => {
     const periodDay = new Intl.DateTimeFormat('fr-CH', {dateStyle:'medium', timeZone:'UTC'});
 
     function showIndicator() {
-      const show = visible() && qualityMode();
+      const show = visible() && representation.value !== 'traces' && qualityMode();
       element('quality-legend').hidden = !show;
-      element('zone-rate-method').hidden = !visible();
+      element('zone-rate-method').hidden = !visible() || representation.value === 'traces';
       const name = indicator.value === 'mean' ? 'Moyenne des taux par trajet' : 'Temps sans Internet';
       element('zone-rate-legend-title').textContent = name;
       element('zone-legend').setAttribute('aria-label', name + ' par zone');
+      element('zone-legend').hidden = !visible() || representation.value === 'traces';
+      element('zone-representation-note').textContent = representation.value === 'heat'
+        ? 'Chaleur lissée entre zones mesurées. Valeur exacte à la sélection.'
+        : representation.value === 'hex' ? 'Zones hexagonales' : 'Zones carrées';
       element('map').closest('.map-panel').classList.toggle('quality-mode', show);
     }
 
@@ -202,6 +210,7 @@ const personalMaps = (() => {
 
     function filters() {
       const params = new URLSearchParams();
+      params.set('grid', representation.value === 'hex' ? 'hex' : 'square');
       if (qualityMode()) params.set('quality', '1');
       if (!community()) for (const id of Array.from(selectedDevices).sort()) params.append('deviceId', id);
       const chosenOperator = operator.value || (community() ? pendingOperator : '');
@@ -259,6 +268,7 @@ const personalMaps = (() => {
     }
 
     function clearLayers() {
+      heatSamples.clear();
       selector.disabled = true;
       clearSelection();
       detachRoutes?.();
@@ -306,6 +316,12 @@ const personalMaps = (() => {
     }
 
     function changeFilters(event) {
+      if (event?.target === representation) {
+        const before = shownRepresentation;
+        shownRepresentation = representation.value;
+        const square = value => value === 'square' || value === 'heat';
+        if (square(before) && square(shownRepresentation)) { showIndicator(); recolor(); return; }
+      }
       if (event?.target === indicator) indicatorTouched = true;
       element('map-date-range').hidden = period.value !== 'custom';
       filterStatus.textContent = '';
@@ -444,11 +460,13 @@ const personalMaps = (() => {
         renderer = routeLayers.canvasRenderer({pane: 'personalZones', padding: .2});
         shapes = L.layerGroup().addTo(map);
         const theme = getComputedStyle(map.getContainer());
-        for (const cell of entry.data.cells) {
-          const [west, south, east, north] = shiftBounds(cell.bounds, reference);
-          const shape = L.rectangle([[south, west], [north, east]], {
+        heatSamples = buildHeat(entry.data.cells, theme);
+        for (const cell of representation.value === 'traces' ? [] : entry.data.cells) {
+          const shape = routeLayers.cellShape(cell, reference, {
             ...zoneStyle(cell, false, theme), pane: 'personalZones', renderer, bubblingMouseEvents: false,
-          }).addTo(shapes);
+          });
+          if (!shape) continue;
+          shape.addTo(shapes);
           shape.on('click', () => {
             selectCell(cell.id);
           });
@@ -462,9 +480,8 @@ const personalMaps = (() => {
         }
       }
       const view = viewport(map);
-      const center = (view[0] + view[2]) / 2;
       const inView = Array.from(zones.values(), zone => zone.cell)
-        .filter(cell => overlaps(shiftBounds(cell.bounds, center), view));
+        .filter(cell => routeLayers.cellVisible(cell, view));
       const visibleSelection = selected;
       selector.replaceChildren(new Option('Sélectionner une zone', ''), ...inView.map((cell, index) =>
         new Option('Zone ' + (index + 1) + ' · ' + cellSummary(cell), cell.id)));
@@ -472,7 +489,9 @@ const personalMaps = (() => {
       selector.disabled = !stable || Boolean(entry.data.indexing) || !inView.length;
       if (stable) entry.view = view;
       zonePanel.hidden = !inView.length;
-      if (!stable) {
+      if (representation.value === 'traces' && stable) {
+        status.textContent = entry.data.paths.length ? 'Tracés personnels' : 'Aucun tracé dans cette vue.';
+      } else if (!stable) {
         status.textContent = 'Aperçu · actualisation des zones…';
       } else if (!inView.length) {
         status.textContent = community() ? 'Aucune zone publiée dans cette vue pour ces filtres.'
@@ -487,6 +506,18 @@ const personalMaps = (() => {
           + ' · Maille d’environ ' + distance + (!community() && entry.data.pathsTruncated ? ' · Tracés partiellement affichés' : '')
           + (community() && inView.some(cell => cell.historical) ? ' · Certaines zones affichent des données historiques' : '');
       }
+    }
+
+    function buildHeat(cells, theme) {
+      const samples = new Map();
+      if (representation.value !== 'heat') return samples;
+      for (const cell of cells) {
+        const rate = qualityMode() ? cell.quality?.score / 100 : pickedRate(cell);
+        if (!Number.isFinite(rate)) continue;
+        const color = qualityMode() ? qualityPalette[scoreBand(cell.quality.score)] : paletteNames[category(rate)];
+        samples.set(cell.id, [theme.getPropertyValue(color).trim(), .24 + .7 * Math.sqrt(rate)]);
+      }
+      return samples;
     }
 
     function zoneStyle(cell, focused = false, theme = getComputedStyle(map.getContainer())) {
@@ -504,12 +535,15 @@ const personalMaps = (() => {
       if (quality?.estimated) dashes.push(5, 4);
       if (quality?.partial) dashes.push(2, 3);
       const missing = qualityMode() ? !Number.isFinite(quality?.score) : !Number.isFinite(pickedRate(cell));
-      return {...style, ...routeLayers.missingStyle(missing ? missingStyle : 'gray', focused), color: focused ? theme.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill,
+      const heat = representation.value === 'heat' && !missing && routeLayers.heatTile(cell.id, heatSamples);
+      return {...style, ...(heat && !focused ? {weight:0} : {}), heat,
+        ...routeLayers.missingStyle(missing ? missingStyle : 'gray', focused), color: focused ? theme.getPropertyValue('--zone-ring').trim() : fill, fillColor: fill,
         dashArray: dashes.length ? dashes.join(' ') : null};
     }
 
     function recolor() {
       const theme = getComputedStyle(map.getContainer());
+      heatSamples = buildHeat(current?.data.cells || [], theme);
       for (const [id, zone] of zones) zone.shape.setStyle(zoneStyle(zone.cell, selected === id, theme));
     }
 
@@ -686,6 +720,16 @@ const personalMaps = (() => {
       pendingOperator = '';
       initialFit = false;
       const shared = community();
+      const traces = representation.querySelector('option[value="traces"]');
+      if (shared && representation.value === 'traces') {
+        restoreTraces = true;
+        representation.value = 'square';
+      } else if (!shared && restoreTraces) {
+        restoreTraces = false;
+        representation.value = 'traces';
+      }
+      traces.disabled = traces.hidden = shared;
+      shownRepresentation = representation.value;
       catalogue = shared ? null : personalCatalogue;
       if (!shared && catalogue) renderDevices(catalogue.devices);
       setOptions(operator, catalogue?.operators || [], 'Tous les opérateurs');
@@ -759,6 +803,9 @@ const personalMaps = (() => {
       element('zone-community-accounts').hidden = true;
       period.options[0].textContent = 'Historique';
       selectedDevices.clear();
+      const traces = representation.querySelector('option[value="traces"]');
+      traces.hidden = traces.disabled = false;
+      representation.value = 'square';
       renderDevices([]);
       element('map-device-field').open = false;
       element('map-device-message').textContent = '';

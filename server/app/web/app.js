@@ -321,7 +321,7 @@ function updateMapModeUI() {
   element('compare-controls').hidden = !comparing || Boolean(currentTrip);
   element('compare-legend').hidden = !comparing || Boolean(currentTrip);
   element('map-filters').hidden = comparing || Boolean(currentTrip);
-  element('zone-legend').hidden = comparing || Boolean(currentTrip);
+  element('zone-legend').hidden = comparing || Boolean(currentTrip) || element('map-representation').value === 'traces';
   if (!currentTrip) {
     const title = comparing ? 'Comparaison de connectivité' : shared ? 'Carte Communauté' : 'Carte personnelle';
     element('map-title').textContent = title;

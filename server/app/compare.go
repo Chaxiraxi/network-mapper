@@ -415,7 +415,11 @@ func comparisonOperatorRows(operators map[string]comparisonGroup) []comparisonOp
 const comparisonSlotMs = float64(4 * time.Hour / time.Millisecond)
 
 func comparisonPortions(f comparisonObservation, z int, visit func(mapCellID, comparisonObservation, hypothesisContext)) {
-	f.visitCellRanges(z, func(id mapCellID, lo, hi float64) {
+	comparisonGridPortions(f, mapViewGrid{z: z}, visit)
+}
+
+func comparisonGridPortions(f comparisonObservation, grid mapViewGrid, visit func(mapCellID, comparisonObservation, hypothesisContext)) {
+	grid.visit(f.mapFragment, func(id mapCellID, lo, hi float64) {
 		within := sliceFragment(f.mapFragment, lo, hi)
 		for start := within.start; start < within.end; {
 			end := min(within.end, (math.Floor(start/comparisonSlotMs)+1)*comparisonSlotMs)
@@ -426,7 +430,10 @@ func comparisonPortions(f comparisonObservation, z int, visit func(mapCellID, co
 			if context.motion >= 2 {
 				box := id.box()
 				point := interpolateMap(piece.a, piece.b, .5)
-				cellCenter := interpolateMap(mapPoint{box.minX, box.minY}, mapPoint{box.maxX, box.maxY}, .5)
+				cellCenter := id.center()
+				if id.hex() {
+					point.x += math.Round(cellCenter.x - point.x)
+				}
 				width := (box.maxX - box.minX) * 40075017 * math.Cos(geographic(cellCenter)[0]*math.Pi/180)
 				subdivisions := min(4, max(1, int(width/50)))
 				across := (point.y - box.minY) / (box.maxY - box.minY)
@@ -500,12 +507,14 @@ func readComparisonObservations(ctx context.Context, tx *sql.Tx, q comparisonQue
 }
 
 type comparisonCellResponse struct {
-	ID     string     `json:"id"`
-	Bounds [4]float64 `json:"bounds"`
+	Geometry mapCellGeometry `json:"geometry,omitempty"`
+	ID       string          `json:"id"`
+	Bounds   [4]float64      `json:"bounds"`
 	comparisonMetrics
 }
 
 type comparisonResponse struct {
+	Grid               string                   `json:"grid"`
 	Resolution         int                      `json:"resolution"`
 	Summary            comparisonMetrics        `json:"summary"`
 	Cells              []comparisonCellResponse `json:"cells"`
@@ -515,13 +524,14 @@ type comparisonResponse struct {
 }
 
 type diagnosticZone struct {
-	ID             string     `json:"id"`
-	Bounds         [4]float64 `json:"bounds"`
-	ObservedMs     int64      `json:"observedMs"`
-	OutageMs       int64      `json:"outageMs"`
-	ExcessOutageMs *float64   `json:"excessOutageMs"`
-	Trips          int        `json:"trips"`
-	AffectedTrips  int        `json:"affectedTrips"`
+	Geometry       mapCellGeometry `json:"geometry,omitempty"`
+	ID             string          `json:"id"`
+	Bounds         [4]float64      `json:"bounds"`
+	ObservedMs     int64           `json:"observedMs"`
+	OutageMs       int64           `json:"outageMs"`
+	ExcessOutageMs *float64        `json:"excessOutageMs"`
+	Trips          int             `json:"trips"`
+	AffectedTrips  int             `json:"affectedTrips"`
 }
 
 type comparisonDiagnostic struct {
@@ -555,7 +565,7 @@ func summarizeDiagnostic(summary comparisonMetrics, cells []comparisonCellRespon
 				affected++
 			}
 		}
-		result.Zones = append(result.Zones, diagnosticZone{cell.ID, cell.Bounds, cell.ObservedMs, cell.OutageMs, excess, len(trips), affected})
+		result.Zones = append(result.Zones, diagnosticZone{cell.Geometry, cell.ID, cell.Bounds, cell.ObservedMs, cell.OutageMs, excess, len(trips), affected})
 	}
 	sort.Slice(result.Zones, func(i, j int) bool {
 		a, b := result.Zones[i], result.Zones[j]
@@ -579,15 +589,18 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 	if q.bbox != nil {
 		view = q.bbox.project()
 	}
-	z := adaptiveResolution(q.resolution, view)
-	result := comparisonResponse{Resolution: z, Threshold: threshold, Cells: make([]comparisonCellResponse, 0)}
+	grid, err := newMapViewGrid(q.mapQuery, view, view)
+	if err != nil {
+		return comparisonResponse{}, err
+	}
+	result := comparisonResponse{Threshold: threshold, Cells: make([]comparisonCellResponse, 0)}
 	details, err := newPersonalDiagnostics(ctx, tx, accountID, q.mapQuery)
 	if err != nil {
 		return result, err
 	}
 	cells := make(map[mapCellID]*comparisonCellData)
 	observe := func(f comparisonObservation, reference bool) {
-		comparisonPortions(f, z, func(id mapCellID, portion comparisonObservation, matching hypothesisContext) {
+		comparisonGridPortions(f, grid, func(id mapCellID, portion comparisonObservation, matching hypothesisContext) {
 			cell := cells[id]
 			if cell == nil {
 				if reference {
@@ -607,31 +620,53 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 			}
 			cell.matching.observeContext(portion, matching, reference, false)
 			if q.community {
-				if recent, ok := portion.clip(id.box(), float64(q.hypothesisFrom), float64(q.hypothesisTo)); ok {
+				if recent, ok := portion.clip(mercatorBox{0, 0, 1, 1}, float64(q.hypothesisFrom), float64(q.hypothesisTo)); ok {
 					portion.mapFragment = recent
 					cell.hypothesis.observeContext(portion, matching, reference, true)
 				}
 			}
 		})
 	}
-	boxes := coveringCells(view, z)
-	for _, box := range boxes {
-		if err := readComparisonObservations(ctx, tx, q, box, accountID, false, func(f comparisonObservation) {
-			observe(f, false)
-		}); err != nil {
-			return result, err
+	readSubject := func() error {
+		for _, box := range grid.fetched {
+			if err := readComparisonObservations(ctx, tx, q, box, accountID, false, func(f comparisonObservation) {
+				observe(f, false)
+			}); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
-	if err := details.quality.readSamples(ctx, tx, accountID, q.mapQuery, z, boxes); err != nil {
+	if err := readSubject(); err != nil {
 		return result, err
 	}
-	if err := details.readEvents(ctx, tx, accountID, q.mapQuery, z); err != nil {
+	if q.adaptive {
+		var density mapDensity
+		for _, cell := range cells {
+			density.observe(cell.observed, len(cell.trips))
+		}
+		if density.refine(q.mapQuery, grid, view) {
+			grid = gridAt(grid.z+1, grid.hex, view)
+			clear(cells)
+			clear(details.cells)
+			clear(details.quality.cells)
+			details.total = newDiagnosticArea()
+			if err := readSubject(); err != nil {
+				return result, err
+			}
+		}
+	}
+	result.Grid, result.Resolution = grid.name(), grid.z
+	if err := details.quality.readSamples(ctx, tx, accountID, q.mapQuery, grid.z, grid.fetched); err != nil {
+		return result, err
+	}
+	if err := details.readEvents(ctx, tx, accountID, q.mapQuery, grid.z); err != nil {
 		return result, err
 	}
 	var summary comparisonRollup
 	var hypothesis hypothesisEvidence
 	if len(cells) > 0 && (q.community || q.reference != "") {
-		for _, box := range boxes {
+		for _, box := range grid.fetched {
 			if err := readComparisonObservations(ctx, tx, q, box, accountID, true, func(f comparisonObservation) {
 				observe(f, true)
 			}); err != nil {
@@ -643,7 +678,7 @@ func collectComparison(ctx context.Context, tx *sql.Tx, q comparisonQuery, accou
 	for id, cell := range cells {
 		totals := compareCell(cell, threshold, q.community)
 		summary.merge(totals)
-		entry := comparisonCellResponse{ID: id.String(), Bounds: id.bounds(), comparisonMetrics: totals.metrics()}
+		entry := comparisonCellResponse{ID: id.String(), Bounds: id.bounds(), Geometry: id.geometry(), comparisonMetrics: totals.metrics()}
 		quality := details.quality.summarizeDevice(id, q.device, details.quality.cells[id][q.device])
 		cellQuality[id] = &quality
 		entry.Quality = &quality
@@ -715,6 +750,10 @@ func (s *service) compareMap(w http.ResponseWriter, r *http.Request, auth creden
 		return
 	}
 	result, err := collectComparison(ctx, tx, query, auth.ID, threshold)
+	if errors.Is(err, errMapResolution) {
+		reject(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err == nil {
 		err = tx.Commit()
 	}
