@@ -12,7 +12,8 @@ const dates = new Intl.DateTimeFormat('fr-CH', {dateStyle: 'medium', timeStyle: 
 const apiRoot = './api/v1/';
 const outagePercent = new Intl.NumberFormat('fr-FR', {style: 'percent', maximumFractionDigits: 1});
 const defaultCenter = [46.8, 8.2];
-let map, tiles, detachRoute, locationMarkers, highlight, personalMap, membership, comparison, itineraries;
+let map, tiles, detachRoute, locationMarkers, highlight, personalMap, membership, comparison, itineraries, portability;
+let contributes = false;
 let tripFromItinerary = false;
 let currentAccount, currentTrip, nextOffset, detailRequest;
 let historyRequest = 0;
@@ -20,15 +21,18 @@ let savedMapView;
 let mapMode = 'personal', communityAccess = false, communityViewRequest = 0;
 const themedMarkers = new Map();
 
-async function api(path, options = {}) {
+async function api(path, {zip = false, ...options} = {}) {
   const headers = {'X-Network-Mapper-Web': '1'};
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (typeof options.body === 'string') headers['Content-Type'] = 'application/json';
+  if (options.body instanceof Blob) headers['Content-Type'] = 'application/zip';
   const response = await fetch(apiRoot + path, {...options, headers});
+  if (response.ok && zip) return response.blob();
   if (response.status === 204) return null;
   const result = await response.json().catch(() => null);
   if (!response.ok) {
     const error = new Error(result?.error || 'Le serveur est temporairement indisponible.');
     error.status = response.status;
+    error.code = result?.code;
     throw error;
   }
   return result;
@@ -80,6 +84,7 @@ function showTiles() {
 
 
 function clearTrip() {
+  portability?.setTrip(null);
   if (deleteDialog.open) deleteDialog.close();
   detailRequest?.abort();
   detailRequest = null;
@@ -144,6 +149,9 @@ for (const [index, tab] of workspaceTabs.entries()) {
 }
 
 function showLogin(message = '') {
+  portability?.dispose();
+  portability = null;
+  contributes = false;
   itineraries?.dispose();
   itineraries = null;
   currentAccount = null;
@@ -178,6 +186,16 @@ function showLogin(message = '') {
 
 function showAccount(account) {
   currentAccount = account;
+  portability?.dispose();
+  portability = portabilityViews.create({api, onError: showError, formatDate: ms => dates.format(ms),
+    contributes: () => contributes, onChange: () => {
+      personalMap?.invalidate();
+      comparison?.refresh();
+      itineraries?.refresh();
+      membership?.refresh();
+      if (currentTrip) loadTrip(currentTrip, tripFromItinerary);
+      loadHistory(false);
+    }});
   element('access').hidden = true;
   element('account-content').hidden = false;
   element('workspace-navigation').hidden = false;
@@ -258,6 +276,7 @@ function suspendCommunity() {
 }
 
 function applyCommunitySettings(settings) {
+  contributes = Boolean(settings?.enabled);
   communityAccess = Boolean(settings?.access);
   comparison?.setCommunityAccess(communityAccess);
   if (!communityAccess && mapMode === 'community') useMapMode('personal');
@@ -400,6 +419,7 @@ element('back-to-map').addEventListener('click', () => {
 });
 
 function showTrip(trip) {
+  portability?.setTrip(trip);
   const geometry = routeLayers.routeGeometry(trip);
   element('trip-caption').textContent = [dates.format(trip.startedUtcMs), trip.status === 'interrupted' ? 'Interrompu' : 'Terminé'].join(' · ');
   element('observed-duration').textContent = trip.observedMs > 0 ? duration(trip.observedMs) : 'Inconnue';

@@ -469,3 +469,15 @@ dialog label { margin: 10px 0 5px; }
 @media (max-width: 500px) {
   #itinerary-comparison-form { grid-template-columns: minmax(0,1fr); }
 }
+
+.portability-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .55rem; align-items: end; }
+.portability-actions button { min-height: 42px; }
+#portability-dialog { width: min(43rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; }
+#portability-dialog :is(input[type=file], select) { display: block; max-width: 100%; margin-block: .4rem; }
+#portability-dialog select { min-height: 42px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: .35rem; padding: .25rem .45rem; }
+#portability-dialog .dialog-foot button[hidden] { display: none; }
+.portability-list { list-style: none; padding: 0; margin-block: .6rem; }
+.portability-list li { display: grid; gap: .15rem; padding: .5rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.portability-list li > span { color: var(--muted); }
+#portability-export-list label { display: flex; align-items: center; gap: .6rem; min-height: 34px; margin: 0; }
+#portability-export-list input { width: 1rem; height: 1rem; flex: 0 0 auto; margin: 0; }

@@ -65,6 +65,10 @@ func parseArchive(ctx context.Context, source io.ReaderAt, size int64, deviceID 
 }
 
 func parseArchiveMode(ctx context.Context, source io.ReaderAt, size int64, deviceID string, includeQuality bool) (tripDetail, []byte, error) {
+	return parseArchiveOptions(ctx, source, size, deviceID, includeQuality, false)
+}
+
+func parseArchiveOptions(ctx context.Context, source io.ReaderAt, size int64, deviceID string, includeQuality, androidBounds bool) (tripDetail, []byte, error) {
 	invalid := func(message string) (tripDetail, []byte, error) { return tripDetail{}, nil, errors.New(message) }
 	reader, err := zip.NewReader(source, size)
 	if err != nil || len(reader.File) != 2 {
@@ -124,7 +128,11 @@ func parseArchiveMode(ctx context.Context, source io.ReaderAt, size int64, devic
 		return invalid("observations ZIP illisibles")
 	}
 	defer input.Close()
-	perRecord := &io.LimitedReader{R: input, N: maxObservation + 4096}
+	var boundedInput io.Reader = input
+	if androidBounds {
+		boundedInput = &portableCSVLimit{reader: input}
+	}
+	perRecord := &io.LimitedReader{R: boundedInput, N: maxObservation + 4096}
 	records := csv.NewReader(perRecord)
 	records.FieldsPerRecord = 5
 	records.ReuseRecord = true
@@ -144,6 +152,9 @@ func parseArchiveMode(ctx context.Context, source io.ReaderAt, size int64, devic
 		perRecord.N = maxObservation + 4096
 		before := records.InputOffset()
 		fields, err := records.Read()
+		if errors.Is(err, errPortableLarge) {
+			return tripDetail{}, nil, err
+		}
 		if err == io.EOF {
 			break
 		}

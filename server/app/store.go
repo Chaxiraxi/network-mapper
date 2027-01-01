@@ -105,6 +105,10 @@ func openStore(directory string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := initializePortability(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 

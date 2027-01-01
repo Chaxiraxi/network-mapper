@@ -167,6 +167,16 @@ func (s *service) storeMapProjection(ctx context.Context, accountID string, deta
 		return err
 	}
 	defer tx.Rollback()
+	var deviceID string
+	err = tx.QueryRowContext(ctx, `SELECT coalesce(json_extract(summary,'$.deviceId'),'')
+		FROM trips WHERE account_id=? AND uuid=?`, accountID, detail.UUID).Scan(&deviceID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && deviceID != detail.DeviceID) {
+		// The projection queue will pick up the current attachment on its next pass.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	claim, err := tx.ExecContext(ctx, `INSERT INTO map_projections(account_id,uuid)
 		SELECT account_id,uuid FROM trips WHERE account_id=? AND uuid=? ON CONFLICT DO NOTHING`, accountID, detail.UUID)
 	if err != nil {

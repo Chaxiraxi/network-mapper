@@ -8,7 +8,7 @@
   <script src="./assets/theme.js?v=0.2.2"></script>
   <title>Network Mapper</title>
   <link rel="stylesheet" href="./assets/leaflet.css">
-  <link rel="stylesheet" href="./assets/app.css?v=0.8.2">
+  <link rel="stylesheet" href="./assets/app.css?v=0.8.3">
   <script defer src="./assets/leaflet.js"></script>
   <script defer src="./assets/itinerary-comparison.js?v=0.8.2"></script>
   <script defer src="./assets/itineraries.js?v=0.8.2"></script>
@@ -16,7 +16,8 @@
   <script defer src="./assets/personal-map.js?v=0.6.0"></script>
   <script defer src="./assets/compare-map.js?v=0.7.2"></script>
   <script defer src="./assets/community.js?v=0.4.1"></script>
-  <script defer src="./assets/app.js?v=0.8.0"></script>
+  <script defer src="./assets/portability.js?v=0.8.3"></script>
+  <script defer src="./assets/app.js?v=0.8.3"></script>
 </head>
 <body>
   <header class="masthead">
@@ -223,6 +224,11 @@
             <p id="incident-status" class="muted" role="status"></p>
             <ul id="incident-list" class="incident-list"></ul>
           </section>
+          <div class="portability-actions">
+            <button id="portability-download-trip" class="secondary" type="button">Télécharger le ZIP</button>
+            <button id="portability-edit-device" class="secondary" type="button">Modifier le rattachement</button>
+          </div>
+          <p id="portability-trip-status" role="status" class="muted"></p>
           <button id="delete-trip" class="secondary danger trip-delete" type="button">Supprimer ce trajet du serveur</button>
         </div>
       </section>
@@ -232,6 +238,10 @@
           <button id="refresh-history" class="icon-button" type="button" title="Actualiser l’historique et la carte" aria-label="Actualiser l’historique et la carte">&#x21BB;</button>
         </div>
         <p id="history-status" class="muted" role="status"></p>
+        <div class="portability-actions">
+          <button id="portability-open-import" class="secondary" type="button" aria-haspopup="dialog">Importer un ZIP</button>
+          <button id="portability-open-export" class="secondary" type="button" aria-haspopup="dialog">Exporter une sélection</button>
+        </div>
         <ul id="history-list" class="history-list"></ul>
         <button id="more-trips" class="secondary more-trips" type="button" hidden>Afficher plus de trajets</button>
       </aside>
@@ -334,6 +344,39 @@
     </section>
   </main>
 
+  <dialog id="portability-dialog" aria-labelledby="portability-title">
+    <div class="panel-head"><h2 id="portability-title"></h2><form method="dialog"><button id="portability-close" class="icon-button close-button" aria-label="Fermer" type="submit">&times;</button></form></div>
+    <form id="portability-form">
+      <div id="portability-import" hidden>
+        <label for="portability-file">Archive ZIP Android (un ou plusieurs trajets)</label>
+        <input id="portability-file" type="file" accept=".zip,application/zip">
+        <button id="portability-preview" class="secondary" type="button">Examiner le ZIP</button>
+        <div id="portability-batch" class="portability-actions" hidden>
+          <label for="portability-batch-device">Appareil pour les trajets en attente</label>
+          <select id="portability-batch-device"></select>
+          <button id="portability-apply-batch" class="secondary" type="button">Appliquer aux choix en attente</button>
+        </div>
+        <ul id="portability-import-list" class="portability-list"></ul>
+      </div>
+      <div id="portability-export" hidden>
+        <p>Sélectionnez jusqu’à 2 048 trajets à réunir dans un ZIP.</p>
+        <button id="portability-select-visible" class="secondary" type="button">Tout sélectionner parmi les trajets affichés</button>
+        <ul id="portability-export-list" class="portability-list"></ul>
+        <button id="portability-export-more" class="secondary" type="button" hidden>Afficher plus de trajets</button>
+      </div>
+      <div id="portability-attachment" hidden>
+        <label for="portability-device">Appareil associé</label>
+        <select id="portability-device"></select>
+      </div>
+      <p id="portability-consequences" class="muted" hidden></p>
+      <p id="portability-status" role="status" class="form-message" tabindex="-1"></p>
+      <div class="dialog-foot">
+        <button id="portability-confirm-import" class="primary" type="submit" hidden>Confirmer l’import</button>
+        <button id="portability-confirm-export" class="primary" type="submit" hidden>Télécharger la sélection</button>
+        <button id="portability-confirm-device" class="primary" type="submit" hidden>Enregistrer le rattachement</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="itinerary-manage" aria-labelledby="itinerary-manage-title">
     <h2 id="itinerary-manage-title"></h2>
     <p id="itinerary-manage-description"></p>

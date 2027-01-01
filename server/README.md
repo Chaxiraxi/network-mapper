@@ -63,7 +63,7 @@ Le périmètre V0.1 s’arrête au trajet personnel envoyé manuellement. Les ag
 
 ## Production
 
-La V0.8.2 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.8.2`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
+La V0.8.3 est déployée sur [netmap.chaxiraxi.ch](https://netmap.chaxiraxi.ch/). Le dépôt de production est sur le tag `v0.8.3`. Le conteneur reste derrière le Caddy existant. Le volume Docker externe `network-mapper-v01-data` contient la base et les archives du serveur. L’inscription est réservée à l’administration via `create-user`. Le jeton historique reste accepté uniquement sur les routes de débit `/v1/*`.
 
 La sauvegarde et le Compose de retour restent privés dans `~/Stack/network-mapper/.ops/rollback/`. Depuis le worktree dev, `bash nuc-release.sh rollback` vérifie la sauvegarde puis rétablit l’image Docker précédente avec son Compose. La base active reste sur le même volume et conserve les trajets reçus depuis la bascule.
 
@@ -225,3 +225,18 @@ Les corrections portent sur les associations, les sens et les noms dans des tabl
 Le taux cumulé est la durée hors ligne divisée par le temps observé. Dans la moyenne par trajet, tous les passages avec observations ont le même poids. Par exemple, 10 secondes entièrement coupées et 90 secondes entièrement en ligne donnent 10 % au cumul et 50 % en moyenne par trajet. Le temps sans observation et les trajets qui en comportent sont indiqués séparément. La fréquence utilise les heures réellement observées. La médiane est la valeur centrale ou la moyenne des deux valeurs centrales, et le P95 le rang supérieur de 95 % des durées de coupure. Ils restent indisponibles si aucune coupure n’a été observée.
 
 Le calcul utilise les interruptions enregistrées pour tout le trajet, indépendamment du nombre de segments GPS. Les intervalles qui se touchent ou se recouvrent sont fusionnés. Une interruption ne compte qu’une fois, et son rétablissement aussi, uniquement si un retour avait été confirmé dans le trajet. Les passages avec coupures et sans information historique de rétablissement sont comptés séparément.
+
+## Portabilité Web privée V0.8.3
+
+La portabilité importe et exporte les archives ZIP Network Mapper v1, compatibles avec Android. Un lot contient jusqu’à 2 048 trajets achevés ou interrompus, au plus 4 096 entrées, 256 Mio compressés et 512 Mio décompressés. Les plafonds Android de métadonnées, d’observations et de taille d’un enregistrement CSV restent applicables. Les transferts utilisent des fichiers temporaires privés. Le traitement lit un trajet à la fois et efface les temporaires en fin d’opération.
+
+- `POST /api/v1/portability/preview` examine un ZIP envoyé en `application/zip`. Il indique les trajets nouveaux, déjà présents à l’identique, conflictuels ou supprimés définitivement et propose les rattachements.
+- `POST /api/v1/portability/import` reçoit le ZIP dans le champ multipart `archive` et les rattachements optionnels dans `assignments`, un objet JSON de la forme `{"uuid":"id-appareil"}` ou `{"uuid":null}`. Un choix explicite prévaut. Si un modèle correspond à un appareil connu sans identifiant d’installation reconnu, le choix de l’appareil ou la confirmation « sans appareil » est obligatoire. Les UUID déjà présents à l’identique sont conservés. Une archive incomplète ou un trajet en conflit ou définitivement supprimé bloque le lot entier.
+- `POST /api/v1/portability/export` reçoit `{"uuids":[...]}` et envoie un ZIP pour la sélection. Les dossiers `session-N` et les identifiants source des métadonnées sont renumérotés. Les UUID, profils, observations et empreintes logiques sont conservés. Le ZIP est terminé et validé avant l’envoi.
+- `GET /api/v1/portability/devices` liste les appareils connus du compte. `PATCH /api/v1/portability/trips/{uuid}/device` reçoit `{"deviceId":"id-appareil"}` ou `{"deviceId":null}`. Les écritures et transferts exigent une session Web et son en-tête anti-CSRF.
+
+L’export Web renseigne `installationId` en dehors du profil, donc en dehors de l’empreinte de synchronisation. À l’import, ce champ propose automatiquement l’appareil seulement s’il est déjà connu du compte. Les archives Android v1 sans identifiant exploitable suivent la règle du modèle ou restent sans appareil. Un trajet sans appareil est consultable dans l’historique privé et exclu de la restauration par appareil, des comparaisons par appareil et de la contribution communautaire.
+
+Modifier le rattachement avance la révision de synchronisation et invalide les projections calculées pour l’ancien appareil. Le serveur les reconstruit après validation du nouveau rattachement. Le digest, les observations, l’archive source et les corrections d’itinéraire sont conservés. Le changement ne supprime aucune copie Android et n’émet aucune tombstone : une copie existante peut rester sur l’ancien téléphone, tandis que la restauration serveur suit le nouveau rattachement.
+
+Le service Network Mapper accorde jusqu’à cinq minutes aux en-têtes de réponse du proxy pour les opérations de portabilité. Le contrôle `bash nuc-release.sh proxy-check 0.8.3 5m` vérifie le Compose candidat avant la bascule. Pour la première bascule de ce réglage, ajouter `5m` à la commande `deploy`. Le Compose de retour conserve le délai précédent avec son image.

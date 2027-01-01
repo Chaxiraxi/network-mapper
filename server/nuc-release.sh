@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 
-mode=${1:?build, tests, scratch, stop-dev, deploy, check or rollback expected}
+mode=${1:?build, tests, scratch, stop-dev, proxy-check, deploy, check or rollback expected}
 stack="$HOME/Stack"
 prod="$stack/network-mapper"
 dev="$stack/network-mapper-dev"
@@ -53,6 +53,22 @@ install_compose() {
     temp=$(mktemp "$stack/.network-mapper-compose.XXXXXX")
     install -m 0600 "$1" "$temp"
     mv -fT "$temp" "$active"
+}
+
+render_compose() {
+    python3 - "$@" <<'PY'
+import pathlib, re, sys
+source,dest=map(pathlib.Path,sys.argv[1:3])
+old,new,timeout=sys.argv[3:]
+compose,changes=re.subn(r"(?m)^([ \t]*image:[ \t]*)"+re.escape(old)+r"([ \t]*)$", lambda m:m[1]+new+m[2], source.read_text())
+assert changes==1
+if timeout:
+    assert re.fullmatch(r"[1-9][0-9]?m", timeout)
+    pattern=r"(?m)^([ \t]*caddy[.]reverse_proxy[.]transport[.]response_header_timeout:[ \t]*)[0-9]+[sm]([ \t]*)$"
+    compose,changes=re.subn(pattern,lambda m:m[1]+timeout+m[2],compose)
+    assert changes==1
+dest.write_text(compose)
+PY
 }
 
 restore() {
@@ -113,6 +129,8 @@ for _ in range(15):
             private_paths.append("/api/v1/itineraries/unassigned")
         if tuple(map(int,version.split("."))) >= (0,8,2):
             private_paths.append("/api/v1/itineraries/00000000-0000-4000-8000-000000000000/comparison")
+        if tuple(map(int,version.split("."))) >= (0,8,3):
+            private_paths.append("/api/v1/portability/devices")
         for path in private_paths:
             assert fetch(path)[0] == 401 and fetch(path,token)[0] == 401
         print("HTTPS, production assets, private routes and legacy capabilities verified")
@@ -165,6 +183,28 @@ DOCKER
 stop-dev)
     "${compose[@]}" stop app
     ;;
+proxy-check)
+    version=${2:?candidate version expected}
+    timeout=${3:?service response timeout expected}
+    [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+    verify_prod_layout
+    temp=$(mktemp "$ops/.compose-proxy-check.XXXXXX")
+    trap 'rm -f -- "$temp"' EXIT
+    previous_ref=$(docker inspect --format '{{.Config.Image}}' network-mapper)
+    render_compose "$active" "$temp" "$previous_ref" "network-mapper:v$version" "$timeout"
+    "${running[@]}" -f "$temp" config -q
+    python3 - "$active" "$temp" "$timeout" <<'PY'
+import pathlib, sys
+before,after=(pathlib.Path(p).read_text().splitlines() for p in sys.argv[1:3])
+assert len(before)==len(after)
+diff=[(x.strip(),y.strip()) for x,y in zip(before,after) if x!=y]
+assert len(diff)==2
+assert sum(x.startswith("image: network-mapper:v") and y.startswith("image: network-mapper:v") for x,y in diff)==1
+prefix="caddy.reverse_proxy.transport.response_header_timeout: "
+assert sum(x.startswith(prefix) and y==prefix+sys.argv[3] for x,y in diff)==1
+print("Compose valid: only Network Mapper image and response header timeout change")
+PY
+    ;;
 check)
     version=${2:?release version expected}
     verify_prod_layout
@@ -182,6 +222,7 @@ deploy)
     version=${2:?validated release version expected}
     commit=${3:?validated dev git commit expected}
     expected=${4:?validated source manifest fingerprint expected}
+    response_timeout=${5:-}
     [[ "$version" =~ ^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]]
     [[ "$commit" =~ ^[0-9a-f]{40}$ && "$expected" =~ ^[0-9a-f]{64}$ ]]
     verify_prod_layout
@@ -225,14 +266,7 @@ DOCKER
     snapshot > "$pending/database.sqlite"
     test -s "$pending/database.sqlite"
     (cd "$pending"; sha256sum database.sqlite compose.yml image-ref image-id > backup.sha256)
-    python3 - "$pending/compose.yml" "$build/compose.yml" "$previous_ref" "network-mapper:v$version" <<'PY'
-import pathlib, re, sys
-source,dest=map(pathlib.Path,sys.argv[1:3])
-old,new=sys.argv[3:]
-compose,changes=re.subn(r"(?m)^([ \t]*image:[ \t]*)"+re.escape(old)+r"([ \t]*)$", lambda m:m[1]+new+m[2], source.read_text())
-assert changes==1
-dest.write_text(compose)
-PY
+    render_compose "$pending/compose.yml" "$build/compose.yml" "$previous_ref" "network-mapper:v$version" "$response_timeout"
     "${running[@]}" -f "$build/compose.yml" config -q
     obsolete_ref=
     obsolete_id=

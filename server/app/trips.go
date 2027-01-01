@@ -123,6 +123,18 @@ func (s *service) saveTrip(ctx context.Context, accountID string, detail tripDet
 	if !errors.Is(err, sql.ErrNoRows) {
 		return 0, uploadAcknowledgment{}, err
 	}
+	status, result, err := insertNewTrip(ctx, tx, accountID, detail, digest, archive)
+	if err != nil {
+		return 0, uploadAcknowledgment{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, uploadAcknowledgment{}, err
+	}
+	return status, result, nil
+}
+
+func insertNewTrip(ctx context.Context, tx *sql.Tx, accountID string, detail tripDetail, digest []byte, archive io.Reader) (int, uploadAcknowledgment, error) {
+	digestHex := hex.EncodeToString(digest)
 	revision, err := nextSyncRevision(ctx, tx, accountID)
 	if err != nil {
 		return 0, uploadAcknowledgment{}, err
@@ -130,6 +142,9 @@ func (s *service) saveTrip(ctx context.Context, accountID string, detail tripDet
 	_, err = tx.ExecContext(ctx, `INSERT INTO trip_sync(account_id,uuid,device_id,digest,deleted,revision)
 		VALUES(?,?,?,?,0,?)`, accountID, detail.UUID, detail.DeviceID, digest, revision)
 	if err != nil {
+		return 0, uploadAcknowledgment{}, err
+	}
+	if err := registerPortabilityDevice(ctx, tx, accountID, detail.DeviceID, detail.Device); err != nil {
 		return 0, uploadAcknowledgment{}, err
 	}
 	summaryJSON, err := json.Marshal(detail.tripSummary)
@@ -162,9 +177,6 @@ func (s *service) saveTrip(ctx context.Context, accountID string, detail tripDet
 		if _, err := insert.ExecContext(ctx, accountID, detail.UUID, seq, chunk[:n]); err != nil {
 			return 0, uploadAcknowledgment{}, err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, uploadAcknowledgment{}, err
 	}
 	return 201, acknowledge(syncRecord{UUID: detail.UUID, Revision: revision, Digest: digestHex}, "created", true), nil
 }
